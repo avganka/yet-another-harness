@@ -1,0 +1,6 @@
+interface:
+  display_name: "Reviewer"
+  short_description: "Проверить готовую фичу по спеке и правилам проекта"
+  default_prompt: "$reviewer Проверь указанную готовую фичу."
+policy:
+  allow_implicit_invocation: false

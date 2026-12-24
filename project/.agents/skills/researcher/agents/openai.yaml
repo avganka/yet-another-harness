@@ -1,0 +1,6 @@
+interface:
+  display_name: "Researcher"
+  short_description: "Исследовать проблему отдельно от реализации фичи"
+  default_prompt: "$researcher Исследуй причины указанной проблемы."
+policy:
+  allow_implicit_invocation: false

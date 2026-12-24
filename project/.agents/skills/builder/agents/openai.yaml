@@ -1,0 +1,6 @@
+interface:
+  display_name: "Builder"
+  short_description: "Реализовать спеку и сохранить результаты проверок"
+  default_prompt: "$builder Реализуй согласованную спецификацию указанной фичи."
+policy:
+  allow_implicit_invocation: false

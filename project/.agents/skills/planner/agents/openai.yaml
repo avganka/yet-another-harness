@@ -1,0 +1,6 @@
+interface:
+  display_name: "Planner"
+  short_description: "Создать worktree и подготовить спецификацию"
+  default_prompt: "$planner Подготовь анализ и спеку для этой фичи."
+policy:
+  allow_implicit_invocation: false
