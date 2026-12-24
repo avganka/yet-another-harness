@@ -75,7 +75,7 @@ class FinishTests(unittest.TestCase):
             self.assertEqual(orca.call_count, 1)
             (self.root / "cache/local").rename(self.main.parent / "saved")
             self.act("cleanup", merged)
-            orca.assert_called_with("orca", self.root, "worktree", "rm", "--worktree", "id:wt")
+            orca.assert_called_with("orca", self.root, "worktree", "rm", "--worktree", "id:wt", "--delete-branch")
 
     def test_stale_plan_and_dirty_checkouts(self):
         plan = self.preview()
@@ -117,10 +117,122 @@ class FinishTests(unittest.TestCase):
 
     def test_conflict_with_advanced_main_is_rejected(self):
         self.commit_main("code", "conflicting")
-        with self.assertRaisesRegex(ValueError, "конфликт.*code"):
+        with self.assertRaisesRegex(ValueError, "конфликт.*code.*FLOW sync"):
             self.preview()
         self.assertEqual((self.main / "code").read_text(), "conflicting")
         self.assertEqual(git(self.main, "status", "--porcelain"), "")
+
+    def test_sync_resolves_conflict_and_returns_to_accepted_without_rereview(self):
+        self.commit_main("code", "main change")
+        with self.assertRaisesRegex(ValueError, "FLOW sync"):
+            self.preview()
+
+        spec = self.folder / "spec.md"
+        impl = self.folder / "implementation.md"
+        spec.write_text(
+            "# Спецификация\n\n"
+            "- Ревизия — 1\n"
+            "- Состояние — согласована\n\n"
+            "## Критерии приёмки\n\n"
+            "- [x] Код работает\n"
+        )
+        impl.write_text(
+            "# Реализация\n\n"
+            "- Состояние — готова к ревью\n"
+            "- Ревизия spec.md — 1\n"
+            f"- Базовый SHA всей фичи — {self.base}\n"
+            f"- Итоговый SHA кода — {self.state['end']}\n"
+        )
+        self.state["spec"] = hashlib.sha256(spec.read_bytes()).hexdigest()
+        self.state["implementation"] = hashlib.sha256(impl.read_bytes()).hexdigest()
+        self.state["rev"] = "1"
+        self.path.write_text(json.dumps(self.state))
+
+        planner_list = {"agents": [{"title": "Planner · demo", "kind": "chat",
+                                    "agent": "antigravity", "orcaSessionId": "planner-1"}]}
+        dispatched = {}
+
+        real_run = subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            if any("feature_role.py" in str(part) for part in cmd):
+                dispatched["cmd"] = cmd
+                dispatched["input"] = kwargs.get("input", "")
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, **kwargs)
+
+        with patch.object(flow, "orca_executable", return_value="orca"), \
+             patch.object(flow, "orca_json", return_value=planner_list), \
+             patch.object(flow.subprocess, "run", side_effect=fake_run):
+            self.act("sync", None)
+
+        self.assertEqual(self.state["stage"], "syncing")
+        self.assertEqual(self.state.get("fixes", 0), 0)
+        self.assertIn("git merge main", dispatched["input"])
+        self.assertIn("builder", dispatched["cmd"])
+        token = self.state["token"]
+
+        # Reject done if no new commit was made.
+        with self.assertRaisesRegex(ValueError, "Нет нового коммита"):
+            self.act("done", token)
+
+        # Builder merges main, resolves conflict, commits, and updates implementation.md.
+        merge = subprocess.run(["git", "merge", "main"], cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(merge.returncode, 0)
+        (self.root / "code").write_text("reviewed + main change")
+        git(self.root, "add", "code")
+        git(self.root, "commit", "-qm", "Merge main into feature/demo")
+        synced_sha = git(self.root, "rev-parse", "HEAD")
+        impl.write_text(
+            "# Реализация\n\n"
+            "- Состояние — готова к ревью\n"
+            "- Ревизия spec.md — 1\n"
+            f"- Базовый SHA всей фичи — {self.base}\n"
+            f"- Итоговый SHA кода — {synced_sha}\n"
+        )
+
+        with patch.object(flow, "orca_executable", return_value="orca"), \
+             patch.object(flow, "orca_json") as orca:
+            self.act("done", token)
+            self.assertIn("accepted (после синхронизации с main)", orca.call_args[0][-1])
+
+        self.assertEqual(self.state["stage"], "accepted")
+        self.assertEqual(self.state["end"], synced_sha)
+        self.assertNotIn("sync_base_end", self.state)
+
+        # Finish plan and merge now succeed cleanly without re-review.
+        plan = self.preview()
+        self.act("finish", plan)
+        self.assertEqual(self.state["stage"], "merged")
+        self.assertEqual((self.main / "code").read_text(), "reviewed + main change")
+
+    def test_sync_requires_accepted_and_allows_retry_after_blocked(self):
+        self.state["stage"] = "ready"
+        self.state["spec"] = hashlib.sha256((self.folder / "spec.md").read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "после приёмки"):
+            self.act("sync", None)
+
+        spec = self.folder / "spec.md"
+        spec.write_text("# Спецификация\n\n- Ревизия — 1\n- Состояние — согласована\n\n## Критерии приёмки\n\n- [x] Ok\n")
+        self.state["stage"] = "accepted"
+        self.state["spec"] = hashlib.sha256(spec.read_bytes()).hexdigest()
+        planner_list = {"agents": [{"title": "Planner · demo", "kind": "chat",
+                                    "agent": "antigravity", "orcaSessionId": "planner-1"}]}
+        real_run = subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            if any("feature_role.py" in str(part) for part in cmd):
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, **kwargs)
+
+        with patch.object(flow, "orca_executable", return_value="orca"), \
+             patch.object(flow, "orca_json", return_value=planner_list), \
+             patch.object(flow.subprocess, "run", side_effect=fake_run):
+            self.act("sync", None)
+            self.act("blocked", self.state["token"])
+            self.assertEqual(self.state["stage"], "blocked")
+            self.act("sync", None)
+            self.assertEqual(self.state["stage"], "syncing")
 
     def test_main_touching_feature_folder_is_rejected(self):
         self.commit_main("docs/features/demo/notes.md", "main")

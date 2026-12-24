@@ -13,11 +13,16 @@ Read `GLOSSARY.md` and relevant `docs/adr/` (if present) so test names and inter
 - **Test only at seams agreed in the spec.** Do not invent unconfirmed internal seams.
 - **Mock at external system boundaries only** (external HTTP/APIs, clock/randomness, external services, or filesystem/DB when a real test instance isn't appropriate). Never mock your own modules or internal collaborators; pass external boundaries via dependency injection or narrow operation-specific functions rather than generic conditional fetchers. *(Optional examples on disk: `docs/agent-workflow/tests.md`, `docs/agent-workflow/mocking.md`.)*
 
-## Anti-patterns
+## Anti-patterns & Conscious Test Filter
 
-- **Implementation-coupled**: mocking internal collaborators or asserting internal call order.
-- **Tautological**: recomputing expected values with the same formula as production code instead of asserting an independent known literal or spec example.
-- **Horizontal slicing**: writing a batch of speculative tests upfront before implementing any slice.
+Before writing any test, name in **one sentence** the user-facing behavior that would break if someone rewrote the code from scratch. If you cannot — do not write the test.
+
+Never add:
+- **Existence tests:** "route exists", "command is registered", "component renders" with no behavioral assertion.
+- **Typecheck / linter tests:** anything the compiler, static types, or linter already guarantees.
+- **Implementation-coupled or mock-shape tests:** mocking internal collaborators, asserting call order/counts, or asserting that a mocked vendor payload returns the mock.
+- **Tautological tests:** recomputing expected values with the same formula as production code instead of asserting an independent known literal or spec example.
+- **Coverage padding & horizontal slicing:** writing speculative batches of tests upfront or keeping tests just for a coverage number.
 
 ## When to run full Red → Green vs. direct verification
 

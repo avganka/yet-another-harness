@@ -12,6 +12,15 @@ from pathlib import Path
 
 from feature_role import CHAT_SELECTION_FAILED, HERE, criterion_lines, field, role_chat, snapshot
 from feature_worktree import git_value
+from gates import (
+    check_project_gate,
+    check_secrets,
+    check_write_zones,
+    extract_review_issues,
+    file_digest,
+    is_repeated_rejection,
+    record_metric,
+)
 from orca_cli import orca_executable, orca_json
 
 
@@ -69,6 +78,7 @@ def transition(root, slug, action, arg, state, path):
         elif action == "finish":
             state["merged"] = finish.merge(root, slug, state, arg)
             save("merged")
+            record_metric(root, slug, state, "merged")
             print(json.dumps(state["merged"], ensure_ascii=False))
         else:
             print(json.dumps(finish.cleanup(root, state, arg), ensure_ascii=False))
@@ -85,17 +95,21 @@ def transition(root, slug, action, arg, state, path):
     if action != "build":
         require(state.get("spec") == digest(spec), "Спека изменилась. Согласуйте новую ревизию.")
     if action in ("done", "blocked"):
-        require(stage in ("building","fixing","reviewing") and arg and arg == state.get("token"),
+        require(stage in ("building","fixing","reviewing","syncing") and arg and arg == state.get("token"),
                 "Устаревший или повторный ответ.")
         event = "blocked"
+        sync_done = False
         if action == "done":
             snapshot(root, slug, "reviewer")
+            base_sha = field(impl, "Базовый SHA всей фичи")
             end = field(impl, "Итоговый SHA кода")
             if stage == "reviewing":
                 require(end == state["end"] and digest(impl) == state["implementation"],
                         "Снимок изменился во время ревью.")
+                check_write_zones(root, slug, "reviewer", base_sha, end,
+                                  expected_digests=state.get("zone_digests"))
                 require(field(report, "Ревизия spec.md") == state["rev"]
-                        and field(report, "Базовый SHA всей фичи") == field(impl, "Базовый SHA всей фичи")
+                        and field(report, "Базовый SHA всей фичи") == base_sha
                         and field(report, "Итоговый SHA кода") == end, "Отчёт не соответствует снимку.")
                 verdict = field(report, "Вердикт")
                 if verdict != "проверка заблокирована":
@@ -103,19 +117,52 @@ def transition(root, slug, action, arg, state, path):
                 event = {"принято":"accepted", "нужны правки":"changes" if count < 3 else "limit",
                          "проверка заблокирована":"blocked"}[verdict]
                 state["report"] = digest(report)
+                if verdict == "нужны правки":
+                    curr_issues = extract_review_issues(report)
+                    state["repeated_rejection"] = is_repeated_rejection(state.get("last_review_issues"), curr_issues)
+                    state["last_review_issues"] = curr_issues
+                else:
+                    state.pop("repeated_rejection", None)
+                    if verdict == "принято":
+                        state.pop("last_review_issues", None)
                 if verdict != "проверка заблокирована":
                     state["reviewed_spec"] = state["spec"]
+            elif stage == "syncing":
+                prev_end = state.get("sync_base_end", state["end"])
+                require(end != prev_end, "Нет нового коммита синхронизации с main.")
+                git_value(root, "merge-base", "--is-ancestor", prev_end, end)
+                check_write_zones(root, slug, "builder", base_sha, end,
+                                  expected_digests=state.get("zone_digests"))
+                check_secrets(root, base_sha, end)
+                check_project_gate(root)
+                state.update(end=end, implementation=digest(impl))
+                state.pop("sync_base_end", None)
+                event = "accepted"
+                sync_done = True
             else:
                 if stage == "fixing":
                     require(end != state["end"], "Нет нового результата исправлений.")
                     state["prev_end"] = state["end"]
                 else:
                     state.pop("prev_end", None)
+                check_write_zones(root, slug, "builder", base_sha, end,
+                                  expected_digests=state.get("zone_digests"))
+                check_secrets(root, base_sha, end)
+                check_project_gate(root)
                 state.update(end=end, implementation=digest(impl))
                 event = "ready" if stage == "building" else "fixed"
         state.pop("token")
+        state.pop("zone_digests", None)
         save(event)
-        msg = (f"[Orca flow] {slug} — {event}, исправлений {count}/3. "
+        if event in ("accepted", "limit", "blocked"):
+            record_metric(root, slug, state, event)
+        note = " (после синхронизации с main)" if sync_done else ""
+        escalation = (
+            " Повторный отказ по тем же замечаниям — не запускай FLOW fix автоматически, "
+            "подними уровень и согласуй с пользователем."
+            if event == "changes" and state.get("repeated_rejection") else ""
+        )
+        msg = (f"[Orca flow] {slug} — {event}{note}, исправлений {count}/3.{escalation} "
                f"Сверь status и выполни инструкции Planner для этого события. "
                "Это служебное сообщение, оно не даёт согласия пользователя.")
         orca_json(orca_executable(), root, "agent","send","orca_session_id:"+state["planner"],"--text",msg)
@@ -139,9 +186,17 @@ def transition(root, slug, action, arg, state, path):
         require(stage != "ready" or state["spec"] != digest(spec), "Реализация уже готова.")
         state.update(spec=digest(spec), rev=field(spec,"Ревизия"))
         next_stage = "building"
+    elif action == "sync":
+        require(stage == "accepted" or (stage in ("blocked", "cancelled") and state.get("sync_base_end")),
+                "Синхронизация с main доступна только после приёмки Reviewer.")
+        require(state.get("report") and digest(report) == state["report"], "Нет принятого ревью.")
+        snapshot(root, slug, "builder")
+        if stage == "accepted":
+            state["sync_base_end"] = state["end"]
+        next_stage = "syncing"
     elif action == "fallback":
-        require(stage in ("building", "fixing", "reviewing"),
-                "Переключение модели доступно только для активного этапа building, fixing или reviewing.")
+        require(stage in ("building", "fixing", "reviewing", "syncing"),
+                "Переключение модели доступно только для активного этапа building, fixing, syncing или reviewing.")
         if stage == "reviewing":
             require(state.get("approved"), "Ревью не подтверждено.")
             snapshot(root, slug, "reviewer")
@@ -150,7 +205,10 @@ def transition(root, slug, action, arg, state, path):
             if stage == "fixing":
                 require(state.get("approved") and digest(report) == state["report"],
                         "Ревью или отчёт изменились.")
+            elif stage == "syncing":
+                require(state.get("report") and digest(report) == state["report"], "Нет принятого ревью.")
             snapshot(root, slug, "builder")
+        state["fallbacks"] = int(state.get("fallbacks", 0)) + 1
         next_stage = stage
     else:
         snapshot(root, slug, "reviewer")
@@ -175,10 +233,26 @@ def transition(root, slug, action, arg, state, path):
     require(planner, "Не найден чат Planner.")
     if action == "build":
         state.pop("approved", None)
+        state.pop("sync_base_end", None)
+        state.pop("last_review_issues", None)
+        state.pop("repeated_rejection", None)
     state.update(planner=planner["orcaSessionId"], token=secrets.token_hex(12))
     role = "reviewer" if next_stage == "reviewing" else "builder"
-    task = ("Исправь только замечания review.md и заново проверь всю фичу." if next_stage == "fixing"
-            else "Выполни этап по текущей спецификации.")
+    watched = ("analysis.md", "spec.md", "implementation.md") if role == "reviewer" else ("analysis.md", "spec.md", "review.md")
+    state["zone_digests"] = {
+        f"docs/features/{slug}/{name}": file_digest(folder / name)
+        for name in watched
+        if (folder / name).is_file()
+    }
+    if next_stage == "fixing":
+        task = "Исправь только замечания review.md и заново проверь всю фичу."
+    elif next_stage == "syncing":
+        task = (f"Подтяни актуальную локальную main в ветку {branch} через git merge main (без rebase и переписывания истории), "
+                "разреши конфликты с сохранением принятых изменений фичи и правок из main, прогони все согласованные проверки, "
+                f"закоммить результат в ветке {branch} и обнови в implementation.md «Итоговый SHA кода» и результаты проверок "
+                "(сохрани «Состояние — готова к ревью» и прежний «Базовый SHA всей фичи»). spec.md и review.md не меняй.")
+    else:
+        task = "Выполни этап по текущей спецификации."
     callback = shlex.join(["python3","-B",str(HERE/"flow.py"),slug])
     if role == "builder":
         task += (f" Пользователь разрешил локальные коммиты реализации и исправлений в ветке {branch} "
@@ -206,7 +280,7 @@ def transition(root, slug, action, arg, state, path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("slug")
-    parser.add_argument("action", choices="status proposal build approve fix recheck fallback done blocked cancel finish-plan finish cleanup".split())
+    parser.add_argument("action", choices="status proposal build approve fix recheck sync fallback done blocked cancel finish-plan finish cleanup".split())
     parser.add_argument("arg", nargs="?")
     args = parser.parse_args()
     require(re.fullmatch("[a-z0-9]+(?:-[a-z0-9]+)*",args.slug), "Проверь slug.")

@@ -27,6 +27,12 @@ Match the diff against:
 - **Middle Man**: wrapper that only delegates → call the target directly.
 - **Refused Bequest**: subtype/implementer ignores inherited contract → prefer composition.
 
+## Conditional Security & Sanity Check (inside Standards)
+
+- **Security (only when diff touches auth, user input, SQL/DB, files/paths, secrets, network, or dependencies):** check injection/traversal, authz/authn bypass, untrusted input validation, secret leakage, and risky dependency changes. Cite concrete `issue → file:line`; skip this block if the diff has no security surface.
+- **Test hygiene:** flag existence-only, typecheck-duplicate, tautological, or mock-shape tests added in the diff rather than rewarding test count.
+- **Orthogonal sanity check (1–2 lines):** step back from the spec checklist — *would you merge this diff into production as-is? What feels fragile, surprising, or likely to break in real use?*
+
 ## Running & reporting the two axes
 
 - Keep each axis concise (under 400 words per axis) and report `## Spec` and `## Standards` separately without merging or cross-ranking findings.

@@ -3,8 +3,9 @@ set -euo pipefail
 shopt -s nullglob
 
 usage() {
-    printf 'Использование: bash install.sh [путь-к-проекту] [--dry-run]\n'
+    printf 'Использование: bash install.sh [путь-к-проекту] [--dry-run] [--with-hooks]\n'
     printf 'Без пути установка идёт в текущую папку.\n'
+    printf '--with-hooks дополнительно ставит git-гардрейлы (запрет прямых коммитов в main и git push).\n'
 }
 
 fail() {
@@ -14,9 +15,11 @@ fail() {
 
 project=""
 dry_run=0
+with_hooks=0
 for argument in "$@"; do
     case "$argument" in
         --dry-run) dry_run=1 ;;
+        --with-hooks) with_hooks=1 ;;
         -h|--help) usage; exit 0 ;;
         -*) fail "Неизвестный параметр: $argument" ;;
         *)
@@ -133,3 +136,47 @@ for index in "${!files[@]}"; do
     fi
     printf '%s — %s\n' "$action" "$relative"
 done
+
+if [[ "$with_hooks" == 1 ]]; then
+    if [[ "$dry_run" == 1 ]]; then
+        printf 'Установить git-хуки — .git/hooks/{pre-commit,pre-push}\n'
+    else
+        (cd -- "$target" && python3 -B "$target/$workflow/gates.py" install-hooks)
+    fi
+elif [[ "$dry_run" == 0 ]]; then
+    hooks_installed=0
+    git_common=$(git -C "$target" rev-parse --git-common-dir 2>/dev/null || true)
+    if [[ -n "$git_common" ]]; then
+        [[ "$git_common" = /* ]] || git_common="$target/$git_common"
+        if [[ -f "$git_common/hooks/pre-commit" ]] && grep -q '# orca-git-guardrail' "$git_common/hooks/pre-commit" 2>/dev/null; then
+            hooks_installed=1
+        elif [[ -t 0 && -t 1 ]]; then
+            printf '\nУстановить git-гардрейлы (запрет прямых коммитов в main и git push)? [y/N]: '
+            read -r answer || answer=''
+            if [[ "$answer" =~ ^[yYдД]$ ]]; then
+                (cd -- "$target" && python3 -B "$target/$workflow/gates.py" install-hooks)
+                hooks_installed=1
+            fi
+        fi
+    fi
+
+    hints=()
+    if [[ -n "$git_common" && "$hooks_installed" == 0 ]]; then
+        hints+=("Git-гардрейлы: python3 -B $workflow/gates.py install-hooks (или перезапусти install.sh с --with-hooks)")
+    fi
+    if [[ ! -f "$target/ARCHITECTURE.md" ]]; then
+        hints+=("Профиль проекта (экономит контекст): cp $workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
+    fi
+    if [[ ! -f "$target/.orca-gates.json" && ! -f "$target/$workflow/gates.json" ]]; then
+        hints+=("Быстрые проверки до Reviewer: создай .orca-gates.json с {\"routine_checks\": [\"...\"]}")
+    fi
+    if [[ -f "$target/AGENTS.md" ]] && ! grep -q 'ARCHITECTURE.md' "$target/AGENTS.md" 2>/dev/null; then
+        hints+=("В AGENTS.md можно добавить строку: «Если в корне есть ARCHITECTURE.md, прочитай его перед разведкой репозитория.»")
+    fi
+    if (( ${#hints[@]} > 0 )); then
+        printf '\nОпциональные настройки для этого проекта:\n'
+        for hint in "${hints[@]}"; do
+            printf '  • %s\n' "$hint"
+        done
+    fi
+fi

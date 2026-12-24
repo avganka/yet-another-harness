@@ -295,6 +295,37 @@ class ResearchTests(unittest.TestCase):
                     if flags:
                         wt.assert_any_call("research-memory", existing=True, branch="research/memory")
 
+    def test_researcher_no_worktree_and_cleanup_and_quick_planner(self):
+        info = dict(worktree="/repo", worktree_id="wt-main", head="abc", branch="main")
+        with patch.object(sys, "argv", ["role", "researcher", "topic", "--no-worktree"]), \
+             patch.object(sys, "stdin", io.StringIO("compare options")), patch.object(sys, "stdout", io.StringIO()), \
+             patch.object(roles, "current_workspace_info", return_value=info) as cur, \
+             patch.object(roles, "worktree") as wt, \
+             patch.object(roles, "git_value", return_value="main"), \
+             patch.object(roles, "orca_executable", return_value="orca"), \
+             patch.object(roles, "orca_json", side_effect=[{"agents": []}, {"agents": []}, {}, {
+                 "outcome": {"kind": "structured", "sessionId": "r1"}, "prompt": {"outcome": "sent"}}, {}]):
+            self.assertEqual(roles.main(), 0)
+            cur.assert_called_once()
+            wt.assert_not_called()
+
+        with patch.object(sys, "argv", ["role", "researcher", "topic", "--cleanup"]), \
+             patch.object(sys, "stdout", io.StringIO()), \
+             patch.object(roles, "worktree", return_value=dict(worktree="/tmp/r", worktree_id="wt-r", head="abc", branch="research/topic")), \
+             patch.object(roles, "orca_executable", return_value="orca"), \
+             patch.object(roles, "orca_json", return_value={"removed": True}) as call:
+            self.assertEqual(roles.main(), 0)
+            call.assert_called_once_with("orca", Path("/tmp/r").resolve(), "worktree", "rm", "--worktree", "id:wt-r", "--delete-branch")
+
+        with patch.object(sys, "argv", ["role", "planner", "demo", "--quick"]), \
+             patch.object(sys, "stdin", io.StringIO("small fix")), patch.object(sys, "stdout", io.StringIO()), \
+             patch.object(roles, "worktree", return_value=dict(worktree="/tmp/f", worktree_id="wt", head="abc", branch="feature/demo")), \
+             patch.object(roles, "git_value", return_value="feature/demo"), \
+             patch.object(roles, "orca_executable", return_value="orca"), \
+             patch.object(roles, "orca_json", return_value={"agents": [chat("planner")]}) as call:
+            self.assertEqual(roles.main(), 0)
+            self.assertIn("Режим QUICK", call.call_args.args[-1])
+
 
 class RoleInstructionsTests(unittest.TestCase):
     def test_role_materials(self):

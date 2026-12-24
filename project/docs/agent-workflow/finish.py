@@ -37,7 +37,7 @@ def merged_tree(root, target, source):
     lines = [line for line in result.stdout.splitlines() if line]
     if result.returncode == 1 and lines:
         raise ValueError("Слияние с текущей main даст конфликт в файлах: " + ", ".join(lines[1:])
-                         + ". Подтяни main в ветку фичи и пройди ревью заново.")
+                         + ". Синхронизируй ветку фичи с main через FLOW sync без правки spec.md и повторного ревью.")
     check(result.returncode == 0 and len(lines) == 1,
           result.stderr.strip() or "git merge-tree --write-tree недоступен. Нужен Git 2.38 или новее.")
     return lines[0]
@@ -132,4 +132,4 @@ def cleanup(root, state, expected):
     clean(root)
     check(not git_value(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"),
           "В worktree есть игнорируемые файлы. Сохрани их перед удалением. Слияние уже выполнено.")
-    return orca_json(exe, root, "worktree", "rm", "--worktree", "id:" + wt["id"])
+    return orca_json(exe, root, "worktree", "rm", "--worktree", "id:" + wt["id"], "--delete-branch")

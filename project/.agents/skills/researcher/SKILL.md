@@ -1,14 +1,18 @@
 ---
 name: researcher
-description: "Открыть отдельное исследование с глубоким веб-поиском и проверкой первоисточников в Orca без запуска фичи."
+description: "Открыть исследование или обсуждение с проверкой кода и первоисточников в Orca без запуска фичи."
 ---
 
 # Researcher
 
-Выбери короткий английский slug из вопроса или возьми указанный пользователем. Для продолжения сохрани slug. Запусти из корня проекта, подставив slug и сам вопрос. Сохрани в запросе ограничения пользователя на источники и доступ к сети. Добавляй --base только по явной просьбе.
+Выбери короткий английский slug из вопроса или возьми указанный пользователем. Для продолжения сохрани slug. Сохрани в запросе ограничения пользователя на источники и доступ к сети.
+
+- **Обсудить / решить без отдельного worktree (быстро, по умолчанию для вопросов):** добавь `--no-worktree`.
+- **Изолированный worktree (`research/<slug>`):** запусти без `--no-worktree` (добавляй `--base` только по явной просьбе).
+- **Удалить ненужный worktree исследования:** `python3 -B docs/agent-workflow/feature_role.py researcher SLUG --cleanup`.
 
 ```bash
-python3 -B docs/agent-workflow/feature_role.py researcher SLUG <<'ORCA_RESEARCH_END'
+python3 -B docs/agent-workflow/feature_role.py researcher SLUG --no-worktree <<'ORCA_RESEARCH_END'
 Вопрос пользователя
 ORCA_RESEARCH_END
 ```

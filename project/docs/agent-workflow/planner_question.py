@@ -47,8 +47,11 @@ end run
 
 def confirm(stage, slug, version):
     if stage == "finish":
-        question = f"{slug} — влить {version} в локальную main и удалить worktree вместе с его чатами? Ветка останется."
+        question = f"{slug} — влить {version} в локальную main и удалить worktree, его чаты и локальную ветку?"
         positive = "Влить и удалить worktree"
+    elif stage == "sync":
+        question = f"{slug} — подтянуть локальную main ({version}) в ветку фичи, разрешить конфликты и прогнать проверки без повторного ревью?"
+        positive = "Подтянуть main"
     elif stage == "spec":
         question = f"{slug} — согласовать ревизию {version} и запустить Builder с локальными коммитами в ветке фичи?"
         positive = "Согласовать и запустить"
@@ -63,7 +66,7 @@ def confirm(stage, slug, version):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--confirm", choices=("spec", "review", "finish"))
+    parser.add_argument("--confirm", choices=("spec", "review", "sync", "finish"))
     parser.add_argument("question")
     parser.add_argument("options", nargs="+")
     args = parser.parse_args()
