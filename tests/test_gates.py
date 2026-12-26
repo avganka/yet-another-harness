@@ -96,8 +96,9 @@ class GateTests(unittest.TestCase):
             gates.check_write_zones(self.root, "demo", "reviewer", self.base, end, expected_digests=expected)
 
     def test_secret_gate_duck_cases(self):
-        # Clean code + .env.example -> PASS
+        # Clean code + .env.example and .env.prod.example -> PASS
         self._commit(".env.example", "API_KEY=replace-me\n", "env example")
+        self._commit("deploy/.env.prod.example", "DB_PASS=change-me\n", "prod env example")
         end = self._commit("app.py", "def run():\n    return 2\n", "clean")
         gates.check_secrets(self.root, self.base, end)
 

@@ -251,9 +251,95 @@ def review_spec(root, slug, expected, *, include_body=True):
             f"Конец спецификации. В разделе Spec заполни строки по каждому критерию:\n{rows}\n")
 
 
-def snapshot(root, slug, role):
+def _workspace_snapshot(root, slug, role, state=None):
+    import workspace as ws
+    cfg = ws.load_config(root)
+    folder = root / "docs/features" / slug
+    spec, impl = folder / "spec.md", folder / "implementation.md"
+    rev = field(spec, "Ревизия")
+    if not re.fullmatch("[1-9][0-9]*", rev) or field(spec, "Состояние") != "согласована":
+        raise ValueError("Сначала согласуй актуальную ревизию в чате Planner.")
+    affected = ws.parse_affected_repos(field(spec, "Затронутые репозитории"), cfg)
+    if role == "builder":
+        if not any(criterion_lines(spec.read_text())):
+            raise ValueError("В spec.md нужен список в разделе «Критерии приёмки».")
+        return f"Согласована ревизия {rev}. Затронутые репозитории: {', '.join(affected)}."
+    if field(impl, "Состояние") != "готова к ревью" or field(impl, "Ревизия spec.md") != rev:
+        raise ValueError(f"Реализация ревизии {rev} ещё не готова к ревью.")
+    base_root = field(impl, "Базовый SHA всей фичи")
+    if base_root != field(folder / "analysis.md", "Базовый SHA всей фичи"):
+        raise ValueError("База реализации расходится с analysis.md.")
+    if not re.fullmatch(r"[a-f0-9]{7,64}", base_root):
+        raise ValueError("Проверь базовый SHA в implementation.md.")
+    base_root = git_value(root, "rev-parse", "--verify", base_root + "^{commit}")
+    git_value(root, "merge-base", "--is-ancestor", base_root, "HEAD")
+
+    if state is None:
+        from flow import state_path
+        st_file = state_path(root, slug)
+        state = json.loads(st_file.read_text()) if st_file.is_file() else {}
+    repos_state = state.get("repos") or {}
+    if set(repos_state) != set(affected):
+        raise ValueError(
+            "Список репозиториев в состоянии фичи не совпадает с spec.md. Запусти FLOW build заново."
+        )
+    raw_ends = ws.parse_repo_shas(field(impl, "Итоговый SHA кода"))
+    if set(raw_ends) != set(affected):
+        expected_list = ", ".join(sorted(affected))
+        raise ValueError(
+            f"В «Итоговый SHA кода» должны быть указаны ровно затронутые репозитории: {expected_list}."
+        )
+    ranges = []
+    ws_end_sha = None
+    for name in sorted(affected):
+        wt = ws.repo_worktree_path(root, cfg, name)
+        if not wt.is_dir():
+            raise ValueError(f"Не найден worktree репозитория «{name}»: {wt}")
+        expected_branch = repos_state[name]["branch"]
+        cur_branch = git_value(wt, "branch", "--show-current")
+        if cur_branch != expected_branch:
+            raise ValueError(
+                f"Репозиторий «{name}» на ветке «{cur_branch or 'HEAD'}», ожидалась «{expected_branch}»."
+            )
+        base_sha = git_value(wt, "rev-parse", "--verify", repos_state[name]["base"] + "^{commit}")
+        end_sha = git_value(wt, "rev-parse", "--verify", raw_ends[name] + "^{commit}")
+        git_value(wt, "merge-base", "--is-ancestor", base_sha, end_sha)
+        git_value(wt, "merge-base", "--is-ancestor", end_sha, "HEAD")
+        if name == ws.WORKSPACE_REPO_NAME:
+            ws_end_sha = end_sha
+        elif (git_value(wt, "diff", "--name-only", end_sha, "HEAD")
+                or git_value(wt, "status", "--porcelain", "--untracked-files=all")):
+            raise ValueError(
+                f"В репозитории «{name}» есть изменения после итогового SHA или незакоммиченные файлы."
+            )
+        ranges.append(f"{name} ({base_sha}..{end_sha})")
+
+    paths = ["--", ".", f":(exclude){cfg['repos_dir']}",
+             *[f":(exclude)docs/features/{slug}/{name}.md"
+               for name in ("analysis", "spec", "implementation", "review", "summary")]]
+    committed_paths = paths.copy()
+    manifest = HERE / "installed-files.txt"
+    if manifest.exists():
+        paths.append(":(exclude)docs/agent-workflow/installed-files.txt")
+        for entry in manifest.read_text().splitlines():
+            checksum, name = entry.split(" ", 1)
+            file = root / name
+            if (name.startswith(("docs/agent-workflow/", ".agents/skills/")) and ".." not in name
+                    and file.is_file() and not file.is_symlink()
+                    and hashlib.sha256(file.read_bytes()).hexdigest() == checksum):
+                paths.append(":(exclude,literal)" + name)
+    root_compare = ws_end_sha or base_root
+    if (git_value(root, "diff", "--name-only", root_compare, "HEAD", *committed_paths)
+            or git_value(root, "status", "--porcelain", "--untracked-files=all", *paths)):
+        raise ValueError("В корне workspace есть посторонние изменения вне артефактов фичи.")
+    return f"Ревизия {rev}. Пользователь передал на ревью диапазоны: {', '.join(ranges)}."
+
+
+def snapshot(root, slug, role, state=None):
     if role == "planner":
         return ""
+    if (Path(root) / "workspace.json").is_file():
+        return _workspace_snapshot(Path(root), slug, role, state=state)
     folder = root / "docs/features" / slug
     spec, impl = folder / "spec.md", folder / "implementation.md"
     rev = field(spec, "Ревизия")
@@ -375,12 +461,111 @@ def current_workspace_info():
     return dict(worktree=str(root), worktree_id=wt["id"], head=head, branch=branch)
 
 
+def workspace_prompt_context(root, role, slug, state=None, *, no_worktree=False):
+    """Build compact multi-repo instructions injected only when workspace.json exists."""
+    root = Path(root)
+    if not (root / "workspace.json").is_file():
+        return ""
+    import workspace as ws
+    cfg = ws.load_config(root)
+    repos_dir = cfg["repos_dir"]
+    lines = ["\n## Multi-repo режим (workspace.json)"]
+    if not cfg["repos"]:
+        lines.append(
+            "В workspace.json пока нет зарегистрированных репозиториев. "
+            "Зарегистрируй сервисы через основной скрипт: `bash /путь/к/ai-harness/install.sh --register <путь>`."
+        )
+        return "\n".join(lines) + "\n"
+
+    services_doc_note = (
+        " Сводный индекс сервисов доступен в `docs/workspace-services.md`."
+        if (root / ws.SERVICES_DOC).is_file() else ""
+    )
+
+    if role == "researcher":
+        lines.append("Зарегистрированные репозитории (только чтение):" + services_doc_note)
+        for name, info in sorted(cfg["repos"].items()):
+            location = info["main_path"] if no_worktree else f"{repos_dir}/{name}"
+            lines.append(f"- `{name}` — `{location}` (основная ветка `{info['default_branch']}`)")
+        return "\n".join(lines) + "\n"
+
+    if role == "planner":
+        lines.append(f"Все зарегистрированные репозитории доступны для чтения в `{repos_dir}/`:{services_doc_note}")
+        for name, info in sorted(cfg["repos"].items()):
+            lines.append(f"- `{name}` → `{repos_dir}/{name}` (основная ветка `{info['default_branch']}`)")
+        lines.append(
+            "Прочитай системный `ARCHITECTURE.md` в корне и локальные `ARCHITECTURE.md` / `AGENTS.md` нужных сервисов. "
+            f"На этапе планирования не меняй файлы в `{repos_dir}/`. "
+            "В `spec.md` обязательно заполни поле `- Затронутые репозитории — repo1, repo2` (имена из списка выше; "
+            f"если фича также меняет системные файлы в корне workspace вроде `ARCHITECTURE.md`, `GLOSSARY.md` или ADR — добавь `{ws.WORKSPACE_REPO_NAME}`). "
+            "На `FLOW build` скрипт сам создаст ветки фичи только в указанных репозиториях. "
+            "В `analysis.md` запиши базовый SHA корня workspace."
+        )
+        return "\n".join(lines) + "\n"
+
+    repos_state = (state or {}).get("repos") or {}
+    affected = sorted(repos_state)
+    readonly = [name for name in sorted(cfg["repos"]) if name not in repos_state]
+
+    if role == "builder":
+        lines.append("Затронутые репозитории (работай и коммить код ТОЛЬКО в них):")
+        for name in affected:
+            rs = repos_state[name]
+            location = "корень `.` (НЕ трогай spec.md/analysis.md/review.md/summary.md)" if name == ws.WORKSPACE_REPO_NAME else f"`{repos_dir}/{name}`"
+            lines.append(
+                f"- `{name}` → {location}, ветка `{rs['branch']}` "
+                f"(основная `{rs['default_branch']}`, базовый SHA `{rs['base']}`)"
+            )
+        if readonly:
+            lines.append(
+                f"Репозитории только для чтения (НЕ правь и не коммить): {', '.join(f'`{repos_dir}/{n}`' for n in readonly)}."
+            )
+        example = ", ".join(f"{name}:<полный_SHA>" for name in affected)
+        lines.append(
+            "Учитывай локальные правила, профиль и дизайн каждого затронутого сервиса "
+            "(`ARCHITECTURE.md`, `AGENTS.md`, `DESIGN.md` внутри `repos/<name>/`, если есть). "
+            "Коммить изменения внутри каждого затронутого репозитория в его ветке фичи (не в основную ветку, без push). "
+            f"В `docs/features/{slug}/implementation.md` оставь `- Базовый SHA всей фичи — ` из `analysis.md`, "
+            f"а в `- Итоговый SHA кода — ` укажи `{example}`."
+        )
+        return "\n".join(lines) + "\n"
+
+    if role == "reviewer":
+        repos_end = (state or {}).get("repos_end") or {}
+        prev_repos_end = (state or {}).get("prev_repos_end") or {}
+        lines.append("Проверяемые репозитории и диапазоны:")
+        for name in affected:
+            rs = repos_state[name]
+            end_sha = repos_end.get(name, "HEAD")
+            delta = ""
+            if prev_repos_end.get(name) and prev_repos_end[name] != end_sha:
+                delta = f", дельта исправлений `{prev_repos_end[name]}..{end_sha}`"
+            if name == ws.WORKSPACE_REPO_NAME:
+                lines.append(f"- `{name}` → корень `.`: `git diff {rs['base']}..{end_sha}`{delta}")
+            else:
+                lines.append(
+                    f"- `{name}` → `{repos_dir}/{name}`: `git -C {repos_dir}/{name} diff {rs['base']}..{end_sha}`{delta}"
+                )
+        lines.append(
+            "Оценивай суммарный размер диффа по всем затронутым репозиториям и сверяй Standards как с корневым `AGENTS.md`, "
+            "так и с локальными правилами каждого затронутого сервиса (`repos/<name>/AGENTS.md`, `CODING_STANDARDS.md`, `ARCHITECTURE.md`). "
+            "Не изменяй файлы ни в корне workspace, ни в `repos/`. "
+            "В `review.md` перенеси точные поля `- Базовый SHA всей фичи — ` и `- Итоговый SHA кода — ` из `implementation.md`."
+        )
+        return "\n".join(lines) + "\n"
+
+    return ""
+
+
 def cleanup_research_worktree(slug):
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
         raise ValueError("Проверь имя исследования.")
     info = worktree("research-" + slug, existing=True, branch="research/" + slug)
     exe = orca_executable()
     root = Path(info["worktree"]).resolve()
+    if (root / "workspace.json").is_file():
+        import workspace as ws
+        ws.remove_mounted_worktrees(root, delete_branches=False)
     res = orca_json(exe, root, "worktree", "rm", "--worktree", "id:" + info["worktree_id"], "--delete-branch")
     print(json.dumps(res, ensure_ascii=False))
     return 0
@@ -430,13 +615,14 @@ def main():
     root = Path(info["worktree"])
     if git_value(root, "branch", "--show-current") != info["branch"]:
         raise ValueError("Ветка в Git не совпадает с данными Orca.")
+    state = None
     if dispatched:
         from flow import state_path
         state = json.loads(state_path(root, slug).read_text())
         allowed = ("reviewing",) if role == "reviewer" else ("building", "fixing", "syncing")
         if not args.dispatch or state.get("token") != args.dispatch or state.get("stage") not in allowed:
             raise ValueError("Запуск доступен через Planner.")
-    scope = snapshot(root, slug, role) if dispatched else ""
+    scope = (snapshot(root, slug, role, state=state) if (root / "workspace.json").is_file() else snapshot(root, slug, role)) if dispatched else ""
     title = f"{role.title()} · {slug}"
     selector = "id:" + info["worktree_id"]
     exe = orca_executable()
@@ -474,10 +660,11 @@ def main():
         candidates = select_candidates(role, installed, limits, now_ms=now_ms)
 
     if role == "reviewer":
-        if state.get("prev_end"):
+        if state.get("prev_end") and not (root / "workspace.json").is_file():
             scope += f" Дельта исправлений с прошлого ревью {state['prev_end']}..{state['end']}."
         scope += review_spec(root, slug, state["spec"],
                              include_body=not (chat and state.get("reviewed_spec") == state["spec"]))
+    ws_context = workspace_prompt_context(root, role, slug, state=state, no_worktree=args.no_worktree)
     header = (f"Ты {title}. Работай только в {root}, ветка {info['branch']}. "
               f"HEAD на момент запроса {info['head']}. {scope}\n")
     body = ("Продолжаем в существующем чате роли — базовые инструкции и шаблоны уже выше в истории. "
@@ -494,7 +681,7 @@ def main():
         "(1–3 критерия приёмки, чёткие границы) и запроси согласование.\n"
         if args.quick else ""
     )
-    prompt = header + body + quick_note + research + "\nЗапрос пользователя:\n" + (task or default_task)
+    prompt = header + ws_context + body + quick_note + research + "\nЗапрос пользователя:\n" + (task or default_task)
     if chat:
         sid = chat["orcaSessionId"]
         model = None

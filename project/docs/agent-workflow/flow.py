@@ -15,6 +15,9 @@ from feature_worktree import git_value
 from gates import (
     check_project_gate,
     check_secrets,
+    check_workspace_project_gates,
+    check_workspace_secrets,
+    check_workspace_write_zones,
     check_write_zones,
     extract_review_issues,
     file_digest,
@@ -54,11 +57,28 @@ def check_review(report, spec):
                         f"Нет результата для критерия spec.md:{number} в разделе Spec.")
 
 
+def _resolve_workspace_ends(root, cfg, raw_value, expected_repos):
+    import workspace as ws
+    parsed = ws.parse_repo_shas(raw_value)
+    require(set(parsed) == set(expected_repos),
+            f"Ожидались SHA ровно для репозиториев: {', '.join(sorted(expected_repos))}.")
+    resolved = {}
+    for name in sorted(parsed):
+        wt = ws.repo_worktree_path(root, cfg, name)
+        resolved[name] = git_value(wt, "rev-parse", "--verify", parsed[name] + "^{commit}")
+    return resolved, ws.format_repo_shas(resolved)
+
+
 def transition(root, slug, action, arg, state, path):
     folder = root / "docs/features" / slug
     spec, impl, report = [folder / name for name in ("spec.md", "implementation.md", "review.md")]
     stage = state.get("stage", "new")
     count = state.get("fixes", 0)
+    is_ws = (Path(root) / "workspace.json").is_file()
+    ws_cfg = None
+    if is_ws:
+        import workspace as ws
+        ws_cfg = ws.load_config(root)
 
     def save(next_stage):
         state["stage"] = next_stage
@@ -86,7 +106,10 @@ def transition(root, slug, action, arg, state, path):
     require(stage != "merged", "Фича уже в main. Доступны status и cleanup.")
     if action == "proposal":
         require(field(spec, "Состояние") == "черновик", "Нужен черновик спецификации.")
-        print(json.dumps({"rev": field(spec, "Ревизия"), "draft": digest(spec)}))
+        out = {"rev": field(spec, "Ревизия"), "draft": digest(spec)}
+        if is_ws:
+            out["repos"] = ws.parse_affected_repos(field(spec, "Затронутые репозитории"), ws_cfg)
+        print(json.dumps(out, ensure_ascii=False))
         return
     if action == "cancel":
         state.pop("token", None)
@@ -100,17 +123,37 @@ def transition(root, slug, action, arg, state, path):
         event = "blocked"
         sync_done = False
         if action == "done":
-            snapshot(root, slug, "reviewer")
-            base_sha = field(impl, "Базовый SHA всей фичи")
-            end = field(impl, "Итоговый SHA кода")
+            if is_ws:
+                snapshot(root, slug, "reviewer", state=state)
+                base_sha = field(impl, "Базовый SHA всей фичи")
+                repos_state = state.get("repos") or {}
+                end_map, end = _resolve_workspace_ends(root, ws_cfg, field(impl, "Итоговый SHA кода"), repos_state)
+            else:
+                snapshot(root, slug, "reviewer")
+                base_sha = field(impl, "Базовый SHA всей фичи")
+                end = field(impl, "Итоговый SHA кода")
+                end_map = None
             if stage == "reviewing":
                 require(end == state["end"] and digest(impl) == state["implementation"],
                         "Снимок изменился во время ревью.")
-                check_write_zones(root, slug, "reviewer", base_sha, end,
-                                  expected_digests=state.get("zone_digests"))
-                require(field(report, "Ревизия spec.md") == state["rev"]
-                        and field(report, "Базовый SHA всей фичи") == base_sha
-                        and field(report, "Итоговый SHA кода") == end, "Отчёт не соответствует снимку.")
+                if is_ws:
+                    check_workspace_write_zones(
+                        root, slug, "reviewer", ws_cfg, repos_state, end_map,
+                        expected_digests=state.get("zone_digests"),
+                        readonly_heads=state.get("readonly_heads"),
+                    )
+                    _, report_end = _resolve_workspace_ends(
+                        root, ws_cfg, field(report, "Итоговый SHA кода"), repos_state
+                    )
+                    require(field(report, "Ревизия spec.md") == state["rev"]
+                            and field(report, "Базовый SHA всей фичи") == base_sha
+                            and report_end == end, "Отчёт не соответствует снимку.")
+                else:
+                    check_write_zones(root, slug, "reviewer", base_sha, end,
+                                      expected_digests=state.get("zone_digests"))
+                    require(field(report, "Ревизия spec.md") == state["rev"]
+                            and field(report, "Базовый SHA всей фичи") == base_sha
+                            and field(report, "Итоговый SHA кода") == end, "Отчёт не соответствует снимку.")
                 verdict = field(report, "Вердикт")
                 if verdict != "проверка заблокирована":
                     check_review(report, spec)
@@ -130,12 +173,27 @@ def transition(root, slug, action, arg, state, path):
             elif stage == "syncing":
                 prev_end = state.get("sync_base_end", state["end"])
                 require(end != prev_end, "Нет нового коммита синхронизации с main.")
-                git_value(root, "merge-base", "--is-ancestor", prev_end, end)
-                check_write_zones(root, slug, "builder", base_sha, end,
-                                  expected_digests=state.get("zone_digests"))
-                check_secrets(root, base_sha, end)
-                check_project_gate(root)
-                state.update(end=end, implementation=digest(impl))
+                if is_ws:
+                    prev_repos = state.get("sync_base_repos") or state.get("repos_end") or {}
+                    for name in sorted(repos_state):
+                        wt = ws.repo_worktree_path(root, ws_cfg, name)
+                        git_value(wt, "merge-base", "--is-ancestor", prev_repos[name], end_map[name])
+                    check_workspace_write_zones(
+                        root, slug, "builder", ws_cfg, repos_state, end_map,
+                        expected_digests=state.get("zone_digests"),
+                        readonly_heads=state.get("readonly_heads"),
+                    )
+                    check_workspace_secrets(root, ws_cfg, repos_state, end_map)
+                    check_workspace_project_gates(root, ws_cfg, repos_state)
+                    state.update(end=end, repos_end=end_map, implementation=digest(impl))
+                    state.pop("sync_base_repos", None)
+                else:
+                    git_value(root, "merge-base", "--is-ancestor", prev_end, end)
+                    check_write_zones(root, slug, "builder", base_sha, end,
+                                      expected_digests=state.get("zone_digests"))
+                    check_secrets(root, base_sha, end)
+                    check_project_gate(root)
+                    state.update(end=end, implementation=digest(impl))
                 state.pop("sync_base_end", None)
                 event = "accepted"
                 sync_done = True
@@ -143,13 +201,26 @@ def transition(root, slug, action, arg, state, path):
                 if stage == "fixing":
                     require(end != state["end"], "Нет нового результата исправлений.")
                     state["prev_end"] = state["end"]
+                    if is_ws:
+                        state["prev_repos_end"] = state.get("repos_end")
                 else:
                     state.pop("prev_end", None)
-                check_write_zones(root, slug, "builder", base_sha, end,
-                                  expected_digests=state.get("zone_digests"))
-                check_secrets(root, base_sha, end)
-                check_project_gate(root)
-                state.update(end=end, implementation=digest(impl))
+                    state.pop("prev_repos_end", None)
+                if is_ws:
+                    check_workspace_write_zones(
+                        root, slug, "builder", ws_cfg, repos_state, end_map,
+                        expected_digests=state.get("zone_digests"),
+                        readonly_heads=state.get("readonly_heads"),
+                    )
+                    check_workspace_secrets(root, ws_cfg, repos_state, end_map)
+                    check_workspace_project_gates(root, ws_cfg, repos_state)
+                    state.update(end=end, repos_end=end_map, implementation=digest(impl))
+                else:
+                    check_write_zones(root, slug, "builder", base_sha, end,
+                                      expected_digests=state.get("zone_digests"))
+                    check_secrets(root, base_sha, end)
+                    check_project_gate(root)
+                    state.update(end=end, implementation=digest(impl))
                 event = "ready" if stage == "building" else "fixed"
         state.pop("token")
         state.pop("zone_digests", None)
@@ -170,7 +241,8 @@ def transition(root, slug, action, arg, state, path):
 
     previous = state.copy()
     branch = git_value(root, "branch", "--show-current")
-    require(branch and branch != "main", "Для работы агентов нужна ветка фичи вне main.")
+    default_branch = ws_cfg["default_branch"] if is_ws else "main"
+    require(branch and branch not in ("main", default_branch), "Для работы агентов нужна ветка фичи вне main.")
     if action == "build":
         require(stage not in ("building","fixing","reviewing","changes","fixed","limit"),
                 "Этап занят или требуется решение пользователя.")
@@ -179,9 +251,18 @@ def transition(root, slug, action, arg, state, path):
             require(hashlib.sha256(data).hexdigest() == arg, "Черновик изменился. Запроси новое согласование.")
             require(field(spec, "Состояние") == "черновик" and re.fullmatch("[1-9][0-9]*", field(spec, "Ревизия"))
                     and any(criterion_lines(data.decode())), "Проверь ревизию, состояние и критерии черновика.")
+            if is_ws:
+                ws.parse_affected_repos(field(spec, "Затронутые репозитории"), ws_cfg)
             approved, n = re.subn(r"(?m)^- Состояние — черновик(?=\r?$)", "- Состояние — согласована", data.decode())
             require(n == 1, "Проверь поле состояния черновика.")
             spec.write_bytes(approved.encode())
+        if is_ws:
+            affected = ws.parse_affected_repos(field(spec, "Затронутые репозитории"), ws_cfg)
+            repos_state, readonly_heads = ws.ensure_feature_worktrees(
+                root, slug, affected, branch, existing=state.get("repos")
+            )
+            state["repos"] = repos_state
+            state["readonly_heads"] = readonly_heads
         snapshot(root, slug, "builder")
         require(stage != "ready" or state["spec"] != digest(spec), "Реализация уже готова.")
         state.update(spec=digest(spec), rev=field(spec,"Ревизия"))
@@ -193,13 +274,18 @@ def transition(root, slug, action, arg, state, path):
         snapshot(root, slug, "builder")
         if stage == "accepted":
             state["sync_base_end"] = state["end"]
+            if is_ws:
+                state["sync_base_repos"] = state.get("repos_end")
         next_stage = "syncing"
     elif action == "fallback":
         require(stage in ("building", "fixing", "reviewing", "syncing"),
                 "Переключение модели доступно только для активного этапа building, fixing, syncing или reviewing.")
         if stage == "reviewing":
             require(state.get("approved"), "Ревью не подтверждено.")
-            snapshot(root, slug, "reviewer")
+            if is_ws:
+                snapshot(root, slug, "reviewer", state=state)
+            else:
+                snapshot(root, slug, "reviewer")
             require(state["implementation"] == digest(impl), "Реализация изменилась.")
         else:
             if stage == "fixing":
@@ -211,10 +297,20 @@ def transition(root, slug, action, arg, state, path):
         state["fallbacks"] = int(state.get("fallbacks", 0)) + 1
         next_stage = stage
     else:
-        snapshot(root, slug, "reviewer")
+        if is_ws:
+            snapshot(root, slug, "reviewer", state=state)
+        else:
+            snapshot(root, slug, "reviewer")
         require(state["implementation"] == digest(impl), "Реализация изменилась.")
         if action == "approve":
-            require(stage == "ready" and arg == state["end"], "Нужно подтверждение текущего SHA.")
+            approved_match = arg == state["end"]
+            if not approved_match and is_ws and arg:
+                try:
+                    _, canonical_arg = _resolve_workspace_ends(root, ws_cfg, arg, state.get("repos") or {})
+                    approved_match = canonical_arg == state["end"]
+                except ValueError:
+                    approved_match = False
+            require(stage == "ready" and approved_match, "Нужно подтверждение текущего SHA.")
             state["approved"] = state["end"]
             next_stage = "reviewing"
         else:
@@ -234,6 +330,7 @@ def transition(root, slug, action, arg, state, path):
     if action == "build":
         state.pop("approved", None)
         state.pop("sync_base_end", None)
+        state.pop("sync_base_repos", None)
         state.pop("last_review_issues", None)
         state.pop("repeated_rejection", None)
     state.update(planner=planner["orcaSessionId"], token=secrets.token_hex(12))
@@ -247,16 +344,32 @@ def transition(root, slug, action, arg, state, path):
     if next_stage == "fixing":
         task = "Исправь только замечания review.md и заново проверь всю фичу."
     elif next_stage == "syncing":
-        task = (f"Подтяни актуальную локальную main в ветку {branch} через git merge main (без rebase и переписывания истории), "
-                "разреши конфликты с сохранением принятых изменений фичи и правок из main, прогони все согласованные проверки, "
-                f"закоммить результат в ветке {branch} и обнови в implementation.md «Итоговый SHA кода» и результаты проверок "
-                "(сохрани «Состояние — готова к ревью» и прежний «Базовый SHA всей фичи»). spec.md и review.md не меняй.")
+        if is_ws:
+            cmds = "; ".join(
+                (f"git merge {rs['default_branch']}" if name == ws.WORKSPACE_REPO_NAME
+                 else f"git -C {ws_cfg['repos_dir']}/{name} merge {rs['default_branch']}")
+                for name, rs in sorted((state.get("repos") or {}).items())
+            )
+            task = (f"Подтяни актуальные основные ветки в затронутых репозиториях ({cmds}, без rebase и переписывания истории), "
+                    "разреши конфликты с сохранением принятых изменений фичи, прогони все согласованные проверки, "
+                    "закоммить результаты в ветках фичи и обнови в implementation.md «Итоговый SHA кода» и результаты проверок "
+                    "(сохрани «Состояние — готова к ревью» и прежний «Базовый SHA всей фичи»). spec.md и review.md не меняй.")
+        else:
+            task = (f"Подтяни актуальную локальную main в ветку {branch} через git merge main (без rebase и переписывания истории), "
+                    "разреши конфликты с сохранением принятых изменений фичи и правок из main, прогони все согласованные проверки, "
+                    f"закоммить результат в ветке {branch} и обнови в implementation.md «Итоговый SHA кода» и результаты проверок "
+                    "(сохрани «Состояние — готова к ревью» и прежний «Базовый SHA всей фичи»). spec.md и review.md не меняй.")
     else:
         task = "Выполни этап по текущей спецификации."
     callback = shlex.join(["python3","-B",str(HERE/"flow.py"),slug])
     if role == "builder":
-        task += (f" Пользователь разрешил локальные коммиты реализации и исправлений в ветке {branch} "
-                 "без дополнительного подтверждения. Перед коммитом проверь ветку. В main не коммить. Не делай push.")
+        if is_ws:
+            task += (f" Пользователь разрешил локальные коммиты реализации и исправлений в ветке {branch} "
+                     "каждого затронутого репозитория без дополнительного подтверждения. "
+                     "Перед коммитом проверь ветку. В основную ветку не коммить. Не делай push.")
+        else:
+            task += (f" Пользователь разрешил локальные коммиты реализации и исправлений в ветке {branch} "
+                     "без дополнительного подтверждения. Перед коммитом проверь ветку. В main не коммить. Не делай push.")
         if action == "fallback":
             task += " Предыдущий чат роли остановлен по лимиту или сбою — перед правками сверь git status и текущие файлы фичи."
     task += (f"\nПосле сохранения результата обязательно выполни из корня фичи {callback} done {state['token']}. "

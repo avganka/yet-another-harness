@@ -12,6 +12,14 @@ bash /путь/к/orca-project-starter/install.sh /путь/к/репозито�
 
 Установщик добавит `.agents/skills/` и `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`. С флагом `--with-hooks` он также поставит git-гардрейлы (`pre-commit` против прямых коммитов в `main` и `pre-push` против случайного `git push`). Закоммить файлы шаблона, чтобы скиллы были доступны и в новых worktree. Начинать и продолжать фичу можно из обычной сессии исходного проекта. Для быстрого старта агентов можно скопировать [ARCHITECTURE-TEMPLATE.md](project/docs/agent-workflow/ARCHITECTURE-TEMPLATE.md) в корень проекта как `ARCHITECTURE.md` (≤60 строк).
 
+## Оркестратор основной ветки (`main`)
+
+Если начать обычный диалог в основной ветке (`main`) без вызова роли, правило в [AGENTS.md](project/AGENTS.md) автоматически включает режим **Оркестратора** ([role-orchestrator.md](project/docs/agent-workflow/role-orchestrator.md); также доступен явно через `$orchestrator`):
+
+- на `main` агент **не правит код и не коммитит** — свободно обсуждает идеи, читает код и архитектуру;
+- как только обсуждение доходит до задачи в работу, Оркестратор классифицирует её (полный `Planner`, быстрый `Planner --quick` или `Researcher`) и **всегда открывает интерактивное окно подтверждения** (встроенную форму агента или системный диалог на macOS) с выбором режима или продолжением обсуждения;
+- после подтверждения сам запускает нужную роль со сжатым брифом уже принятых в диалоге решений, чтобы `Planner` не переспрашивал одно и то же.
+
 ## Исследование и обсуждение по желанию
 
 1. Вызови `$researcher csv-memory Исследуй, почему экспорт больших CSV расходует много памяти`. Для быстрого обсуждения и принятия решения без отдельного worktree скилл использует `--no-worktree`; для изолированной ветки `research/<slug>` запускай без этого флага.
@@ -127,3 +135,35 @@ $project-init Собери профиль проекта и быстрые пр�
 ```
 
 Он изучит стек, создаст компактный `ARCHITECTURE.md` (≤60 строк по [ARCHITECTURE-TEMPLATE.md](project/docs/agent-workflow/ARCHITECTURE-TEMPLATE.md)), настроит и проверит `.orca-gates.json` (`routine_checks`), а для фронтенд-проектов зафиксирует текущую визуальную систему в `DESIGN.md`. Остальные скиллы (`$test-cull`, `$ui-design`, `$de-slop`, `$retro`) запускаются только по ситуации.
+
+## Multi-repo режим (`--workspace`, опционально)
+
+Для проектов из нескольких независимых репозиториев (например, плоская структура `agent-harness/`, `movie-api/`, `movie-web/`, `proxy/`) весь харнесс ставится в одну отдельную Git-папку `agent-harness/`, а сервисы подключаются явно через основной скрипт [install.sh](install.sh) (по принципу DI):
+
+```bash
+# 1. Инициализировать пустой контейнер workspace (ничего сам не сканирует):
+mkdir -p agent-harness && git -C agent-harness init -b main
+bash /путь/к/ai-harness/install.sh ./agent-harness --workspace --with-hooks
+
+# 2. Зарегистрировать сервисы (подтягивает их профили, скиллы и при --with-hooks ставит гардрейлы):
+bash /путь/к/ai-harness/install.sh ./agent-harness --register ./movie-api --with-hooks
+bash /путь/к/ai-harness/install.sh ./agent-harness --register ./movie-web --default-branch main --with-hooks
+bash /путь/к/ai-harness/install.sh ./agent-harness --register ./proxy --default-branch master --with-hooks
+
+# 3. Обновить подтянутый контекст и сервисные скиллы после правок в сервисах:
+bash /путь/к/ai-harness/install.sh ./agent-harness --sync
+
+# 4. Отвязать сервис (убирает из workspace.json, docs/workspace-services.md, удаляет его скиллы и управляемые хуки):
+bash /путь/к/ai-harness/install.sh ./agent-harness --unregister proxy
+
+# 5. Миграция из уже существующего single-repo харнесса в multi-repo workspace:
+bash /путь/к/ai-harness/install.sh ./agent-harness --migrate-from ./movie-api --dry-run
+bash /путь/к/ai-harness/install.sh ./agent-harness --migrate-from ./movie-api [--with-hooks] [--keep-artifacts]
+```
+
+- **Миграция из single-repo (`--migrate-from`):** если `agent-harness/` ещё не инициализирован, команда сама настроит его как `--workspace`, перенесёт `docs/features/` и `docs/research/` из исходного репо (при конфликте slug добавит префикс `<service>--`, флаг `--keep-artifacts` оставит копии в исходном репо), аккуратно удалит из сервиса только нетронутые файлы ядра (`docs/agent-workflow/`, ядро `.agents/skills/`, шаблонный `AGENTS.md`), **сохранив** специфичные файлы сервиса (`ARCHITECTURE.md`, `.orca-gates.json`, `DESIGN.md`, кастомный `AGENTS.md` и сервисные скиллы), и сразу зарегистрирует сервис в `workspace.json`. Изменённые вручную файлы ядра не удаляются молча — они попадают в `skipped_modified` отчёта. Автоматические коммиты не делаются: проверь `git status` в обоих репо и закоммить результат.
+
+- **Разделение зон:** ядро харнесса (`.agents/skills/`, `docs/agent-workflow/`, системный `ARCHITECTURE.md`, `docs/features/<slug>/`) живёт только в `agent-harness/`. Специфичные вещи каждого сервиса (`ARCHITECTURE.md`, `.orca-gates.json`, `DESIGN.md`, локальные `AGENTS.md` и сервисные скиллы `.agents/skills/*`) живут в самом сервисе и автоматически подтягиваются при `--register`/`--sync` (а при `--unregister` подчищаются).
+- **Работа с worktree:** в Orca открывается только `agent-harness/`. На этапе Planner зарегистрированные сервисы монтируются в `repos/<service>` в режиме `--detach` (только чтение, без создания веток). Planner фиксирует `- Затронутые репозитории — movie-api, movie-web` в `spec.md` (если фича также меняет системный `ARCHITECTURE.md` или другие файлы в корне workspace — добавляется встроенное имя `workspace`), и на `FLOW build` ветки `feature/<slug>` создаются только в этих сервисах.
+- **Гейты и завершение:** `FLOW done` прогоняет зоны записи (включая запрет правок нетронутых сервисов), секреты и `.orca-gates.json` в каждом затронутом сервисе. `FLOW finish-plan` проверяет отсутствие конфликтов (`git merge-tree`) сразу во всех затронутых сервисах с их `default_branch` до начала слияния; при конфликте работает `FLOW sync` без повторного ревью. `FLOW cleanup` безопасно удаляет дочерние worktree, влитые ветки и worktree `agent-harness`.
+- **Локальные пути:** при необходимости пути или `default_branch` на другой машине можно переопределить в gitignored-файле `workspace.local.json`. Обычная single-repo установка (без `--workspace`) не меняется.

@@ -453,3 +453,18 @@ class ApprovalTests(unittest.TestCase):
                        "CONFIRM review demo SHA", "CONFIRM finish demo END", "FLOW cleanup COMMIT"):
             self.assertIn(marker, prompt)
         self.assertNotIn("отдельными явными сообщениями", prompt)
+
+    def test_main_orchestrator_rules_and_planner_brief_handoff(self):
+        project_dir = Path(__file__).resolve().parents[1] / "project"
+        agents_md = (project_dir / "AGENTS.md").read_text()
+        orch_md = (project_dir / "docs/agent-workflow/role-orchestrator.md").read_text()
+        orch_skill = (project_dir / ".agents/skills/orchestrator/SKILL.md").read_text()
+        planner_prompt = roles.instructions("planner", "demo")
+
+        self.assertIn("role-orchestrator.md", agents_md)
+        self.assertIn("не редактируй код", agents_md)
+        for marker in ("planner_question.py", "--quick", "feature_role.py", "Продолжить обсуждение",
+                       "Уже принятые решения"):
+            self.assertIn(marker, orch_md)
+        self.assertIn("role-orchestrator.md", orch_skill)
+        self.assertIn("брифом от Оркестратора", planner_prompt)

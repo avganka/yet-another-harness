@@ -3,9 +3,16 @@ set -euo pipefail
 shopt -s nullglob
 
 usage() {
-    printf 'Использование: bash install.sh [путь-к-проекту] [--dry-run] [--with-hooks]\n'
-    printf 'Без пути установка идёт в текущую папку.\n'
-    printf '--with-hooks дополнительно ставит git-гардрейлы (запрет прямых коммитов в main и git push).\n'
+    printf 'Использование:\n'
+    printf '  bash install.sh [путь-к-проекту] [--dry-run] [--with-hooks] [--workspace]\n'
+    printf '  bash install.sh [путь-к-workspace] --register <путь-к-сервису> [--name NAME] [--default-branch BRANCH] [--with-hooks]\n'
+    printf '  bash install.sh [путь-к-workspace] --migrate-from <single-repo> [--name NAME] [--default-branch BRANCH] [--with-hooks] [--keep-artifacts] [--dry-run]\n'
+    printf '  bash install.sh [путь-к-workspace] --unregister <имя> [--remove-hooks]\n'
+    printf '  bash install.sh [путь-к-workspace] --sync | --list | --status\n'
+    printf '\nБез пути работа идёт с текущей папкой.\n'
+    printf -- '--with-hooks дополнительно ставит git-гардрейлы (запрет прямых коммитов в основную ветку и git push).\n'
+    printf -- '--workspace инициализирует пустой multi-repo контейнер (workspace.json + .gitignore).\n'
+    printf -- '--migrate-from переносит существующий single-repo харнесс в multi-repo workspace.\n'
 }
 
 fail() {
@@ -16,15 +23,70 @@ fail() {
 project=""
 dry_run=0
 with_hooks=0
-for argument in "$@"; do
+workspace_mode=0
+ws_action=""
+register_path=""
+register_name=""
+register_branch=""
+unregister_name=""
+remove_hooks=0
+keep_artifacts=0
+
+require_value() {
+    local flag="$1" remaining="$2"
+    (( remaining >= 2 )) || fail "Флаг $flag требует значение."
+}
+
+set_ws_action() {
+    [[ -z "$ws_action" ]] || fail "Нельзя совмещать $ws_action и $1."
+    ws_action="$1"
+}
+
+while (( $# > 0 )); do
+    argument="$1"
     case "$argument" in
-        --dry-run) dry_run=1 ;;
-        --with-hooks) with_hooks=1 ;;
+        --dry-run) dry_run=1; shift ;;
+        --with-hooks) with_hooks=1; shift ;;
+        --workspace) workspace_mode=1; shift ;;
+        --register)
+            require_value "$argument" "$#"
+            set_ws_action "register"
+            register_path="$2"
+            shift 2
+            ;;
+        --migrate-from)
+            require_value "$argument" "$#"
+            set_ws_action "migrate"
+            register_path="$2"
+            shift 2
+            ;;
+        --name)
+            require_value "$argument" "$#"
+            register_name="$2"
+            shift 2
+            ;;
+        --default-branch)
+            require_value "$argument" "$#"
+            register_branch="$2"
+            shift 2
+            ;;
+        --unregister)
+            require_value "$argument" "$#"
+            set_ws_action "unregister"
+            unregister_name="$2"
+            shift 2
+            ;;
+        --remove-hooks) remove_hooks=1; shift ;;
+        --keep-artifacts) keep_artifacts=1; shift ;;
+        --sync) set_ws_action "sync"; shift ;;
+        --list) set_ws_action "list"; shift ;;
+        --status) set_ws_action "status"; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) fail "Неизвестный параметр: $argument" ;;
         *)
             [[ -z "$project" ]] || fail 'Укажи только одну папку проекта.'
             project="$argument"
+            shift
             ;;
     esac
 done
@@ -33,6 +95,61 @@ starter=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 template="$starter/project"
 workflow='docs/agent-workflow'
 target=$(cd -P -- "${project:-$PWD}" 2>/dev/null && pwd -P) || fail "Папка проекта недоступна: $project"
+
+if [[ -n "$ws_action" ]]; then
+    [[ "$workspace_mode" == 0 ]] || fail "Не совмещай --workspace с --$ws_action."
+    if [[ "$ws_action" == "migrate" ]]; then
+        resolved_repo=$(cd -P -- "$register_path" 2>/dev/null && pwd -P) || fail "Папка сервиса недоступна: $register_path"
+        if [[ "$dry_run" == 1 ]]; then
+            ws_script="$template/$workflow/workspace.py"
+        else
+            if [[ ! -f "$target/$workflow/workspace.py" || ! -f "$target/workspace.json" ]]; then
+                pre_cmd=(python3 -B "$template/$workflow/workspace.py" migrate "$resolved_repo" --workspace-root "$target" --template-root "$starter" --dry-run)
+                [[ -z "$register_name" ]] || pre_cmd+=(--name "$register_name")
+                [[ -z "$register_branch" ]] || pre_cmd+=(--default-branch "$register_branch")
+                [[ "$keep_artifacts" == 0 ]] || pre_cmd+=(--keep-artifacts)
+                (cd -- "$target" && "${pre_cmd[@]}" >/dev/null)
+                init_cmd=(bash "${BASH_SOURCE[0]}" "$target" --workspace)
+                [[ "$with_hooks" == 0 ]] || init_cmd+=(--with-hooks)
+                "${init_cmd[@]}" >&2
+            fi
+            ws_script="$target/$workflow/workspace.py"
+        fi
+        cmd=(python3 -B "$ws_script" migrate "$resolved_repo" --workspace-root "$target" --template-root "$starter")
+        [[ -z "$register_name" ]] || cmd+=(--name "$register_name")
+        [[ -z "$register_branch" ]] || cmd+=(--default-branch "$register_branch")
+        [[ "$with_hooks" == 0 ]] || cmd+=(--with-hooks)
+        [[ "$keep_artifacts" == 0 ]] || cmd+=(--keep-artifacts)
+        [[ "$dry_run" == 0 ]] || cmd+=(--dry-run)
+        (cd -- "$target" && "${cmd[@]}")
+        exit 0
+    fi
+    ws_script="$target/$workflow/workspace.py"
+    [[ -f "$ws_script" && -f "$target/workspace.json" ]] ||
+        fail "Папка $target не инициализирована как workspace. Сначала выполни: bash install.sh $target --workspace"
+    case "$ws_action" in
+        register)
+            resolved_repo=$(cd -P -- "$register_path" 2>/dev/null && pwd -P) || fail "Папка сервиса недоступна: $register_path"
+            cmd=(python3 -B "$ws_script" register "$resolved_repo")
+            [[ -z "$register_name" ]] || cmd+=(--name "$register_name")
+            [[ -z "$register_branch" ]] || cmd+=(--default-branch "$register_branch")
+            [[ "$with_hooks" == 0 ]] || cmd+=(--with-hooks)
+            (cd -- "$target" && "${cmd[@]}")
+            ;;
+        unregister)
+            cmd=(python3 -B "$ws_script" unregister "$unregister_name")
+            [[ "$remove_hooks" == 0 ]] || cmd+=(--remove-hooks)
+            (cd -- "$target" && "${cmd[@]}")
+            ;;
+        sync|list|status)
+            (cd -- "$target" && python3 -B "$ws_script" "$ws_action")
+            ;;
+    esac
+    exit 0
+fi
+
+[[ -z "$register_name" && -z "$register_branch" && "$remove_hooks" == 0 && "$keep_artifacts" == 0 ]] ||
+    fail "Флаги --name, --default-branch, --remove-hooks и --keep-artifacts используются только с командами workspace."
 
 check_directory() {
     local directory="$1" physical
@@ -137,6 +254,20 @@ for index in "${!files[@]}"; do
     printf '%s — %s\n' "$action" "$relative"
 done
 
+if [[ "$workspace_mode" == 1 ]]; then
+    if [[ "$dry_run" == 1 ]]; then
+        if [[ -f "$target/workspace.json" ]]; then
+            printf 'Сохранить существующий — workspace.json\n'
+        else
+            printf 'Добавить — workspace.json (пустой контейнер multi-repo)\n'
+        fi
+        printf 'Обновить — .gitignore (repos/, workspace.local.json)\n'
+    else
+        (cd -- "$target" && python3 -B "$target/$workflow/workspace.py" init "$target" >/dev/null)
+        printf 'Готов — workspace.json и .gitignore (multi-repo контейнер)\n'
+    fi
+fi
+
 if [[ "$with_hooks" == 1 ]]; then
     if [[ "$dry_run" == 1 ]]; then
         printf 'Установить git-хуки — .git/hooks/{pre-commit,pre-push}\n'
@@ -161,17 +292,25 @@ elif [[ "$dry_run" == 0 ]]; then
     fi
 
     hints=()
+    if [[ "$workspace_mode" == 1 ]]; then
+        hints+=("Зарегистрировать сервис: bash $starter/install.sh $target --register <путь-к-сервису> [--default-branch main] [--with-hooks]")
+        hints+=("Обновить подтянутые профили и скиллы сервисов: bash $starter/install.sh $target --sync")
+        hints+=("Отвязать сервис: bash $starter/install.sh $target --unregister <имя>")
+    fi
     if [[ -n "$git_common" && "$hooks_installed" == 0 ]]; then
         hints+=("Git-гардрейлы: python3 -B $workflow/gates.py install-hooks (или перезапусти install.sh с --with-hooks)")
     fi
     if [[ ! -f "$target/ARCHITECTURE.md" ]]; then
         hints+=("Профиль проекта (экономит контекст): cp $workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
     fi
-    if [[ ! -f "$target/.orca-gates.json" && ! -f "$target/$workflow/gates.json" ]]; then
+    if [[ "$workspace_mode" == 0 && ! -f "$target/.orca-gates.json" && ! -f "$target/$workflow/gates.json" ]]; then
         hints+=("Быстрые проверки до Reviewer: создай .orca-gates.json с {\"routine_checks\": [\"...\"]}")
     fi
     if [[ -f "$target/AGENTS.md" ]] && ! grep -q 'ARCHITECTURE.md' "$target/AGENTS.md" 2>/dev/null; then
         hints+=("В AGENTS.md можно добавить строку: «Если в корне есть ARCHITECTURE.md, прочитай его перед разведкой репозитория.»")
+    fi
+    if [[ -f "$target/AGENTS.md" ]] && ! grep -q 'role-orchestrator.md' "$target/AGENTS.md" 2>/dev/null; then
+        hints+=("Для защиты main от прямых правок добавь в AGENTS.md правило Оркестратора: «На основной ветке без роли фичи не правь код — работай как Оркестратор по docs/agent-workflow/role-orchestrator.md.»")
     fi
     if (( ${#hints[@]} > 0 )); then
         printf '\nОпциональные настройки для этого проекта:\n'

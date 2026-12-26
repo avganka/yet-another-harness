@@ -45,8 +45,12 @@ def main() -> int:
         path = args.repository.expanduser().resolve(strict=True)
         root = Path(git_value(path, "rev-parse", "--show-toplevel")).resolve()
         branch = git_value(root, "check-ref-format", "--branch", args.branch or f"feature/{args.slug}")
-        if branch == "main":
-            raise ValueError("Для фичи нужна отдельная ветка. В main пишет только подтверждённый FLOW finish.")
+        default_branch = "main"
+        if (root / "workspace.json").is_file():
+            import workspace as ws
+            default_branch = ws.load_config(root)["default_branch"]
+        if branch in ("main", default_branch):
+            raise ValueError(f"Для фичи нужна отдельная ветка. В {default_branch} пишет только подтверждённый FLOW finish.")
         executable = orca_executable()
         project = orca_json(executable, root, "worktree", "show", "--worktree", f"path:{root}")["worktree"]
         repo = f"id:{project['repoId']}"
@@ -68,12 +72,20 @@ def main() -> int:
                 raise ValueError(f"Orca создала {worktree['branch']} вместо {branch}. Проверь {worktree['path']} перед повтором.")
 
         workspace = Path(worktree["path"]).resolve(strict=True)
+        mounted_repos = None
+        if (workspace / "workspace.json").is_file():
+            import workspace as ws
+            mounted_repos = ws.prepare_readonly(workspace)
         if args.activate:
             orca_json(executable, root, "worktree", "activate", "--worktree", f"id:{worktree['id']}")
-        print(json.dumps({
+        payload = {
             "worktree_id": worktree["id"], "worktree": str(workspace), "branch": branch,
             "head": git_value(workspace, "rev-parse", "HEAD"), "created": created,
-        }, ensure_ascii=False))
+        }
+        if mounted_repos is not None:
+            payload["workspace"] = True
+            payload["repos"] = mounted_repos
+        print(json.dumps(payload, ensure_ascii=False))
     except (KeyError, OSError, ValueError) as error:
         print(f"Не удалось подготовить worktree — {error}", file=sys.stderr)
         return 1
