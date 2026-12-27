@@ -1,0 +1,216 @@
+{
+  "generated_at": "2026-12-27T23:19:59+03:00",
+  "platform": "darwin/arm64 (12 CPUs)",
+  "go_version": "go1.26.5",
+  "python_ref": "main (8285df7)",
+  "go_ref": "HEAD (fda1f04)",
+  "binary_mb": 10.39,
+  "timings": [
+    {
+      "name": "CLI cold start: slop-check (80 lines)",
+      "category": "CLI Latency",
+      "python": {
+        "runs": 10,
+        "min_ms": 26.72,
+        "median_ms": 27.76,
+        "p95_ms": 29.19,
+        "mean_ms": 27.77
+      },
+      "go": {
+        "runs": 10,
+        "min_ms": 6.34,
+        "median_ms": 7.46,
+        "p95_ms": 15.97,
+        "mean_ms": 8.84
+      },
+      "speedup": 3.72,
+      "note": "Process startup + regex scan"
+    },
+    {
+      "name": "CLI: flow status (flock + git + JSON)",
+      "category": "CLI Latency",
+      "python": {
+        "runs": 10,
+        "min_ms": 72.33,
+        "median_ms": 74.08,
+        "p95_ms": 76.22,
+        "mean_ms": 74.22
+      },
+      "go": {
+        "runs": 10,
+        "min_ms": 18.46,
+        "median_ms": 19.79,
+        "p95_ms": 20.22,
+        "mean_ms": 19.6
+      },
+      "speedup": 3.74,
+      "note": "Locked state read"
+    },
+    {
+      "name": "Single-repo gates check (15 commits diff + check)",
+      "category": "Gates",
+      "python": {
+        "runs": 10,
+        "min_ms": 73.64,
+        "median_ms": 77.75,
+        "p95_ms": 82.4,
+        "mean_ms": 78.09
+      },
+      "go": {
+        "runs": 10,
+        "min_ms": 40.63,
+        "median_ms": 43.06,
+        "p95_ms": 51.87,
+        "mean_ms": 44.73
+      },
+      "speedup": 1.81,
+      "note": "Secrets scan + routine check"
+    },
+    {
+      "name": "Multi-repo gates (4 services × 250ms checks + secrets)",
+      "category": "Multi-repo Parallelism",
+      "python": {
+        "runs": 5,
+        "min_ms": 1211.4,
+        "median_ms": 1219.5,
+        "p95_ms": 1276.46,
+        "mean_ms": 1229.17
+      },
+      "go": {
+        "runs": 5,
+        "min_ms": 306.14,
+        "median_ms": 319.93,
+        "p95_ms": 320.58,
+        "mean_ms": 315.32
+      },
+      "speedup": 3.81,
+      "note": "Sequential Python vs Parallel Go goroutines"
+    },
+    {
+      "name": "Multi-repo finish-plan (git merge-tree × 4 services)",
+      "category": "Multi-repo Parallelism",
+      "python": {
+        "runs": 5,
+        "min_ms": 1005,
+        "median_ms": 1200.47,
+        "p95_ms": 1436.6,
+        "mean_ms": 1193.56
+      },
+      "go": {
+        "runs": 5,
+        "min_ms": 381.81,
+        "median_ms": 464.78,
+        "p95_ms": 473.72,
+        "mean_ms": 435.52
+      },
+      "speedup": 2.58,
+      "note": "Sequential vs Parallel merge-tree"
+    },
+    {
+      "name": "Git pre-commit guardrail (feature branch commit)",
+      "category": "Git Guardrails",
+      "python": {
+        "runs": 6,
+        "min_ms": 21.85,
+        "median_ms": 23.7,
+        "p95_ms": 227.16,
+        "mean_ms": 57.7
+      },
+      "go": {
+        "runs": 6,
+        "min_ms": 30.02,
+        "median_ms": 33.23,
+        "p95_ms": 104.29,
+        "mean_ms": 47.83
+      },
+      "speedup": 0.71,
+      "note": "Go adds reviewing-stage check in pure bash"
+    },
+    {
+      "name": "Fresh project install (standard, --no-commit)",
+      "category": "Install",
+      "python": {
+        "runs": 5,
+        "min_ms": 713.75,
+        "median_ms": 739.6,
+        "p95_ms": 833.75,
+        "mean_ms": 750.1
+      },
+      "go": {
+        "runs": 5,
+        "min_ms": 18.88,
+        "median_ms": 20.99,
+        "p95_ms": 28.19,
+        "mean_ms": 22.51
+      },
+      "speedup": 35.24,
+      "note": "Bash+Python copy vs Go //go:embed"
+    }
+  ],
+  "prompt_cache": [
+    {
+      "role": "planner",
+      "python_prompt_bytes": 33852,
+      "python_common_bytes": 16,
+      "python_cache_hit_pct": 0.05,
+      "go_prompt_bytes": 34068,
+      "go_common_bytes": 32911,
+      "go_cache_hit_pct": 96.6
+    },
+    {
+      "role": "builder",
+      "python_prompt_bytes": 16340,
+      "python_common_bytes": 16,
+      "python_cache_hit_pct": 0.1,
+      "go_prompt_bytes": 16955,
+      "go_common_bytes": 16049,
+      "go_cache_hit_pct": 94.66
+    },
+    {
+      "role": "reviewer",
+      "python_prompt_bytes": 18033,
+      "python_common_bytes": 17,
+      "python_cache_hit_pct": 0.09,
+      "go_prompt_bytes": 18226,
+      "go_common_bytes": 17329,
+      "go_cache_hit_pct": 95.08
+    }
+  ],
+  "footprint": [
+    {
+      "label": "Python (main)",
+      "files": 52,
+      "py_files": 10,
+      "total_kb": 308.98,
+      "install_ms": 739.6
+    },
+    {
+      "label": "Go orca-flow (standard)",
+      "files": 41,
+      "py_files": 0,
+      "total_kb": 108.9,
+      "install_ms": 20.99
+    },
+    {
+      "label": "Go orca-flow (minimal)",
+      "files": 33,
+      "py_files": 0,
+      "total_kb": 83.77,
+      "install_ms": 20.7
+    }
+  ],
+  "memory_rss": [
+    {
+      "command": "slop-check",
+      "python_rss_mb": 11.8,
+      "go_rss_mb": 11.67,
+      "ratio": 1.01
+    },
+    {
+      "command": "flow status",
+      "python_rss_mb": 21.53,
+      "go_rss_mb": 12.97,
+      "ratio": 1.66
+    }
+  ]
+}
