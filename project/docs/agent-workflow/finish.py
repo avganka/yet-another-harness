@@ -1,11 +1,12 @@
 """Publish an accepted snapshot to local main, then retire its Orca worktree."""
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
 from feature_role import field
-from feature_worktree import git_value
+from feature_worktree import git_value, purge_disposable_ignored
 from orca_cli import orca_executable, orca_json
 
 
@@ -231,7 +232,39 @@ def _merge_single_repo(repo_main, slug, source, expected_tree, default_branch):
     return result
 
 
+def _sync_workspace_after_merge(main, slug):
+    """Refresh docs/workspace-services.md and service skills on main after merging a multi-repo feature."""
+    import workspace as ws
+    ws.sync_workspace(main)
+    sync_paths = [
+        path for path in (ws.SERVICES_DOC, ".agents/skills")
+        if (main / path).exists() or git_value(main, "ls-files", "--", path)
+    ]
+    if not sync_paths:
+        return None, False
+    dirty = git_value(main, "status", "--porcelain", "--untracked-files=all", "--", *sync_paths)
+    if not dirty:
+        return None, False
+    git_value(main, "add", "-A", "--", *sync_paths)
+    env = os.environ.copy()
+    env["ORCA_ALLOW_MAIN_COMMIT"] = "1"
+    proc = subprocess.run(
+        ["git", "commit", "-m", f"Sync workspace services after {slug}", "--", *sync_paths],
+        cwd=main,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise ValueError(proc.stderr.strip() or proc.stdout.strip() or "Не удалось закоммитить синхронизацию workspace.")
+    clean(main)
+    return git_value(main, "rev-parse", "HEAD"), True
+
+
 def merge(root, slug, state, expected):
+    import preview
+    preview.stop(Path(root), slug)
     info = plan(root, slug, state)
     check(fingerprint(info) == expected, "План изменился. Покажи новый план и запроси подтверждение.")
     main = Path(info["main_path"])
@@ -269,6 +302,9 @@ def merge(root, slug, state, expected):
             note = f" Уже влиты: {done}." if done else ""
             raise ValueError(f"{err}{note}") from err
         result = _merge_single_repo(main, slug, current["source"], current["tree"], info["default_branch"])
+        synced_commit, workspace_synced = _sync_workspace_after_merge(main, slug)
+        if synced_commit:
+            result = synced_commit
         return dict(
             commit=result,
             source=current["source"],
@@ -276,6 +312,7 @@ def merge(root, slug, state, expected):
             default_branch=info["default_branch"],
             worktree=str(root),
             workspace=True,
+            workspace_synced=workspace_synced,
             repos=merged_repos,
         )
 
@@ -297,10 +334,13 @@ def cleanup(root, state, expected):
     wt = orca_json(exe, root, "worktree", "show", "--worktree", f"path:{root}")["worktree"]
     check(Path(wt["path"]).resolve() == root and wt["branch"].removeprefix("refs/heads/") == merged["branch"],
           "Orca показала другой worktree.")
+    import preview
+    preview.stop_all(Path(root))
     if merged.get("workspace") or (Path(root) / "workspace.json").is_file():
         import workspace as ws
         ws.remove_mounted_worktrees(Path(root), merged.get("repos"), delete_branches=True)
     clean(root)
-    check(not git_value(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"),
-          "В worktree есть игнорируемые файлы. Сохрани их перед удалением. Слияние уже выполнено.")
+    remaining_ignored = purge_disposable_ignored(root)
+    check(not remaining_ignored,
+          f"В worktree есть игнорируемые файлы ({remaining_ignored[0] if remaining_ignored else ''}). Сохрани их перед удалением. Слияние уже выполнено.")
     return orca_json(exe, root, "worktree", "rm", "--worktree", "id:" + wt["id"], "--delete-branch")

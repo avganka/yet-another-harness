@@ -486,15 +486,33 @@ def workspace_prompt_context(root, role, slug, state=None, *, no_worktree=False)
         lines.append("Зарегистрированные репозитории (только чтение):" + services_doc_note)
         for name, info in sorted(cfg["repos"].items()):
             location = info["main_path"] if no_worktree else f"{repos_dir}/{name}"
-            lines.append(f"- `{name}` — `{location}` (основная ветка `{info['default_branch']}`)")
+            probe = Path(info["main_path"]) if no_worktree else (root / repos_dir / name)
+            if not probe.is_dir():
+                probe = Path(info["main_path"])
+            det = ws.detect_repo_kind(probe, info.get("kind")) if probe.is_dir() else None
+            tag = ""
+            if det and det["is_frontend"]:
+                stack = ", ".join(det["ui_stack"]) or "UI"
+                design = "DESIGN.md" if det["has_design_doc"] else "без DESIGN.md"
+                tag = f" [frontend: {stack}; {design}]"
+            lines.append(f"- `{name}` — `{location}` (основная ветка `{info['default_branch']}`){tag}")
         return "\n".join(lines) + "\n"
 
     if role == "planner":
         lines.append(f"Все зарегистрированные репозитории доступны для чтения в `{repos_dir}/`:{services_doc_note}")
         for name, info in sorted(cfg["repos"].items()):
-            lines.append(f"- `{name}` → `{repos_dir}/{name}` (основная ветка `{info['default_branch']}`)")
+            probe = root / repos_dir / name
+            if not probe.is_dir():
+                probe = Path(info["main_path"])
+            det = ws.detect_repo_kind(probe, info.get("kind")) if probe.is_dir() else None
+            tag = ""
+            if det and det["is_frontend"]:
+                stack = ", ".join(det["ui_stack"]) or "UI"
+                design = "DESIGN.md" if det["has_design_doc"] else "без DESIGN.md"
+                tag = f" [frontend: {stack}; {design}]"
+            lines.append(f"- `{name}` → `{repos_dir}/{name}` (основная ветка `{info['default_branch']}`){tag}")
         lines.append(
-            "Прочитай системный `ARCHITECTURE.md` в корне и локальные `ARCHITECTURE.md` / `AGENTS.md` нужных сервисов. "
+            "Прочитай системный `ARCHITECTURE.md` в корне и локальные `ARCHITECTURE.md` / `AGENTS.md` / `DESIGN.md` нужных сервисов. "
             f"На этапе планирования не меняй файлы в `{repos_dir}/`. "
             "В `spec.md` обязательно заполни поле `- Затронутые репозитории — repo1, repo2` (имена из списка выше; "
             f"если фича также меняет системные файлы в корне workspace вроде `ARCHITECTURE.md`, `GLOSSARY.md` или ADR — добавь `{ws.WORKSPACE_REPO_NAME}`). "
@@ -547,14 +565,129 @@ def workspace_prompt_context(root, role, slug, state=None, *, no_worktree=False)
                     f"- `{name}` → `{repos_dir}/{name}`: `git -C {repos_dir}/{name} diff {rs['base']}..{end_sha}`{delta}"
                 )
         lines.append(
-            "Оценивай суммарный размер диффа по всем затронутым репозиториям и сверяй Standards как с корневым `AGENTS.md`, "
-            "так и с локальными правилами каждого затронутого сервиса (`repos/<name>/AGENTS.md`, `CODING_STANDARDS.md`, `ARCHITECTURE.md`). "
+            "Оценивай суммарный размер диффа по всем затронутым репозиториям. "
+            "Ось `Spec` проверяй сквозным образом по всем затронутым репозиториям (включая стыки контрактов между ними). "
+            "Ось `Standards` проверяй по-сервисно, сопоставляя каждый затронутый репозиторий с корневым `AGENTS.md` и его локальными правилами "
+            "(`repos/<name>/AGENTS.md`, `CODING_STANDARDS.md`, `CONTRIBUTING.md`, `ARCHITECTURE.md`, `DESIGN.md`, `GLOSSARY.md`, при наличии) "
+            "и помечая замечания префиксом `[<name>]`. "
+            "На крупных диффах (≥250 строк суммарно) при 2+ затронутых репозиториях запускай 1 общий субагент `Spec` и по 1 субагенту `Standards` на каждый затронутый сервис. "
             "Не изменяй файлы ни в корне workspace, ни в `repos/`. "
             "В `review.md` перенеси точные поля `- Базовый SHA всей фичи — ` и `- Итоговый SHA кода — ` из `implementation.md`."
         )
         return "\n".join(lines) + "\n"
 
     return ""
+
+
+def _read_skill_text(root: Path, skill_name: str) -> str:
+    for candidate in (
+        Path(root) / ".agents/skills" / skill_name / "SKILL.md",
+        HERE.parents[1] / ".agents/skills" / skill_name / "SKILL.md",
+    ):
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def frontend_prompt_context(root, role, slug, state=None, *, no_worktree=False, include_skills=True):
+    """Build compact frontend/UI context when target repo(s) are detected as frontend."""
+    import workspace as ws
+
+    root = Path(root)
+    is_workspace = (root / "workspace.json").is_file()
+    targets = []
+
+    if is_workspace:
+        cfg = ws.load_config(root)
+        repos_dir = cfg["repos_dir"]
+        if role in ("builder", "reviewer"):
+            repos_state = (state or {}).get("repos") or {}
+            names = [n for n in sorted(repos_state) if n != ws.WORKSPACE_REPO_NAME and n in cfg["repos"]]
+        else:
+            names = sorted(cfg["repos"])
+        for name in names:
+            info = cfg["repos"][name]
+            wt_path = Path(info["main_path"]) if (role == "researcher" and no_worktree) else (root / repos_dir / name)
+            probe = wt_path if wt_path.is_dir() else Path(info["main_path"])
+            if not probe.is_dir():
+                continue
+            detected = ws.detect_repo_kind(probe, info.get("kind"))
+            if detected["is_frontend"]:
+                targets.append({
+                    "name": name,
+                    "location": info["main_path"] if (role == "researcher" and no_worktree) else f"{repos_dir}/{name}",
+                    "info": detected,
+                    "skills": ws.list_service_skills(root, name),
+                })
+    else:
+        detected = ws.detect_repo_kind(root)
+        if detected["is_frontend"]:
+            targets.append({
+                "name": None,
+                "location": ".",
+                "info": detected,
+                "skills": ws.list_custom_skills(root),
+            })
+
+    if not targets:
+        return ""
+
+    lines = ["\n## Фронтенд и UI-контекст (автоопределение)"]
+    all_local_skills = []
+    for item in targets:
+        det = item["info"]
+        stack = ", ".join(det["ui_stack"]) or "UI"
+        design_note = "DESIGN.md найден" if det["has_design_doc"] else "DESIGN.md отсутствует"
+        browser_note = f", браузерные инструменты: {', '.join(det['browser_tools'])}" if det["browser_tools"] else ""
+        if item["name"]:
+            lines.append(f"- Фронтовый сервис `{item['name']}` (`{item['location']}`): стек {stack}; {design_note}{browser_note}.")
+        else:
+            lines.append(f"- Репозиторий распознан как фронтенд: стек {stack}; {design_note}{browser_note}.")
+        for skill in item["skills"]:
+            if skill not in all_local_skills:
+                all_local_skills.append(skill)
+
+    if all_local_skills:
+        skill_paths = ", ".join(f"`.agents/skills/{s}/SKILL.md` (`${s}`)" for s in all_local_skills)
+        lines.append(f"- Локальные скиллы веб-сервиса (прочитай релевантные): {skill_paths}.")
+
+    # In multi-repo Planner/Researcher we don't yet know if the task touches the frontend service,
+    # so emit a lightweight pointer instead of inlining ui-design/SKILL.md on every backend task.
+    if is_workspace and role in ("planner", "researcher"):
+        if role == "planner":
+            lines.append(
+                "Если задача затрагивает фронтовый сервис — прочитай `.agents/skills/ui-design/SKILL.md` и его `DESIGN.md`; "
+                "визуальные варианты/прототип до кода готовь только по явному согласию пользователя, а на `ready`/`accepted` "
+                "предлагай превью через `FLOW preview`."
+            )
+        else:
+            lines.append("Если исследование касается фронтового сервиса — учитывай его `DESIGN.md` и локальные скиллы.")
+        return "\n".join(lines) + "\n"
+
+    if role == "planner":
+        lines.append(
+            "Опирайся на `DESIGN.md` и вшитый ниже `ui-design`. Визуальные варианты/прототип до кода готовь "
+            "только по явному согласию пользователя. На `ready` и `accepted` добавляй вариант превью (`FLOW preview`)."
+        )
+    elif role == "builder":
+        lines.append(
+            "Соблюдай `DESIGN.md` (при наличии), вшитый ниже `ui-design` и локальные скиллы; "
+            "итог проверки живого рендера (или причину пропуска) зафиксируй в `implementation.md`."
+        )
+    elif role == "reviewer":
+        lines.append(
+            "В оси `Standards` проверь `DESIGN.md`, локальные скиллы и вшитый ниже `ui-design` "
+            "(критические проблемы UI/a11y/состояний `P0`/`P1` — основание для `нужны правки`)."
+        )
+    elif role == "researcher":
+        lines.append("Учитывай фронтовый стек, `DESIGN.md` (при наличии) и локальные скиллы.")
+
+    if include_skills and role in ("planner", "builder", "reviewer"):
+        text = _read_skill_text(root, "ui-design")
+        if text:
+            lines.append(f"\n--- ui-design/SKILL.md ---\n{text}")
+
+    return "\n".join(lines) + "\n"
 
 
 def cleanup_research_worktree(slug):
@@ -665,6 +798,11 @@ def main():
         scope += review_spec(root, slug, state["spec"],
                              include_body=not (chat and state.get("reviewed_spec") == state["spec"]))
     ws_context = workspace_prompt_context(root, role, slug, state=state, no_worktree=args.no_worktree)
+    ui_context = (
+        "" if chat else frontend_prompt_context(
+            root, role, slug, state=state, no_worktree=args.no_worktree, include_skills=True
+        )
+    )
     header = (f"Ты {title}. Работай только в {root}, ветка {info['branch']}. "
               f"HEAD на момент запроса {info['head']}. {scope}\n")
     body = ("Продолжаем в существующем чате роли — базовые инструкции и шаблоны уже выше в истории. "
@@ -681,7 +819,7 @@ def main():
         "(1–3 критерия приёмки, чёткие границы) и запроси согласование.\n"
         if args.quick else ""
     )
-    prompt = header + ws_context + body + quick_note + research + "\nЗапрос пользователя:\n" + (task or default_task)
+    prompt = header + ws_context + ui_context + body + quick_note + research + "\nЗапрос пользователя:\n" + (task or default_task)
     if chat:
         sid = chat["orcaSessionId"]
         model = None

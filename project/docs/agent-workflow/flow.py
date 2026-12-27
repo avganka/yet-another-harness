@@ -88,7 +88,21 @@ def transition(root, slug, action, arg, state, path):
         print(next_stage, "fixes", state.get("fixes", 0))
 
     if action == "status":
-        print(json.dumps({k:v for k,v in state.items() if k != "token"}, ensure_ascii=False))
+        import preview
+        payload = {k: v for k, v in state.items() if k != "token"}
+        active_previews = preview.status(root, slug)
+        if active_previews:
+            payload["preview"] = active_previews
+        print(json.dumps(payload, ensure_ascii=False))
+        return
+    if action in ("preview", "preview-stop"):
+        import preview
+        if action == "preview-stop":
+            print(json.dumps(preview.stop(root, slug, service=arg), ensure_ascii=False))
+            return
+        require(stage in ("ready", "reviewing", "accepted", "changes", "fixed", "limit"),
+                "Превью доступно после сборки Builder (на этапах ready, accepted и при разборе правок).")
+        print(json.dumps(preview.start(root, slug, state, service=arg), ensure_ascii=False))
         return
     if action in ("finish-plan", "finish", "cleanup"):
         import finish
@@ -297,6 +311,9 @@ def transition(root, slug, action, arg, state, path):
         state["fallbacks"] = int(state.get("fallbacks", 0)) + 1
         next_stage = stage
     else:
+        if action == "approve":
+            import preview
+            preview.stop(root, slug)
         if is_ws:
             snapshot(root, slug, "reviewer", state=state)
         else:
@@ -327,6 +344,9 @@ def transition(root, slug, action, arg, state, path):
     listing = orca_json(exe, root, "agent", "list", "--worktree", f"path:{root}")
     planner = role_chat(listing, "planner", slug)
     require(planner, "Не найден чат Planner.")
+    if action in ("build", "fix", "sync"):
+        import preview
+        preview.stop(root, slug)
     if action == "build":
         state.pop("approved", None)
         state.pop("sync_base_end", None)
@@ -393,7 +413,7 @@ def transition(root, slug, action, arg, state, path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("slug")
-    parser.add_argument("action", choices="status proposal build approve fix recheck sync fallback done blocked cancel finish-plan finish cleanup".split())
+    parser.add_argument("action", choices="status proposal build approve fix recheck sync fallback preview preview-stop done blocked cancel finish-plan finish cleanup".split())
     parser.add_argument("arg", nargs="?")
     args = parser.parse_args()
     require(re.fullmatch("[a-z0-9]+(?:-[a-z0-9]+)*",args.slug), "Проверь slug.")

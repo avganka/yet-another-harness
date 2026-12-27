@@ -186,6 +186,54 @@ class InstallAndRegistrationTests(unittest.TestCase):
         self.assertEqual(ud2["hooks"]["pre-push"], "skipped (custom hook)")
         self.assertTrue(custom_hook.is_file())
         self.assertFalse((self.harness / "docs/workspace-services.md").exists())
+        # Every install/register/sync/unregister step auto-committed its managed files, leaving harness clean!
+        self.assertEqual(git(self.harness, "status", "--porcelain"), "")
+
+    def test_install_auto_commits_managed_files_without_touching_unrelated_changes_and_supports_no_commit(self):
+        # 1. --no-commit leaves installed files uncommitted.
+        res_no = self.run_install(str(self.proxy), "--no-commit")
+        self.assertEqual(res_no.returncode, 0, res_no.stderr)
+        self.assertIn("docs/agent-workflow/flow.py", git(self.proxy, "status", "--porcelain", "-uall"))
+
+        # 2. Default install with --with-hooks auto-commits ONLY managed harness files,
+        # preserving unrelated staged and unstaged user changes.
+        (self.api / "staged.txt").write_text("keep staged\n")
+        git(self.api, "add", "staged.txt")
+        (self.api / "app.py").write_text("x = 2\n")
+
+        res = self.run_install(str(self.api), "--with-hooks")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Автокоммит —", res.stdout)
+        # Managed harness files are committed in HEAD.
+        committed_files = git(self.api, "show", "--name-only", "--pretty=format:", "HEAD").splitlines()
+        self.assertIn("docs/agent-workflow/flow.py", committed_files)
+        self.assertNotIn("staged.txt", committed_files)
+        self.assertNotIn("app.py", committed_files)
+        # Unrelated staged and unstaged changes remain untouched.
+        status_lines = subprocess.check_output(
+            ["git", "status", "--porcelain", "-uall"], cwd=self.api, text=True
+        ).splitlines()
+        self.assertIn("A  staged.txt", status_lines)
+        self.assertIn(" M app.py", status_lines)
+
+        # 3. Updating an existing harness with guardrail hooks active also auto-commits cleanly.
+        # Simulate a previous version by writing a known previous hash from previous-workflow.txt.
+        prev_lines = (REPO_ROOT / "previous-workflow.txt").read_text(encoding="utf-8").splitlines()
+        # Use workspace --register + --sync with hooks active to verify auto-commit bypasses pre-commit guardrail.
+        res_ws = self.run_install(str(self.harness), "--workspace", "--with-hooks")
+        self.assertEqual(res_ws.returncode, 0, res_ws.stderr)
+        self.assertEqual(git(self.harness, "status", "--porcelain"), "")
+        self.assertTrue(prev_lines)
+
+        res_reg = self.run_install(str(self.harness), "--register", str(self.web), "--no-commit")
+        self.assertEqual(res_reg.returncode, 0, res_reg.stderr)
+        self.assertIn("workspace.json", git(self.harness, "status", "--porcelain"))
+
+        res_sync = self.run_install(str(self.harness), "--sync")
+        self.assertEqual(res_sync.returncode, 0, res_sync.stderr)
+        # --sync auto-commits docs/workspace-services.md (not unrelated workspace.json).
+        self.assertNotIn("docs/workspace-services.md", git(self.harness, "status", "--porcelain"))
+        self.assertIn("workspace.json", git(self.harness, "status", "--porcelain"))
 
     def test_migrate_single_repo_to_multi_repo_workspace(self):
         # Install classic single-repo harness into movie-api & movie-web first.
@@ -287,7 +335,7 @@ class MultiRepoFlowTests(unittest.TestCase):
         })
         self.web_base = init_repo(self.web, "develop", {
             "ui.txt": "v1\n",
-            ".gitignore": "dist/\n",
+            ".gitignore": "dist/\nnode_modules\n.env.local\n",
             ".orca-gates.json": json.dumps({"routine_checks": ["python3 -c 'print(\"web-ok\")'"]}),
         })
         self.proxy_base = init_repo(self.proxy, "master", {
@@ -422,11 +470,15 @@ class MultiRepoFlowTests(unittest.TestCase):
     def test_full_multi_repo_lifecycle_merge_and_cleanup(self):
         api_end, web_end = self._build_to_accepted()
 
-        # Check Reviewer workspace prompt context formatting.
+        # Check Reviewer workspace prompt context formatting (per-service Standards + DESIGN.md + sub-agents).
         prompt_ctx = roles.workspace_prompt_context(self.feature_wt, "reviewer", "search", state=self.state)
         self.assertIn("git -C repos/movie-api diff", prompt_ctx)
         self.assertIn("git -C repos/movie-web diff", prompt_ctx)
         self.assertIn("repos/<name>/AGENTS.md", prompt_ctx)
+        self.assertIn("DESIGN.md", prompt_ctx)
+        self.assertIn("CONTRIBUTING.md", prompt_ctx)
+        self.assertIn("[<name>]", prompt_ctx)
+        self.assertIn("по 1 субагенту `Standards`", prompt_ctx)
 
         # Finish plan & merge.
         plan_info = finish.plan(self.feature_wt, "search", self.state)
@@ -446,17 +498,29 @@ class MultiRepoFlowTests(unittest.TestCase):
              patch.object(finish, "orca_json") as orca:
             orca.return_value = {"worktree": dict(path=str(self.feature_wt), branch="feature/search", id="wt-1")}
 
-            # Ignored file inside child repo blocks cleanup safely!
+            # Disposable build artifact (dist/) is auto-cleaned, while sensitive ignored file (.env.local) blocks cleanup!
             dist = self.feature_wt / "repos/movie-web/dist"
             dist.mkdir()
-            (dist / "bundle.js").write_text("keep")
-            with self.assertRaisesRegex(ValueError, "movie-web.*игнорируемые"):
+            (dist / "bundle.js").write_text("disposable")
+            env_local = self.feature_wt / "repos/movie-web/.env.local"
+            env_local.write_text("SECRET=keep\n")
+            with self.assertRaisesRegex(ValueError, "movie-web.*игнорируемые.*\\.env\\.local"):
                 finish.cleanup(self.feature_wt, self.state, merged_commit)
+            self.assertFalse(dist.exists())
+            self.assertTrue(env_local.is_file())
 
-            # After removing ignored file, cleanup removes child worktrees, deletes merged branches, calls Orca rm.
-            (dist / "bundle.js").unlink()
-            dist.rmdir()
+            # After removing .env.local, even if dist/ and a node_modules symlink exist, cleanup succeeds
+            # without deleting the symlink target.
+            env_local.unlink()
+            dist.mkdir()
+            (dist / "bundle.js").write_text("disposable2")
+            real_nm = self.parent / "shared-node-modules"
+            real_nm.mkdir()
+            (real_nm / "pkg.txt").write_text("keep-target")
+            (self.feature_wt / "repos/movie-web/node_modules").symlink_to(real_nm)
+
             finish.cleanup(self.feature_wt, self.state, merged_commit)
+            self.assertTrue((real_nm / "pkg.txt").is_file())
             self.assertFalse((self.feature_wt / "repos").exists())
             self.assertEqual(git(self.api, "for-each-ref", "--format=%(refname)", "refs/heads/feature/search"), "")
             self.assertEqual(git(self.web, "for-each-ref", "--format=%(refname)", "refs/heads/feature/search"), "")
@@ -639,6 +703,280 @@ class MultiRepoFlowTests(unittest.TestCase):
             finish.cleanup(self.feature_wt, self.state, merged_commit)
             self.assertFalse((self.feature_wt / "repos").exists())
             orca.assert_called_with("orca", self.feature_wt, "worktree", "rm", "--worktree", "id:wt-1", "--delete-branch")
+
+    def test_finish_auto_syncs_workspace_services_and_skills_with_guardrail_hooks(self):
+        # Install managed guardrail hook on workspace main to ensure auto-sync commit works cleanly.
+        gates.install_git_guardrails(self.harness_main, protected_branches=("main",))
+        out, _, _ = self._run_transition("proposal")
+        proposal = json.loads(out)
+        self._run_transition("build", proposal["draft"])
+
+        api_wt = self.feature_wt / "repos/movie-api"
+        web_wt = self.feature_wt / "repos/movie-web"
+        (api_wt / "ARCHITECTURE.md").write_text("# movie-api\n- FastAPI + Meilisearch v2\n", encoding="utf-8")
+        (api_wt / ".agents/skills/search-reindex").mkdir(parents=True)
+        (api_wt / ".agents/skills/search-reindex/SKILL.md").write_text("# Reindex Skill\n", encoding="utf-8")
+        git(api_wt, "add", ".")
+        git(api_wt, "commit", "-qm", "update api arch and skill")
+        api_end = git(api_wt, "rev-parse", "HEAD")
+
+        (web_wt / "DESIGN.md").write_text("# Movie Web Design\n- Dark cinema theme\n", encoding="utf-8")
+        git(web_wt, "add", "DESIGN.md")
+        git(web_wt, "commit", "-qm", "add web design doc")
+        web_end = git(web_wt, "rev-parse", "HEAD")
+
+        self._write_impl(api_end, web_end)
+        self._run_transition("done", self.state["token"])
+        self._run_transition("approve", self.state["end"])
+        self._write_review(api_end, web_end)
+        self._run_transition("done", self.state["token"])
+        (self.folder / "summary.md").write_text("# Итог\n\nОбновлены профили сервисов.\n", encoding="utf-8")
+
+        plan_info = finish.plan(self.feature_wt, "search", self.state)
+        self._run_transition("finish", finish.fingerprint(plan_info))
+        self.assertEqual(self.state["stage"], "merged")
+        self.assertTrue(self.state["merged"]["workspace_synced"])
+
+        # docs/workspace-services.md and service skill were automatically synced & committed on main!
+        services_doc = (self.harness_main / "docs/workspace-services.md").read_text(encoding="utf-8")
+        self.assertIn("FastAPI + Meilisearch v2", services_doc)
+        self.assertIn("DESIGN.md", services_doc)
+        self.assertIn("movie-api--search-reindex", services_doc)
+        self.assertTrue((self.harness_main / ".agents/skills/movie-api--search-reindex/SKILL.md").is_file())
+        self.assertEqual(git(self.harness_main, "status", "--porcelain"), "")
+
+        # Cleanup succeeds with the post-sync commit SHA.
+        merged_commit = self.state["merged"]["commit"]
+        with patch.object(finish, "orca_executable", return_value="orca"), \
+             patch.object(finish, "orca_json") as orca:
+            orca.return_value = {"worktree": dict(path=str(self.feature_wt), branch="feature/search", id="wt-1")}
+            finish.cleanup(self.feature_wt, self.state, merged_commit)
+            self.assertFalse((self.feature_wt / "repos").exists())
+
+    def test_frontend_autodetect_kind_override_and_role_skill_injection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp).resolve()
+            ws_root = parent / "agent-harness"
+            api = parent / "orders-api"
+            web = parent / "orders-web"
+            empty_ui = parent / "admin-web"
+            node_api = parent / "auth-node"
+
+            init_repo(ws_root, "main", {"README.md": "# ws\n"})
+            init_repo(api, "main", {"app.py": "x = 1\n"})
+            init_repo(node_api, "main", {
+                "package.json": json.dumps({"dependencies": {"express": "^4.19.0", "zod": "^3.0.0"}}),
+            })
+            init_repo(web, "main", {
+                "package.json": json.dumps({
+                    "dependencies": {"react": "^19.0.0", "react-dom": "^19.0.0"},
+                    "devDependencies": {"vite": "^6.0.0", "tailwindcss": "^4.0.0", "@playwright/test": "^1.50.0"},
+                }),
+                "vite.config.ts": "export default {};\n",
+                ".agents/skills/design-tokens/SKILL.md": "# Local Design Tokens Skill\n",
+            })
+            init_repo(empty_ui, "main", {"README.md": "# empty admin\n"})
+
+            res_init = subprocess.run(
+                ["bash", str(REPO_ROOT / "install.sh"), str(ws_root), "--workspace"],
+                cwd=parent, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+            # Register backend (python + node express), frontend (autodetected), and empty frontend (--kind frontend).
+            for repo_path, extra in (
+                (api, []),
+                (node_api, []),
+                (web, []),
+                (empty_ui, ["--kind", "frontend"]),
+            ):
+                res = subprocess.run(
+                    ["bash", str(REPO_ROOT / "install.sh"), str(ws_root), "--register", str(repo_path), *extra],
+                    cwd=parent, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+            # Verify autodetection accuracy: node express is NOT frontend; react+vite IS frontend; --kind frontend works.
+            self.assertFalse(ws.detect_repo_kind(api)["is_frontend"])
+            self.assertFalse(ws.detect_repo_kind(node_api)["is_frontend"])
+            web_det = ws.detect_repo_kind(web)
+            self.assertTrue(web_det["is_frontend"])
+            self.assertIn("react", web_det["ui_stack"])
+            self.assertIn("vite", web_det["ui_stack"])
+            self.assertIn("tailwind", web_det["ui_stack"])
+            self.assertIn("playwright", web_det["browser_tools"])
+            self.assertFalse(web_det["has_design_doc"])
+            # Explicit --kind backend overrides autodetect even on a React repo.
+            self.assertFalse(ws.detect_repo_kind(web, "backend")["is_frontend"])
+
+            # docs/workspace-services.md documents frontend type, missing DESIGN.md warning, UI skills & local skills.
+            services_doc = (ws_root / "docs/workspace-services.md").read_text(encoding="utf-8")
+            self.assertIn("Тип сервиса — `frontend` (react, tailwind, vite)", services_doc)
+            self.assertIn("DESIGN.md` отсутствует", services_doc)
+            self.assertIn("Фронтовые скиллы — `$ui-design`, `$de-slop`", services_doc)
+            self.assertIn("$orders-web--design-tokens", services_doc)
+            self.assertIn("Тип сервиса — `frontend` (задан в workspace.json)", services_doc)
+
+            # Multi-repo Planner gets a lightweight pointer (not full ui-design body) so backend tasks stay lean.
+            planner_ws = roles.workspace_prompt_context(ws_root, "planner", "ui-task")
+            self.assertIn("orders-web", planner_ws)
+            self.assertIn("[frontend: react, tailwind, vite; без DESIGN.md]", planner_ws)
+            planner_ui = roles.frontend_prompt_context(ws_root, "planner", "ui-task", include_skills=True)
+            self.assertIn("только по явному согласию пользователя", planner_ui)
+            self.assertIn("orders-web--design-tokens", planner_ui)
+            self.assertIn(".agents/skills/ui-design/SKILL.md", planner_ui)
+            self.assertNotIn("--- ui-design/SKILL.md ---", planner_ui)
+            self.assertNotIn("--- de-slop/SKILL.md ---", planner_ui)
+
+            # Backend-only feature in Builder & Reviewer gets ZERO frontend prompt overhead.
+            backend_state = {"repos": {"orders-api": {"base": "abc", "branch": "feature/api", "default_branch": "main"}}}
+            self.assertEqual(roles.frontend_prompt_context(ws_root, "builder", "api-only", state=backend_state), "")
+            self.assertEqual(roles.frontend_prompt_context(ws_root, "reviewer", "api-only", state=backend_state), "")
+
+            # Frontend feature in Builder & Reviewer automatically injects ui-design (which includes UI copy rules & browser check) and local skill.
+            frontend_state = {"repos": {"orders-web": {"base": "abc", "branch": "feature/ui", "default_branch": "main"}}}
+            builder_ui = roles.frontend_prompt_context(ws_root, "builder", "ui-task", state=frontend_state, include_skills=True)
+            self.assertIn("--- ui-design/SKILL.md ---", builder_ui)
+            self.assertNotIn("--- de-slop/SKILL.md ---", builder_ui)
+            self.assertIn("orders-web--design-tokens", builder_ui)
+            self.assertIn("orca browser", builder_ui)
+            # Reused chat flag skips repeating full skill bodies.
+            builder_ui_reused = roles.frontend_prompt_context(
+                ws_root, "builder", "ui-task", state=frontend_state, include_skills=False
+            )
+            self.assertNotIn("--- ui-design/SKILL.md ---", builder_ui_reused)
+            self.assertIn("orders-web--design-tokens", builder_ui_reused)
+
+            reviewer_ui = roles.frontend_prompt_context(ws_root, "reviewer", "ui-task", state=frontend_state, include_skills=True)
+            self.assertIn("--- ui-design/SKILL.md ---", reviewer_ui)
+            self.assertNotIn("--- de-slop/SKILL.md ---", reviewer_ui)
+            self.assertIn("Critique & Audit", reviewer_ui)
+
+            # Single-repo frontend detection injects ui-design & custom local skills automatically for Planner/Builder.
+            single_planner_ui = roles.frontend_prompt_context(web, "planner", "single-ui", include_skills=True)
+            self.assertIn("--- ui-design/SKILL.md ---", single_planner_ui)
+            single_ui = roles.frontend_prompt_context(web, "builder", "single-ui", include_skills=True)
+            self.assertIn("Репозиторий распознан как фронтенд", single_ui)
+            self.assertIn("design-tokens", single_ui)
+            self.assertIn("--- ui-design/SKILL.md ---", single_ui)
+            self.assertEqual(roles.frontend_prompt_context(api, "builder", "single-api", include_skills=True), "")
+
+    def test_frontend_preview_lifecycle_opens_orca_browser_and_cleans_up_on_finish(self):
+        import preview
+
+        # Add index.html + package.json (with node_modules in main checkout) to movie-web so preview tests symlink & server.
+        (self.web / "index.html").write_text("<h1>Movie Web</h1>\n", encoding="utf-8")
+        (self.web / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+        (self.web / "package.json").write_text(json.dumps({"name": "movie-web"}), encoding="utf-8")
+        (self.web / ".orca-gates.json").write_text(json.dumps({
+            "routine_checks": ["python3 -c 'print(1)'"],
+            "preview_command": f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1",
+        }), encoding="utf-8")
+        git(self.web, "add", ".")
+        git(self.web, "commit", "-qm", "add web preview fixture")
+        # Create ignored node_modules in main checkout (not committed) to verify temporary symlink + cleanup.
+        (self.web / "node_modules").mkdir()
+        (self.web / "node_modules/pkg.txt").write_text("installed\n", encoding="utf-8")
+
+        # Refresh spec & build feature worktrees.
+        out, _, _ = self._run_transition("proposal")
+        proposal = json.loads(out)
+        self._run_transition("build", proposal["draft"])
+
+        api_wt = self.feature_wt / "repos/movie-api"
+        web_wt = self.feature_wt / "repos/movie-web"
+        (api_wt / "api.py").write_text("def search():\n    return ['preview-ok']\n", encoding="utf-8")
+        git(api_wt, "add", "api.py")
+        git(api_wt, "commit", "-qm", "api change")
+        api_end = git(api_wt, "rev-parse", "HEAD")
+
+        (web_wt / "index.html").write_text("<h1>Movie Web v2</h1>\n", encoding="utf-8")
+        git(web_wt, "add", "index.html")
+        git(web_wt, "commit", "-qm", "web change")
+        web_end = git(web_wt, "rev-parse", "HEAD")
+
+        self._write_impl(api_end, web_end)
+        self._run_transition("done", self.state["token"])
+        self.assertEqual(self.state["stage"], "ready")
+
+        orca_calls = []
+
+        def fake_orca(_exe, _root, *parts):
+            orca_calls.append(parts)
+            if parts[:2] == ("worktree", "show"):
+                return {"worktree": dict(path=str(self.feature_wt), branch="feature/search", id="wt-1")}
+            if parts[:3] == ("browser", "tab", "create"):
+                return {"browserPageId": "page-42"}
+            if parts[:2] == ("browser", "goto"):
+                return {"ok": True}
+            return {}
+
+        try:
+            # 1. Start preview on `ready` stage via FLOW preview.
+            with patch.object(preview, "orca_executable", return_value="orca"), \
+                 patch.object(preview, "orca_json", side_effect=fake_orca):
+                out, _, _ = self._run_transition("preview")
+            started = json.loads(out)
+            self.assertIn("movie-web", started["previews"])
+            self.assertNotIn("movie-api", started["previews"])
+            web_prev = started["previews"]["movie-web"]
+            self.assertFalse(web_prev["reused"])
+            self.assertTrue(web_prev["browser_opened"])
+            self.assertEqual(web_prev["browser_page_id"], "page-42")
+            self.assertTrue(web_prev["symlinked_node_modules"])
+            self.assertTrue((web_wt / "node_modules").is_symlink())
+            self.assertIn(("browser", "tab", "create", "--url", web_prev["url"], "--worktree", "id:wt-1"), orca_calls)
+
+            # 2. FLOW status reports active preview; second FLOW preview reuses server & navigates existing tab.
+            out, _, _ = self._run_transition("status")
+            st = json.loads(out)
+            self.assertEqual(st["preview"]["movie-web"]["url"], web_prev["url"])
+
+            with patch.object(preview, "orca_executable", return_value="orca"), \
+                 patch.object(preview, "orca_json", side_effect=fake_orca):
+                out, _, _ = self._run_transition("preview")
+            reused = json.loads(out)["previews"]["movie-web"]
+            self.assertTrue(reused["reused"])
+            self.assertEqual(reused["pid"], web_prev["pid"])
+            self.assertIn(
+                ("browser", "goto", "--page", "page-42", "--url", web_prev["url"], "--worktree", "id:wt-1"),
+                orca_calls,
+            )
+
+            # 3. Approve auto-stops the `ready` preview, Reviewer accepts, then preview on `accepted` before merge!
+            self._run_transition("approve", self.state["end"])
+            self.assertFalse(preview._pid_alive(web_prev["pid"]))
+            self.assertFalse((web_wt / "node_modules").exists())
+            self._write_review(api_end, web_end)
+            self._run_transition("done", self.state["token"])
+            self.assertEqual(self.state["stage"], "accepted")
+            (self.folder / "summary.md").write_text("# Итог\n\nПроверено в браузере.\n", encoding="utf-8")
+
+            plan_info = finish.plan(self.feature_wt, "search", self.state)
+
+            # Open preview on `accepted` stage right before deciding to merge.
+            with patch.object(preview, "orca_executable", return_value="orca"), \
+                 patch.object(preview, "orca_json", side_effect=fake_orca):
+                out, _, _ = self._run_transition("preview")
+            accepted_prev = json.loads(out)["previews"]["movie-web"]
+            self.assertTrue(preview._pid_alive(accepted_prev["pid"]))
+            self.assertTrue((web_wt / "node_modules").is_symlink())
+
+            # Finish auto-stops preview & removes temp symlink before merging and cleanup!
+            self._run_transition("finish", finish.fingerprint(plan_info))
+            self.assertEqual(self.state["stage"], "merged")
+            self.assertFalse(preview._pid_alive(accepted_prev["pid"]))
+            self.assertFalse((web_wt / "node_modules").exists())
+
+            merged_commit = self.state["merged"]["commit"]
+            with patch.object(finish, "orca_executable", return_value="orca"), \
+                 patch.object(finish, "orca_json") as orca:
+                orca.return_value = {"worktree": dict(path=str(self.feature_wt), branch="feature/search", id="wt-1")}
+                finish.cleanup(self.feature_wt, self.state, merged_commit)
+                self.assertFalse((self.feature_wt / "repos").exists())
+                orca.assert_called_with("orca", self.feature_wt, "worktree", "rm", "--worktree", "id:wt-1", "--delete-branch")
+        finally:
+            preview.stop_all(self.feature_wt)
 
 
 if __name__ == "__main__":

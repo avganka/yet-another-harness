@@ -464,7 +464,8 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn("role-orchestrator.md", agents_md)
         self.assertIn("не редактируй код", agents_md)
         for marker in ("planner_question.py", "--quick", "feature_role.py", "Продолжить обсуждение",
-                       "Уже принятые решения"):
+                       "Уже принятые решения", "Фронтенд и UI-задачи", "UI-аудит", "только по согласованию"):
             self.assertIn(marker, orch_md)
         self.assertIn("role-orchestrator.md", orch_skill)
         self.assertIn("брифом от Оркестратора", planner_prompt)
+        self.assertIn("только по согласованию с пользователем", planner_prompt)

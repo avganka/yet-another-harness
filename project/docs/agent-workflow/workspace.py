@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from feature_worktree import git_value
+from feature_worktree import git_value, purge_disposable_ignored
 
 CONFIG_NAME = "workspace.json"
 LOCAL_CONFIG_NAME = "workspace.local.json"
@@ -27,8 +27,177 @@ SERVICE_PROFILE_FILES = (
     "DESIGN.md",
     ".orca-gates.json",
 )
+VALID_REPO_KINDS = ("frontend", "backend", "service", "auto")
+CORE_SKILL_NAMES = frozenset({
+    "builder",
+    "de-slop",
+    "orchestrator",
+    "planner",
+    "project-init",
+    "researcher",
+    "retro",
+    "reviewer",
+    "test-cull",
+    "ui-design",
+})
+FRONTEND_PACKAGES = {
+    "react": "react",
+    "react-dom": "react",
+    "next": "nextjs",
+    "vue": "vue",
+    "nuxt": "nuxt",
+    "svelte": "svelte",
+    "@sveltejs/kit": "sveltekit",
+    "solid-js": "solid",
+    "astro": "astro",
+    "@angular/core": "angular",
+    "preact": "preact",
+    "@builder.io/qwik": "qwik",
+    "lit": "lit",
+    "@remix-run/react": "remix",
+    "react-router": "react-router",
+    "gatsby": "gatsby",
+    "vite": "vite",
+    "tailwindcss": "tailwind",
+    "@tailwindcss/vite": "tailwind",
+    "@tailwindcss/postcss": "tailwind",
+    "@mui/material": "mui",
+    "@chakra-ui/react": "chakra-ui",
+    "antd": "antd",
+    "storybook": "storybook",
+    "@storybook/react": "storybook",
+    "@storybook/vue3": "storybook",
+}
+BROWSER_TEST_PACKAGES = {
+    "playwright": "playwright",
+    "@playwright/test": "playwright",
+    "cypress": "cypress",
+}
+FRONTEND_CONFIG_GLOBS = (
+    ("next.config.*", "nextjs"),
+    ("nuxt.config.*", "nuxt"),
+    ("svelte.config.*", "svelte"),
+    ("astro.config.*", "astro"),
+    ("vite.config.*", "vite"),
+    ("tailwind.config.*", "tailwind"),
+    ("angular.json", "angular"),
+    ("index.html", "html"),
+    ("src/index.html", "html"),
+    ("public/index.html", "html"),
+)
 REPO_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 SHA_RE = re.compile(r"^[a-f0-9]{7,64}$")
+
+
+def _validate_repo_kind(kind: str | None) -> str | None:
+    if kind is None:
+        return None
+    normalized = str(kind).strip().lower()
+    if not normalized:
+        return None
+    if normalized not in VALID_REPO_KINDS:
+        allowed = ", ".join(VALID_REPO_KINDS)
+        raise ValueError(f"Недопустимый kind «{kind}»: ожидается одно из ({allowed}).")
+    return normalized
+
+
+def detect_repo_kind(repo_path: Path, configured_kind: str | None = None) -> dict:
+    """Detect whether a repository is frontend/UI from files & dependencies, with optional config override."""
+    repo_path = Path(repo_path)
+    override = _validate_repo_kind(configured_kind)
+    ui_stack: list[str] = []
+    browser_tools: list[str] = []
+    signals: list[str] = []
+
+    def add_unique(target: list[str], value: str) -> None:
+        if value not in target:
+            target.append(value)
+
+    has_design_doc = (repo_path / "DESIGN.md").is_file()
+    if has_design_doc:
+        add_unique(signals, "DESIGN.md")
+
+    pkg_file = repo_path / "package.json"
+    if pkg_file.is_file():
+        try:
+            pkg = json.loads(pkg_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pkg = {}
+        if isinstance(pkg, dict):
+            deps: dict[str, object] = {}
+            for section in ("dependencies", "devDependencies", "peerDependencies"):
+                block = pkg.get(section)
+                if isinstance(block, dict):
+                    deps.update(block)
+            for dep in sorted(deps):
+                if dep in FRONTEND_PACKAGES:
+                    tag = FRONTEND_PACKAGES[dep]
+                    add_unique(ui_stack, tag)
+                    add_unique(signals, f"package.json:{dep}")
+                elif dep.startswith("@radix-ui/"):
+                    add_unique(ui_stack, "radix-ui")
+                    add_unique(signals, "package.json:@radix-ui/*")
+                if dep in BROWSER_TEST_PACKAGES:
+                    add_unique(browser_tools, BROWSER_TEST_PACKAGES[dep])
+
+    if repo_path.is_dir():
+        for pattern, tag in FRONTEND_CONFIG_GLOBS:
+            matched = False
+            if "*" in pattern:
+                matched = any(p.is_file() for p in repo_path.glob(pattern))
+            else:
+                matched = (repo_path / pattern).is_file()
+            if matched:
+                add_unique(ui_stack, tag)
+                add_unique(signals, pattern)
+
+    if override and override != "auto":
+        kind = override
+        is_frontend = kind == "frontend"
+        kind_source = "config"
+    elif signals:
+        kind = "frontend"
+        is_frontend = True
+        kind_source = "auto"
+    else:
+        kind = "service"
+        is_frontend = False
+        kind_source = "auto"
+
+    return {
+        "kind": kind,
+        "is_frontend": is_frontend,
+        "kind_source": kind_source,
+        "ui_stack": ui_stack,
+        "browser_tools": browser_tools,
+        "has_design_doc": has_design_doc,
+        "signals": signals,
+    }
+
+
+def list_service_skills(workspace_root: Path, service_name: str) -> list[str]:
+    """Return synced workspace skill directory names owned by `service_name`."""
+    dst_root = Path(workspace_root) / ".agents" / "skills"
+    if not dst_root.is_dir():
+        return []
+    owned: list[str] = []
+    for child in sorted(dst_root.iterdir()):
+        marker = child / SKILL_OWNER_MARKER
+        if child.is_dir() and marker.is_file() and marker.read_text(encoding="utf-8").strip() == service_name:
+            owned.append(child.name)
+    return owned
+
+
+def list_custom_skills(repo_root: Path) -> list[str]:
+    """Return non-core skill names inside `<repo_root>/.agents/skills/`."""
+    skills_root = Path(repo_root) / ".agents" / "skills"
+    if not skills_root.is_dir():
+        return []
+    found: list[str] = []
+    for child in sorted(skills_root.iterdir()):
+        if child.is_dir() and (child / "SKILL.md").is_file() and child.name not in CORE_SKILL_NAMES:
+            found.append(child.name)
+    return found
 
 
 def main_checkout(root: Path) -> Path:
@@ -109,13 +278,18 @@ def load_config(root: Path) -> dict:
         default_branch = str(merged.get("default_branch") or "main").strip()
         if not default_branch:
             raise ValueError(f"Для репозитория «{name}» не задана default_branch.")
+        kind = _validate_repo_kind(merged.get("kind"))
         repos[name] = {
             "name": name,
             "path": merged["path"],
             "main_path": str(resolved),
             "default_branch": default_branch,
+            "kind": kind,
             "routine_checks": merged.get("routine_checks") or [],
             "timeout_seconds": int(merged.get("timeout_seconds", 120)),
+            "preview_command": merged.get("preview_command"),
+            "preview_url": merged.get("preview_url"),
+            "preview_ready_timeout": merged.get("preview_ready_timeout"),
         }
     return {
         "repos_dir": repos_dir,
@@ -375,12 +549,10 @@ def remove_mounted_worktrees(root: Path, merged_repos: dict | None = None, *, de
         status = git_value(wt_path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
         if status:
             raise ValueError(f"Есть несохранённые изменения в {wt_path}:\n{status}")
-        ignored = git_value(
-            wt_path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"
-        )
-        if ignored:
+        remaining_ignored = purge_disposable_ignored(wt_path)
+        if remaining_ignored:
             raise ValueError(
-                f"В worktree «{name}» ({wt_path}) есть игнорируемые файлы ({ignored.splitlines()[0]}). "
+                f"В worktree «{name}» ({wt_path}) есть игнорируемые файлы ({remaining_ignored[0]}). "
                 "Сохрани или удали их перед очисткой. Слияние уже выполнено."
             )
         cur_branch = _worktree_branch(wt_path)
@@ -522,8 +694,9 @@ def _remove_service_skills(workspace_root: Path, name: str) -> list[str]:
 
 
 def _inspect_service_context(repo_path: Path, info: dict) -> dict:
-    """Inspect service-specific profile files, routine checks, and compact architecture digest."""
+    """Inspect service-specific profile files, routine checks, UI kind, and compact architecture digest."""
     profile_files = [rel for rel in SERVICE_PROFILE_FILES if (repo_path / rel).is_file()]
+    detected = detect_repo_kind(repo_path, info.get("kind"))
     checks = []
     gates_file = repo_path / ".orca-gates.json"
     if gates_file.is_file():
@@ -552,6 +725,7 @@ def _inspect_service_context(repo_path: Path, info: dict) -> dict:
         "profile_files": profile_files,
         "routine_checks": checks,
         "arch_digest": digest_lines,
+        **detected,
     }
 
 
@@ -565,7 +739,6 @@ def render_services_doc(workspace_root: Path) -> str | None:
             doc_path.unlink()
         return None
 
-    dst_root = workspace_root / ".agents" / "skills"
     lines = [
         "# Зарегистрированные сервисы workspace",
         "",
@@ -580,17 +753,23 @@ def render_services_doc(workspace_root: Path) -> str | None:
         lines.append(f"- Основная ветка — `{info['default_branch']}`")
         if _is_git_repo(repo_path):
             ctx = _inspect_service_context(repo_path, info)
+            if ctx["is_frontend"]:
+                details = ", ".join(ctx["ui_stack"]) or ("DESIGN.md" if ctx["has_design_doc"] else "задан в workspace.json")
+                lines.append(f"- Тип сервиса — `frontend` ({details})")
+                if not ctx["has_design_doc"]:
+                    lines.append("- Дизайн-система — `DESIGN.md` отсутствует (рекомендуется `$project-init` или фиксация в первой фиче)")
+                ui_skills = ["`$ui-design`", "`$de-slop`"]
+                lines.append(f"- Фронтовые скиллы — {', '.join(ui_skills)}")
+                if ctx["browser_tools"]:
+                    lines.append(f"- Браузерные проверки — {', '.join(f'`{t}`' for t in ctx['browser_tools'])}")
+            elif ctx["kind"] == "backend":
+                lines.append("- Тип сервиса — `backend`")
             files_text = ", ".join(f"`{f}`" for f in ctx["profile_files"]) if ctx["profile_files"] else "нет"
             lines.append(f"- Локальные файлы сервиса — {files_text}")
             if ctx["routine_checks"]:
                 checks_text = "; ".join(f"`{c}`" for c in ctx["routine_checks"])
                 lines.append(f"- Быстрые проверки — {checks_text}")
-            owned_skills = []
-            if dst_root.is_dir():
-                for d in sorted(dst_root.iterdir()):
-                    m = d / SKILL_OWNER_MARKER
-                    if d.is_dir() and m.is_file() and m.read_text(encoding="utf-8").strip() == name:
-                        owned_skills.append(d.name)
+            owned_skills = list_service_skills(workspace_root, name)
             if owned_skills:
                 lines.append(f"- Подтянутые скиллы — {', '.join(f'`${s}`' for s in owned_skills)}")
             if ctx["arch_digest"]:
@@ -612,6 +791,7 @@ def add_repo(
     *,
     name: str | None = None,
     default_branch: str | None = None,
+    kind: str | None = None,
     with_hooks: bool = False,
 ) -> dict:
     """Register a repository in workspace.json, sync its skills/profile, and optionally install hooks."""
@@ -628,6 +808,7 @@ def add_repo(
         raise ValueError(f"Папка не является Git-репозиторием: {resolved}")
     repo_name = _validate_repo_name((name or resolved.name).lower())
     branch = (default_branch or detect_default_branch(resolved)).strip()
+    validated_kind = _validate_repo_kind(kind)
     try:
         rel = os.path.relpath(resolved, workspace_root)
     except ValueError:
@@ -636,6 +817,10 @@ def add_repo(
     entry = dict(prev)
     entry["path"] = rel
     entry["default_branch"] = branch
+    if validated_kind == "auto":
+        entry.pop("kind", None)
+    elif validated_kind is not None:
+        entry["kind"] = validated_kind
 
     hooks_result = None
     if with_hooks:
@@ -650,14 +835,20 @@ def add_repo(
     synced_skills = _sync_service_skills(workspace_root, repo_name, resolved)
     ctx = _inspect_service_context(resolved, entry)
     doc = render_services_doc(workspace_root)
+    recommended_skills = (["ui-design", "de-slop"] if ctx["is_frontend"] else []) + synced_skills
     out = {
         "name": repo_name,
         "path": rel,
         "default_branch": branch,
         "resolved": str(resolved),
+        "kind": ctx["kind"],
+        "is_frontend": ctx["is_frontend"],
+        "ui_stack": ctx["ui_stack"],
+        "has_design_doc": ctx["has_design_doc"],
         "profile_files": ctx["profile_files"],
         "routine_checks": ctx["routine_checks"],
         "synced_skills": synced_skills,
+        "recommended_skills": recommended_skills,
         "services_doc": doc,
     }
     if hooks_result is not None:
@@ -679,6 +870,10 @@ def sync_workspace(workspace_root: Path) -> dict:
         ctx = _inspect_service_context(repo_path, info)
         synced[name] = {
             "status": "ok",
+            "kind": ctx["kind"],
+            "is_frontend": ctx["is_frontend"],
+            "ui_stack": ctx["ui_stack"],
+            "has_design_doc": ctx["has_design_doc"],
             "profile_files": ctx["profile_files"],
             "routine_checks": ctx["routine_checks"],
             "synced_skills": skills,
@@ -808,6 +1003,7 @@ def migrate_single_repo(
     *,
     name: str | None = None,
     default_branch: str | None = None,
+    kind: str | None = None,
     with_hooks: bool = False,
     keep_artifacts: bool = False,
     dry_run: bool = False,
@@ -963,6 +1159,7 @@ def migrate_single_repo(
         str(source),
         name=repo_name,
         default_branch=branch,
+        kind=kind,
         with_hooks=with_hooks,
     )
     if had_managed_hooks and not with_hooks:
@@ -1005,6 +1202,7 @@ def main() -> int:
     reg_p.add_argument("path")
     reg_p.add_argument("--name")
     reg_p.add_argument("--default-branch")
+    reg_p.add_argument("--kind", choices=VALID_REPO_KINDS)
     reg_p.add_argument("--with-hooks", action="store_true")
 
     unreg_p = sub.add_parser("unregister", aliases=["remove"], help="Unregister a repository from workspace.json.")
@@ -1015,6 +1213,7 @@ def main() -> int:
     mig_p.add_argument("path")
     mig_p.add_argument("--name")
     mig_p.add_argument("--default-branch")
+    mig_p.add_argument("--kind", choices=VALID_REPO_KINDS)
     mig_p.add_argument("--with-hooks", action="store_true")
     mig_p.add_argument("--keep-artifacts", action="store_true")
     mig_p.add_argument("--dry-run", action="store_true")
@@ -1045,6 +1244,7 @@ def main() -> int:
             args.path,
             name=args.name,
             default_branch=args.default_branch,
+            kind=args.kind,
             with_hooks=args.with_hooks,
         )
         print(json.dumps(info, ensure_ascii=False, indent=2))
@@ -1061,6 +1261,7 @@ def main() -> int:
             args.path,
             name=args.name,
             default_branch=args.default_branch,
+            kind=args.kind,
             with_hooks=args.with_hooks,
             keep_artifacts=args.keep_artifacts,
             dry_run=args.dry_run,
@@ -1078,12 +1279,17 @@ def main() -> int:
     for name, info in cfg["repos"].items():
         repo_path = Path(info["main_path"])
         exists = _is_git_repo(repo_path)
+        detected = detect_repo_kind(repo_path, info.get("kind")) if exists else None
         row = {
             "name": name,
             "path": info["path"],
             "resolved": str(repo_path),
             "default_branch": info["default_branch"],
             "exists": exists,
+            "kind": detected["kind"] if detected else (info.get("kind") or "service"),
+            "is_frontend": detected["is_frontend"] if detected else (info.get("kind") == "frontend"),
+            "ui_stack": detected["ui_stack"] if detected else [],
+            "has_design_doc": detected["has_design_doc"] if detected else False,
             "has_architecture": (repo_path / "ARCHITECTURE.md").is_file() if exists else False,
             "has_gates": (
                 (repo_path / ".orca-gates.json").is_file()

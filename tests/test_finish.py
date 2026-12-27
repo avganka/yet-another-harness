@@ -27,7 +27,7 @@ class FinishTests(unittest.TestCase):
         git(self.main, "config", "user.name", "Test")
         git(self.main, "config", "user.email", "test@example.com")
         git(self.main, "config", "commit.gpgsign", "false")
-        (self.main / ".gitignore").write_text("cache/\n")
+        (self.main / ".gitignore").write_text("cache/\ndist/\n")
         git(self.main, "add", ".gitignore")
         git(self.main, "commit", "-qm", "base")
         self.base = git(self.main, "rev-parse", "HEAD")
@@ -68,13 +68,19 @@ class FinishTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.act("cleanup", self.base)
             orca.assert_not_called()
+            (self.root / "dist").mkdir()
+            (self.root / "dist/app.js").write_text("bundle")
             (self.root / "cache").mkdir()
             (self.root / "cache/local").write_text("keep")
             with self.assertRaises(ValueError):
                 self.act("cleanup", merged)
+            self.assertFalse((self.root / "dist").exists())
             self.assertEqual(orca.call_count, 1)
             (self.root / "cache/local").rename(self.main.parent / "saved")
+            (self.root / "dist").mkdir()
+            (self.root / "dist/app.js").write_text("bundle2")
             self.act("cleanup", merged)
+            self.assertFalse((self.root / "dist").exists())
             orca.assert_called_with("orca", self.root, "worktree", "rm", "--worktree", "id:wt", "--delete-branch")
 
     def test_stale_plan_and_dirty_checkouts(self):

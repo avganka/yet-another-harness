@@ -3,11 +3,86 @@
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from orca_cli import orca_executable, orca_json
+
+DISPOSABLE_IGNORED_NAMES = frozenset({
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".astro",
+    ".output",
+    ".vite",
+    ".turbo",
+    ".parcel-cache",
+    ".cache",
+    ".storybook-static",
+    "storybook-static",
+    "coverage",
+    ".nyc_output",
+    "playwright-report",
+    "test-results",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    ".coverage",
+    "htmlcov",
+    ".venv",
+    "venv",
+    "target",
+    ".gradle",
+    ".DS_Store",
+})
+DISPOSABLE_IGNORED_SUFFIXES = (".tsbuildinfo", ".egg-info", ".pyc", ".pyo")
+
+
+def _list_ignored_paths(root: Path) -> list[str]:
+    result = subprocess.run(
+        ["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError(result.stderr.strip() or f"Git завершился с кодом {result.returncode}.")
+    return [entry for entry in result.stdout.split("\0") if entry]
+
+
+def _is_disposable_ignored(rel: str) -> bool:
+    name = Path(rel.rstrip("/")).name
+    return name in DISPOSABLE_IGNORED_NAMES or name.endswith(DISPOSABLE_IGNORED_SUFFIXES)
+
+
+def purge_disposable_ignored(root: Path) -> list[str]:
+    """Remove disposable gitignored build/cache artifacts inside root; return remaining ignored paths."""
+    root = Path(root).resolve()
+    for rel in _list_ignored_paths(root):
+        if not _is_disposable_ignored(rel):
+            continue
+        target = root / rel.rstrip("/")
+        if target.is_symlink():
+            target.unlink()
+        elif target.exists():
+            if not target.resolve().is_relative_to(root):
+                continue
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+    return _list_ignored_paths(root)
 
 
 def git_value(workspace: Path, *args: str) -> str:

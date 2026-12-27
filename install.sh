@@ -4,15 +4,16 @@ shopt -s nullglob
 
 usage() {
     printf 'Использование:\n'
-    printf '  bash install.sh [путь-к-проекту] [--dry-run] [--with-hooks] [--workspace]\n'
-    printf '  bash install.sh [путь-к-workspace] --register <путь-к-сервису> [--name NAME] [--default-branch BRANCH] [--with-hooks]\n'
-    printf '  bash install.sh [путь-к-workspace] --migrate-from <single-repo> [--name NAME] [--default-branch BRANCH] [--with-hooks] [--keep-artifacts] [--dry-run]\n'
-    printf '  bash install.sh [путь-к-workspace] --unregister <имя> [--remove-hooks]\n'
-    printf '  bash install.sh [путь-к-workspace] --sync | --list | --status\n'
+    printf '  bash install.sh [путь-к-проекту] [--dry-run] [--with-hooks] [--workspace] [--no-commit]\n'
+    printf '  bash install.sh [путь-к-workspace] --register <путь-к-сервису> [--name NAME] [--default-branch BRANCH] [--kind frontend|backend|auto] [--with-hooks] [--no-commit]\n'
+    printf '  bash install.sh [путь-к-workspace] --migrate-from <single-repo> [--name NAME] [--default-branch BRANCH] [--kind frontend|backend|auto] [--with-hooks] [--keep-artifacts] [--dry-run]\n'
+    printf '  bash install.sh [путь-к-workspace] --unregister <имя> [--remove-hooks] [--no-commit]\n'
+    printf '  bash install.sh [путь-к-workspace] --sync [--no-commit] | --list | --status\n'
     printf '\nБез пути работа идёт с текущей папкой.\n'
     printf -- '--with-hooks дополнительно ставит git-гардрейлы (запрет прямых коммитов в основную ветку и git push).\n'
     printf -- '--workspace инициализирует пустой multi-repo контейнер (workspace.json + .gitignore).\n'
     printf -- '--migrate-from переносит существующий single-repo харнесс в multi-repo workspace.\n'
+    printf -- '--no-commit не коммитит автоматически обновлённые файлы харнесса в Git.\n'
 }
 
 fail() {
@@ -24,10 +25,12 @@ project=""
 dry_run=0
 with_hooks=0
 workspace_mode=0
+auto_commit=1
 ws_action=""
 register_path=""
 register_name=""
 register_branch=""
+register_kind=""
 unregister_name=""
 remove_hooks=0
 keep_artifacts=0
@@ -48,6 +51,7 @@ while (( $# > 0 )); do
         --dry-run) dry_run=1; shift ;;
         --with-hooks) with_hooks=1; shift ;;
         --workspace) workspace_mode=1; shift ;;
+        --no-commit) auto_commit=0; shift ;;
         --register)
             require_value "$argument" "$#"
             set_ws_action "register"
@@ -68,6 +72,11 @@ while (( $# > 0 )); do
         --default-branch)
             require_value "$argument" "$#"
             register_branch="$2"
+            shift 2
+            ;;
+        --kind)
+            require_value "$argument" "$#"
+            register_kind="$2"
             shift 2
             ;;
         --unregister)
@@ -96,6 +105,58 @@ template="$starter/project"
 workflow='docs/agent-workflow'
 target=$(cd -P -- "${project:-$PWD}" 2>/dev/null && pwd -P) || fail "Папка проекта недоступна: $project"
 
+commit_managed_files() {
+    local message="$1" output_stream="$2"
+    shift 2
+    (( auto_commit == 1 && dry_run == 0 )) || return 0
+    (( $# > 0 )) || return 0
+    git -C "$target" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+
+    local git_dir op
+    git_dir=$(git -C "$target" rev-parse --absolute-git-dir 2>/dev/null || true)
+    if [[ -n "$git_dir" ]]; then
+        for op in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply sequencer; do
+            if [[ -e "$git_dir/$op" ]]; then
+                printf 'Предупреждение: автокоммит пропущен (не завершена операция Git: %s).\n' "$op" >&2
+                return 0
+            fi
+        done
+    fi
+
+    local dirty_paths=() p status_out
+    for p in "$@"; do
+        status_out=$(git -C "$target" status --porcelain --untracked-files=all -- "$p" 2>/dev/null || true)
+        if [[ -n "$status_out" ]]; then
+            dirty_paths+=("$p")
+        fi
+    done
+    (( ${#dirty_paths[@]} > 0 )) || return 0
+
+    if ! git -C "$target" add -A -- "${dirty_paths[@]}" >/dev/null 2>&1; then
+        printf 'Предупреждение: не удалось подготовить файлы харнесса к коммиту.\n' >&2
+        return 0
+    fi
+
+    local commit_out sha
+    if git -C "$target" rev-parse --verify HEAD >/dev/null 2>&1; then
+        commit_out=$(ORCA_ALLOW_MAIN_COMMIT=1 git -C "$target" commit --only -m "$message" -- "${dirty_paths[@]}" 2>&1) || {
+            printf 'Предупреждение: не удалось автоматически закоммитить изменения харнесса: %s\n' "$commit_out" >&2
+            return 0
+        }
+    else
+        commit_out=$(ORCA_ALLOW_MAIN_COMMIT=1 git -C "$target" commit -m "$message" -- "${dirty_paths[@]}" 2>&1) || {
+            printf 'Предупреждение: не удалось автоматически закоммитить изменения харнесса: %s\n' "$commit_out" >&2
+            return 0
+        }
+    fi
+    sha=$(git -C "$target" rev-parse --short HEAD 2>/dev/null || true)
+    if [[ "$output_stream" == "stderr" ]]; then
+        printf 'Автокоммит — %s (%s)\n' "$sha" "$message" >&2
+    else
+        printf 'Автокоммит — %s (%s)\n' "$sha" "$message"
+    fi
+}
+
 if [[ -n "$ws_action" ]]; then
     [[ "$workspace_mode" == 0 ]] || fail "Не совмещай --workspace с --$ws_action."
     if [[ "$ws_action" == "migrate" ]]; then
@@ -107,9 +168,10 @@ if [[ -n "$ws_action" ]]; then
                 pre_cmd=(python3 -B "$template/$workflow/workspace.py" migrate "$resolved_repo" --workspace-root "$target" --template-root "$starter" --dry-run)
                 [[ -z "$register_name" ]] || pre_cmd+=(--name "$register_name")
                 [[ -z "$register_branch" ]] || pre_cmd+=(--default-branch "$register_branch")
+                [[ -z "$register_kind" ]] || pre_cmd+=(--kind "$register_kind")
                 [[ "$keep_artifacts" == 0 ]] || pre_cmd+=(--keep-artifacts)
                 (cd -- "$target" && "${pre_cmd[@]}" >/dev/null)
-                init_cmd=(bash "${BASH_SOURCE[0]}" "$target" --workspace)
+                init_cmd=(bash "${BASH_SOURCE[0]}" "$target" --workspace --no-commit)
                 [[ "$with_hooks" == 0 ]] || init_cmd+=(--with-hooks)
                 "${init_cmd[@]}" >&2
             fi
@@ -118,6 +180,7 @@ if [[ -n "$ws_action" ]]; then
         cmd=(python3 -B "$ws_script" migrate "$resolved_repo" --workspace-root "$target" --template-root "$starter")
         [[ -z "$register_name" ]] || cmd+=(--name "$register_name")
         [[ -z "$register_branch" ]] || cmd+=(--default-branch "$register_branch")
+        [[ -z "$register_kind" ]] || cmd+=(--kind "$register_kind")
         [[ "$with_hooks" == 0 ]] || cmd+=(--with-hooks)
         [[ "$keep_artifacts" == 0 ]] || cmd+=(--keep-artifacts)
         [[ "$dry_run" == 0 ]] || cmd+=(--dry-run)
@@ -133,23 +196,31 @@ if [[ -n "$ws_action" ]]; then
             cmd=(python3 -B "$ws_script" register "$resolved_repo")
             [[ -z "$register_name" ]] || cmd+=(--name "$register_name")
             [[ -z "$register_branch" ]] || cmd+=(--default-branch "$register_branch")
+            [[ -z "$register_kind" ]] || cmd+=(--kind "$register_kind")
             [[ "$with_hooks" == 0 ]] || cmd+=(--with-hooks)
             (cd -- "$target" && "${cmd[@]}")
+            svc_label="${register_name:-$(basename -- "$resolved_repo")}"
+            commit_managed_files "chore(harness): register $svc_label" "stderr" workspace.json docs/workspace-services.md .agents/skills
             ;;
         unregister)
             cmd=(python3 -B "$ws_script" unregister "$unregister_name")
             [[ "$remove_hooks" == 0 ]] || cmd+=(--remove-hooks)
             (cd -- "$target" && "${cmd[@]}")
+            commit_managed_files "chore(harness): unregister $unregister_name" "stderr" workspace.json docs/workspace-services.md .agents/skills
             ;;
-        sync|list|status)
+        sync)
+            (cd -- "$target" && python3 -B "$ws_script" sync)
+            commit_managed_files "chore(harness): sync workspace services" "stderr" docs/workspace-services.md .agents/skills
+            ;;
+        list|status)
             (cd -- "$target" && python3 -B "$ws_script" "$ws_action")
             ;;
     esac
     exit 0
 fi
 
-[[ -z "$register_name" && -z "$register_branch" && "$remove_hooks" == 0 && "$keep_artifacts" == 0 ]] ||
-    fail "Флаги --name, --default-branch, --remove-hooks и --keep-artifacts используются только с командами workspace."
+[[ -z "$register_name" && -z "$register_branch" && -z "$register_kind" && "$remove_hooks" == 0 && "$keep_artifacts" == 0 ]] ||
+    fail "Флаги --name, --default-branch, --kind, --remove-hooks и --keep-artifacts используются только с командами workspace."
 
 check_directory() {
     local directory="$1" physical
@@ -244,19 +315,25 @@ save_file() {
     staged=''
 }
 
+touched_files=()
+had_updates=0
 for index in "${!files[@]}"; do
     source=${files[$index]}
     relative=${source#"$template/"}
     action=${actions[$index]}
     if [[ "$dry_run" == 0 && ( "$action" == 'Добавить' || "$action" == 'Обновить' ) ]]; then
         save_file "$source" "$relative" "$action"
+        touched_files+=("$relative")
+        [[ "$action" == 'Обновить' ]] && had_updates=1
     fi
     printf '%s — %s\n' "$action" "$relative"
 done
 
+workspace_existed=0
+[[ -f "$target/workspace.json" ]] && workspace_existed=1
 if [[ "$workspace_mode" == 1 ]]; then
     if [[ "$dry_run" == 1 ]]; then
-        if [[ -f "$target/workspace.json" ]]; then
+        if [[ "$workspace_existed" == 1 ]]; then
             printf 'Сохранить существующий — workspace.json\n'
         else
             printf 'Добавить — workspace.json (пустой контейнер multi-repo)\n'
@@ -264,8 +341,24 @@ if [[ "$workspace_mode" == 1 ]]; then
         printf 'Обновить — .gitignore (repos/, workspace.local.json)\n'
     else
         (cd -- "$target" && python3 -B "$target/$workflow/workspace.py" init "$target" >/dev/null)
+        touched_files+=(workspace.json .gitignore)
         printf 'Готов — workspace.json и .gitignore (multi-repo контейнер)\n'
     fi
+fi
+
+if [[ "$dry_run" == 0 && ${#touched_files[@]} -gt 0 ]]; then
+    if [[ "$workspace_mode" == 1 ]]; then
+        if [[ "$workspace_existed" == 1 ]]; then
+            commit_msg="chore(harness): update multi-repo workspace"
+        else
+            commit_msg="chore(harness): initialize multi-repo workspace"
+        fi
+    elif [[ "$had_updates" == 1 ]]; then
+        commit_msg="chore(harness): update workflow files"
+    else
+        commit_msg="chore(harness): install workflow files"
+    fi
+    commit_managed_files "$commit_msg" "stdout" "${touched_files[@]}"
 fi
 
 if [[ "$with_hooks" == 1 ]]; then
@@ -303,7 +396,7 @@ elif [[ "$dry_run" == 0 ]]; then
     if [[ ! -f "$target/ARCHITECTURE.md" ]]; then
         hints+=("Профиль проекта (экономит контекст): cp $workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
     fi
-    if [[ "$workspace_mode" == 0 && ! -f "$target/.orca-gates.json" && ! -f "$target/$workflow/gates.json" ]]; then
+    if [[ "$workspace_mode" == 0 && "$workspace_existed" == 0 && ! -f "$target/.orca-gates.json" && ! -f "$target/$workflow/gates.json" ]]; then
         hints+=("Быстрые проверки до Reviewer: создай .orca-gates.json с {\"routine_checks\": [\"...\"]}")
     fi
     if [[ -f "$target/AGENTS.md" ]] && ! grep -q 'ARCHITECTURE.md' "$target/AGENTS.md" 2>/dev/null; then
