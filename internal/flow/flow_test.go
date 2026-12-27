@@ -101,6 +101,11 @@ func setupMainAndWorktree(t *testing.T) (mainDir, wtDir, baseSHA string, git cor
 }
 
 func TestFullSingleRepoLifecycleWithFreshContextAndFinish(t *testing.T) {
+	for _, strategy := range []string{"", "rebase"} {
+		t.Run("sync-"+strategy, func(t *testing.T) { singleLifecycle(t, strategy) })
+	}
+}
+func singleLifecycle(t *testing.T, strategy string) {
 	mainDir, wtDir, baseSHA, git := setupMainAndWorktree(t)
 	ctx := context.Background()
 	orca := &stubOrca{worktreePath: wtDir, worktreeID: "wt-1", branch: "feature/demo"}
@@ -269,6 +274,48 @@ func TestFullSingleRepoLifecycleWithFreshContextAndFinish(t *testing.T) {
 		}
 	}
 
+	if strategy == "rebase" {
+		hctx.Config.Git = &core.GitConfig{SyncStrategy: strategy}
+		if _, err := git.Run(ctx, mainDir, "commit", "--allow-empty", "-m", "advance"); err != nil {
+			t.Fatal(err)
+		}
+		tip, _ := git.Run(ctx, mainDir, "rev-parse", "HEAD")
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "sync", DispatchFn: dispatchStub}); err != nil {
+			t.Fatal(err)
+		}
+		d := dispatches[len(dispatches)-1]
+		if !strings.Contains(d.Task, "git rebase "+tip) {
+			t.Fatal(d.Task)
+		}
+		if _, err := git.Run(ctx, wtDir, "commit", "--allow-empty", "-m", "unrelated"); err != nil {
+			t.Fatal(err)
+		}
+		wrong, _ := git.Run(ctx, wtDir, "rev-parse", "HEAD")
+		writeImpl(wrong)
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "done", Arg: d.DispatchToken}); err == nil {
+			t.Fatal("missing upstream accepted")
+		}
+		if _, err := git.Run(ctx, wtDir, "rebase", tip); err != nil {
+			t.Fatal(err)
+		}
+		rebased, _ := git.Run(ctx, wtDir, "rev-parse", "HEAD")
+		writeImpl(rebased)
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "done", Arg: d.DispatchToken}); err != nil {
+			t.Fatal(err)
+		}
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "approve", Arg: rebased, DispatchFn: dispatchStub}); err != nil {
+			t.Fatal(err)
+		}
+		d = dispatches[len(dispatches)-1]
+		if d.StateOverride.ReviewBase != tip || d.StateOverride.Report != "" {
+			t.Fatal("old review carried over")
+		}
+		baseSHA = tip
+		writeReview(rebased, "принято", "проверено → выполнено")
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "done", Arg: d.DispatchToken}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// 9. summary + finish-plan -> finish -> cleanup
 	_ = os.WriteFile(filepath.Join(featDir, "summary.md"), []byte("# Summary\nDone.\n"), 0o644)
 	out.Reset()

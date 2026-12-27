@@ -89,11 +89,11 @@ func Confirm(ctx context.Context, runner Runner, stage, slug, version string) (s
 	var question, positive string
 	switch stage {
 	case "finish":
-		question = fmt.Sprintf("%s — влить %s в локальную main и удалить worktree, его чаты и локальную ветку?", slug, version)
-		positive = "Влить и удалить worktree"
+		question = fmt.Sprintf("%s — выполнить показанный план завершения %s со всеми перечисленными действиями?", slug, version)
+		positive = "Выполнить план"
 	case "sync":
-		question = fmt.Sprintf("%s — подтянуть локальную main (%s) в ветку фичи, разрешить конфликты и прогнать проверки без повторного ревью?", slug, version)
-		positive = "Подтянуть main"
+		question = fmt.Sprintf("%s — синхронизировать ветку с базой %s, разрешить конфликты и прогнать проверки? После rebase потребуется новое ревью.", slug, version)
+		positive = "Синхронизировать"
 	case "spec":
 		question = fmt.Sprintf("%s — согласовать ревизию %s и запустить Builder с локальными коммитами в ветке фичи?", slug, version)
 		positive = "Согласовать и запустить"

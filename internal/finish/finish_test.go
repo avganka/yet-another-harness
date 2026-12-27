@@ -138,3 +138,135 @@ func TestFinishPlanEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestConfiguredFinish(t *testing.T) {
+	for _, strategy := range []string{"squash", "ff-only", "no-ff", "manual"} {
+		t.Run(strategy, func(t *testing.T) {
+			main, wt, base, _, s, h := setupAcceptedFeature(t)
+			ctx := context.Background()
+			if _, err := h.Git.Run(ctx, main, "branch", "-m", "develop"); err != nil {
+				t.Fatal(err)
+			}
+			h.Scope = core.NewSingleRepoScope(wt, "develop")
+			s.Ticket = "APP-42"
+			h.Config.Git = &core.GitConfig{DefaultBranch: "develop", MergeStrategy: strategy, MergeMessageTemplate: "chore: [{ticket}] merge {branch}", ArtifactsCommitMessage: "docs: [{ticket}] {slug}"}
+			if strategy == "manual" {
+				h.Config.Git.FinishMode = "manual"
+			}
+			plan, err := finish.Plan(ctx, h, "demo", s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fp, _ := finish.Fingerprint(plan)
+			res, err := finish.Merge(ctx, h, "demo", s, fp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tip, _ := h.Git.Run(ctx, main, "rev-parse", "HEAD")
+			if strategy == "manual" {
+				if tip != base || res["commands"] == nil {
+					t.Fatal(res)
+				}
+				return
+			}
+			subject, _ := h.Git.Run(ctx, main, "log", "-1", "--format=%s")
+			want := "chore: [APP-42] merge feature/demo"
+			if strategy == "ff-only" {
+				want = "docs: [APP-42] demo"
+			}
+			if subject != want || tip != res["commit"] {
+				t.Fatal(subject, res)
+			}
+			if strategy == "squash" {
+				count, _ := h.Git.Run(ctx, main, "rev-list", "--count", base+"..HEAD")
+				if count != "1" {
+					t.Fatal(count)
+				}
+			}
+		})
+	}
+}
+
+// Keep all Git operations local while presenting a provider URL to the planner.
+type localRemote struct {
+	core.GitRunner
+	host string
+}
+
+func (g localRemote) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	if len(args) > 1 && args[0] == "remote" && args[1] == "get-url" {
+		return "git@" + g.host + ":team/app.git", nil
+	}
+	return g.GitRunner.Run(ctx, dir, args...)
+}
+
+func TestPublish(t *testing.T) {
+	for _, bin := range []string{"gh", "glab"} {
+		t.Run(bin, func(t *testing.T) {
+			ctx := context.Background()
+			main, wt, base, end, s, h := setupAcceptedFeature(t)
+			dir := t.TempDir()
+			remote := filepath.Join(dir, "origin.git")
+			for _, args := range [][]string{{"init", "--bare", remote}, {"remote", "add", "origin", remote}, {"push", "origin", "main"}} {
+				if _, err := h.Git.Run(ctx, main, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			host := "github.com"
+			if bin == "glab" {
+				host = "gitlab.com"
+			}
+			h.Git = localRemote{h.Git, host}
+			log := filepath.Join(dir, "log")
+			t.Setenv("LOG", log)
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			script := `#!/bin/sh
+echo "$@" >> "$LOG"
+case "$2" in
+list) if test -f "$LOG.created"; then echo '[{"url":"https://example.test/1"}]'; else echo '[]'; fi ;;
+create) touch "$LOG.created";echo https://example.test/1 ;;
+merge) if ! test -f "$LOG.retried"; then touch "$LOG.retried";exit 1;fi ;;
+*) exit 2 ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(dir, bin), []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			h.Config.Git = &core.GitConfig{FinishMode: "pr", PR: &core.PRConfig{Squash: true, DeleteBranch: true, AutoMerge: true}}
+			if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+				t.Fatal("deny")
+			}
+			h.Config.Git.PushPolicy = "feature-only"
+			plan, err := finish.Plan(ctx, h, "demo", s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fp, _ := finish.Fingerprint(plan)
+			if _, err = finish.Merge(ctx, h, "demo", s, fp); err == nil {
+				t.Fatal("expected transient merge error")
+			}
+			res, err := finish.Merge(ctx, h, "demo", s, fp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res["pr_urls"].(map[string]string)["repo"] != "https://example.test/1" {
+				t.Fatal(res)
+			}
+			data, _ := os.ReadFile(log)
+			calls := string(data)
+			flag := "--delete-branch"
+			if bin == "glab" {
+				flag = "--remove-source-branch"
+			}
+			if strings.Count(calls, " create ") != 1 || !strings.Contains(calls, "# Summary\nDone") || !strings.Contains(calls, flag) || !strings.Contains(calls, "--squash") || !strings.Contains(calls, end) {
+				t.Fatal(calls)
+			}
+			head, _ := h.Git.Run(ctx, remote, "rev-parse", "refs/heads/feature/demo")
+			target, _ := h.Git.Run(ctx, main, "rev-parse", "HEAD")
+			local, _ := h.Git.Run(ctx, wt, "rev-parse", "HEAD")
+			if head != end || local != end || target != base {
+				t.Fatal(head, local, target)
+			}
+		})
+	}
+}

@@ -91,8 +91,8 @@ func printUsage() {
 
 Подкоманды:
   agent-flow flow <slug> <action> [arg] [--fresh|--reuse] [--runtime auto|orca|opencode|codex|claude|manual]
-  agent-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
-  agent-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--existing] [--activate] [--runtime ...]
+  agent-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
+  agent-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]
   agent-flow gates install-hooks [--only-current] | check <base> [end]
   agent-flow workspace init|register|unregister|sync|list|status|migrate ...
   agent-flow preview start|stop|status|serve [--runtime ...] ...
@@ -126,7 +126,7 @@ func buildHarnessContext(ctx context.Context, root, runtimeFlag string) (*core.C
 		}
 		scope = workspace.NewWorkspaceRepoScope(root, wsCfg)
 	} else {
-		scope = core.NewSingleRepoScope(root, "main")
+		scope = core.NewSingleRepoScope(root, cfg.EffectiveGit().DefaultBranch)
 	}
 	store := core.NewFileStateStore(git)
 	hctx := core.NewContext(root, git, orca, scope, store, cfg)
@@ -200,10 +200,26 @@ func cmdFlow(ctx context.Context, args []string) error {
 	})
 }
 
+func validateFeatureBranch(g core.GitConfig, slug, branchName, ticket string) error {
+	candidate := branchName
+	if candidate == "" {
+		candidate = g.RenderBranchName(slug, ticket)
+	}
+	if g.Protected(candidate) {
+		return fmt.Errorf("ветка %s защищена", candidate)
+	}
+	if err := plugins.CheckBranchPolicy(candidate, ticket, g, ""); err != nil {
+		return err
+	}
+
+	return nil
+}
+
 func cmdRole(ctx context.Context, args []string) error {
 	var (
 		dispatchToken string
 		baseRef       string
+		ticket        string
 		branchName    string
 		researchSlug  string
 		runtimeFlag   string
@@ -228,6 +244,12 @@ func cmdRole(ctx context.Context, args []string) error {
 				return errors.New("--base требует значение.")
 			}
 			baseRef = args[i+1]
+			i++
+		case "--ticket":
+			if i+1 >= len(args) {
+				return errors.New("--ticket требует ID")
+			}
+			ticket = args[i+1]
 			i++
 		case "--branch":
 			if i+1 >= len(args) {
@@ -288,6 +310,11 @@ func cmdRole(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	if roleName == "planner" {
+		if err := validateFeatureBranch(hctx.Config.EffectiveGit(), slug, branchName, ticket); err != nil {
+			return err
+		}
+	}
 	task := ""
 	if stat, err := os.Stdin.Stat(); err == nil && (stat.Mode()&os.ModeCharDevice) == 0 {
 		if raw, err := io.ReadAll(os.Stdin); err == nil {
@@ -300,6 +327,7 @@ func cmdRole(ctx context.Context, args []string) error {
 		DispatchToken: dispatchToken,
 		Base:          baseRef,
 		Branch:        branchName,
+		Ticket:        ticket,
 		ResearchSlug:  researchSlug,
 		Quick:         quick,
 		NoWorktree:    noWorktree,
@@ -314,6 +342,7 @@ func cmdRole(ctx context.Context, args []string) error {
 func cmdWorktree(ctx context.Context, args []string) error {
 	var (
 		baseRef     string
+		ticket      string
 		branchName  string
 		runtimeFlag string
 		existing    bool
@@ -327,6 +356,12 @@ func cmdWorktree(ctx context.Context, args []string) error {
 				return errors.New("--base требует значение.")
 			}
 			baseRef = args[i+1]
+			i++
+		case "--ticket":
+			if i+1 >= len(args) {
+				return errors.New("--ticket требует ID")
+			}
+			ticket = args[i+1]
 			i++
 		case "--branch":
 			if i+1 >= len(args) {
@@ -349,22 +384,34 @@ func cmdWorktree(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) != 2 {
-		return errors.New("Использование: agent-flow worktree <repository> <slug> [--base REF] [--branch NAME] [--existing] [--activate] [--runtime ...]")
+		return errors.New("Использование: agent-flow worktree <repository> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]")
 	}
 	git := core.NewExecGitRunner()
 	orca := core.NewExecOrcaClient()
-	cfg, _ := core.LoadGateConfig(positional[0])
+	cfg, err := core.LoadGateConfig(positional[0])
+	if err != nil {
+		return err
+	}
+	g := cfg.EffectiveGit()
 	rt, err := agentrt.Resolve(ctx, git, orca, positional[0], runtimeFlag, cfg.Runtime)
 	if err != nil {
 		return err
 	}
+	if err := validateFeatureBranch(g, positional[1], branchName, ticket); err != nil {
+		return err
+	}
+
 	wtInfo, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{
-		Repository: positional[0],
-		Slug:       positional[1],
-		Base:       baseRef,
-		Branch:     branchName,
-		Existing:   existing,
-		Activate:   activate,
+		Repository:        positional[0],
+		Slug:              positional[1],
+		Base:              baseRef,
+		Branch:            branchName,
+		Ticket:            ticket,
+		BranchTemplate:    g.BranchTemplate,
+		FetchBeforeBranch: g.FetchEnabled(),
+		Remote:            g.Remote,
+		Existing:          existing,
+		Activate:          activate,
 		DefaultBranchFn: func(r string) (string, error) {
 			if workspace.IsWorkspace(r) {
 				cfg, err := workspace.LoadConfig(ctx, git, r)
@@ -372,11 +419,14 @@ func cmdWorktree(ctx context.Context, args []string) error {
 					return cfg.DefaultBranch, nil
 				}
 			}
-			return "main", nil
+			return g.DefaultBranch, nil
 		},
 	})
 	if err != nil {
 		return fmt.Errorf("Не удалось подготовить worktree — %w", err)
+	}
+	if err := core.RememberTicket(ctx, core.NewFileStateStore(git), wtInfo.Path, positional[1], ticket); err != nil {
+		return err
 	}
 	payload := wtInfo.ToMap()
 	if workspace.IsWorkspace(wtInfo.Path) {
@@ -430,6 +480,9 @@ func cmdGates(ctx context.Context, args []string) error {
 		endSHA := "HEAD"
 		if len(args) >= 3 {
 			endSHA = args[2]
+		}
+		if err := plugins.CheckGitPolicy(ctx, git, root, baseSHA, endSHA); err != nil {
+			return err
 		}
 		if err := plugins.CheckSecrets(ctx, git, root, baseSHA, endSHA); err != nil {
 			return err

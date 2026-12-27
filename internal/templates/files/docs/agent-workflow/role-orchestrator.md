@@ -68,3 +68,7 @@ AGENT_FLOW_TASK_END
 ```
 
 Для `researcher` используй `agent-flow role researcher SLUG --no-worktree` (или без `--no-worktree` по запросу). После запуска сообщи пользователю название открывшегося чата (`Planner · <slug>` или `Researcher · <slug>`) и статус.
+
+## GitFlow
+
+Проверь секцию git в .agent-flow.json. При запуске Planner передай известный ID через `--ticket ID`. Для multi-repo сверяй основные ветки с workspace.json.

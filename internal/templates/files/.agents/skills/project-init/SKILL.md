@@ -30,3 +30,7 @@ description: "Разовый онбординг проекта после instal
 
 - Если `ARCHITECTURE.md`, `.agent-flow.json` или `DESIGN.md` уже существуют — сначала покажи diff/предложение и не перезаписывай без подтверждения.
 - В конце выведи краткий список созданных файлов и результат прогона `routine_checks`.
+
+## GitFlow
+
+При настройке GitFlow согласуй секцию git в .agent-flow.json. Уточни default_branch, branch_template, ticket_pattern, требования к коммитам, push_policy, sync_strategy и finish_mode. Для pr настрой провайдера, squash, delete_branch и auto_merge. После изменения политик обнови хуки через `agent-flow gates install-hooks`.

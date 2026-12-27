@@ -9,6 +9,7 @@ import (
 // AfterTransition and PrepareDispatch hooks.
 type TransitionEvent struct {
 	Slug          string
+	Ticket        string
 	Action        string
 	Arg           string
 	FromStage     string
@@ -41,6 +42,7 @@ type PromptSection struct {
 type PromptEvent struct {
 	Role            string
 	Slug            string
+	Ticket          string
 	Branch          string
 	Root            string
 	State           *FlowState

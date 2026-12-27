@@ -40,6 +40,7 @@ type Plan struct {
 	Runtime           string
 	RoleModels        map[string][]core.RoleModelConfig
 	RuntimeModels     map[string]string
+	Git               map[string]any
 	WithHooks         bool
 	FreshBuilderOnFix string
 	FSObservation     string
@@ -441,6 +442,53 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		}
 	}
 
+	customGit, err := u.askYesNo("Настроить GitFlow, тикеты, push и PR/MR?", false)
+	if err != nil {
+		return nil, err
+	}
+	if customGit {
+		plan.Git = map[string]any{}
+		if !plan.WorkspaceMode {
+			branch, err := u.readLine("Основная ветка [main]: ")
+			if err != nil {
+				return nil, err
+			}
+			if branch != "" {
+				plan.Git["default_branch"] = branch
+			}
+		}
+		ticket, err := u.askYesNo("Требовать ID вида PROJ-123 в ветке и коммитах?", false)
+		if err != nil {
+			return nil, err
+		}
+		if ticket {
+			plan.Git["ticket_pattern"] = "[A-Z]+-[0-9]+"
+			plan.Git["branch_template"] = "feature/{ticket}-{slug}"
+			plan.Git["require_ticket_in_branch"] = true
+			plan.Git["require_ticket_in_commit"] = true
+			plan.Git["artifacts_commit_message"] = "docs: [{ticket}] record {slug} artifacts"
+			plan.Git["merge_message_template"] = "chore: [{ticket}] merge {branch}"
+		}
+		sync, err := u.askChoice("FLOW sync", []choiceOption{{Value: "merge", Label: "merge"}, {Value: "rebase", Label: "rebase", Desc: "повторное ревью"}}, 0)
+		if err != nil {
+			return nil, err
+		}
+		plan.Git["sync_strategy"] = sync
+		mode, err := u.askChoice("FLOW finish", []choiceOption{{Value: "local-merge", Label: "Локальное слияние"}, {Value: "pr", Label: "Создать PR/MR"}, {Value: "manual", Label: "Вручную"}}, 0)
+		if err != nil {
+			return nil, err
+		}
+		plan.Git["finish_mode"] = mode
+		policies := []choiceOption{{Value: "feature-only", Label: "Только незащищённые ветки"}, {Value: "allow", Label: "Разрешить push"}}
+		if mode != "pr" {
+			policies = append([]choiceOption{{Value: "deny", Label: "Запретить push"}}, policies...)
+		}
+		policy, err := u.askChoice("git push", policies, 0)
+		if err != nil {
+			return nil, err
+		}
+		plan.Git["push_policy"] = policy
+	}
 	autoCommit, err := u.askYesNo("Автоматически закоммитить установленные файлы харнесса в Git?", true)
 	if err != nil {
 		return nil, err
@@ -450,6 +498,9 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	// --- Step 7: Summary & confirm ---
 	u.step(7, 7, "Сводка настроек")
 	printSummary(u, plan)
+	if plan.Git != nil {
+		fmt.Fprintf(u.out, "Git %v\n", plan.Git)
+	}
 	confirm, err := u.askYesNo("Применить установку?", true)
 	if err != nil {
 		return nil, err
@@ -732,7 +783,7 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 }
 
 func writeMergedGateConfig(plan *Plan) (bool, error) {
-	needWrite := plan.Runtime != "" && plan.Runtime != "auto" ||
+	needWrite := plan.Git != nil || plan.Runtime != "" && plan.Runtime != "auto" ||
 		plan.FreshBuilderOnFix != "" && plan.FreshBuilderOnFix != "auto" ||
 		plan.FSObservation != "" && plan.FSObservation != "workspace" ||
 		len(plan.RoleModels) > 0 ||
@@ -745,7 +796,19 @@ func writeMergedGateConfig(plan *Plan) (bool, error) {
 	cfgPath := filepath.Join(plan.Target, ".agent-flow.json")
 	raw := map[string]any{}
 	if data, err := os.ReadFile(cfgPath); err == nil {
-		_ = json.Unmarshal(data, &raw)
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return false, err
+		}
+	}
+	if plan.Git != nil {
+		g, _ := raw["git"].(map[string]any)
+		if g == nil {
+			g = map[string]any{}
+		}
+		for k, v := range plan.Git {
+			g[k] = v
+		}
+		raw["git"] = g
 	}
 	if plan.Runtime != "" && plan.Runtime != "auto" {
 		raw["runtime"] = plan.Runtime

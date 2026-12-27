@@ -150,7 +150,7 @@ func EnsureFeatureWorktrees(
 	root, slug string,
 	affected []string,
 	branch string,
-	existing map[string]core.RepoState,
+	existing map[string]core.RepoState, tickets ...string,
 ) (map[string]core.RepoState, map[string]string, error) {
 	resolvedRoot := resolveClean(root)
 	cfg, err := LoadConfig(ctx, git, resolvedRoot)
@@ -182,6 +182,10 @@ func EnsureFeatureWorktrees(
 		}
 	}
 
+	rootCfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return nil, nil, err
+	}
 	reposState := make(map[string]core.RepoState, len(affected))
 	for _, name := range affected {
 		prev, hasPrev := existing[name]
@@ -207,7 +211,28 @@ func EnsureFeatureWorktrees(
 		if err != nil {
 			return nil, nil, err
 		}
-		if branch == info.DefaultBranch {
+		localCfg, err := core.LoadGateConfig(repoMain)
+		if err != nil {
+			return nil, nil, err
+		}
+		g := core.MergeGitConfig(rootCfg.Git, localCfg.Git)
+		serviceBranch := branch
+		if localCfg.Git != nil && localCfg.Git.BranchTemplate != "" {
+			ticket := g.ExtractTicket(branch)
+			if len(tickets) > 0 && tickets[0] != "" {
+				ticket = tickets[0]
+			}
+			serviceBranch = g.RenderBranchName(slug, ticket)
+		}
+		branch := serviceBranch
+		startRef := "refs/heads/" + info.DefaultBranch
+		if !hasPrev && g.FetchEnabled() {
+			startRef, err = core.RefreshBase(ctx, git, repoMain, g.Remote, info.DefaultBranch, "")
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		if branch == info.DefaultBranch || g.Protected(branch) {
 			return nil, nil, fmt.Errorf("Ветка фичи «%s» совпадает с основной веткой «%s» репо «%s».", branch, info.DefaultBranch, name)
 		}
 		wtPath := filepath.Join(container, name)
@@ -220,7 +245,7 @@ func EnsureFeatureWorktrees(
 			if curBranch == branch {
 				baseSHA := prev.Base
 				if !hasPrev || baseSHA == "" {
-					baseSHA, err = git.Run(ctx, repoMain, "rev-parse", "refs/heads/"+info.DefaultBranch)
+					baseSHA, err = git.Run(ctx, repoMain, "rev-parse", startRef)
 					if err != nil {
 						return nil, nil, err
 					}
@@ -244,7 +269,7 @@ func EnsureFeatureWorktrees(
 			if status != "" {
 				return nil, nil, fmt.Errorf("В read-only worktree %s есть незакоммиченные правки:\n%s", wtPath, status)
 			}
-			baseSHA, err := git.Run(ctx, repoMain, "rev-parse", "refs/heads/"+info.DefaultBranch)
+			baseSHA, err := git.Run(ctx, repoMain, "rev-parse", startRef)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -274,7 +299,7 @@ func EnsureFeatureWorktrees(
 		if existingRef != "" {
 			return nil, nil, fmt.Errorf("Ветка %s уже существует в репозитории «%s». Проверь существующие worktree.", branch, name)
 		}
-		baseSHA, err := git.Run(ctx, repoMain, "rev-parse", "refs/heads/"+info.DefaultBranch)
+		baseSHA, err := git.Run(ctx, repoMain, "rev-parse", startRef)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -365,6 +390,9 @@ func RemoveMountedWorktrees(
 		removed = append(removed, name)
 		if deleteBranches && curBranch != "" {
 			if mergedInfo, ok := mergedRepos[name]; ok {
+				if mergedInfo["merge_strategy"] == "squash" {
+					continue
+				}
 				targetBranch, _ := mergedInfo["default_branch"].(string)
 				if targetBranch == "" {
 					targetBranch = info.DefaultBranch
@@ -397,13 +425,20 @@ func RemoveMountedWorktrees(
 	return removed, nil
 }
 
-// InstallWorkspaceGuardrails installs git guardrails in workspace root and all registered repos.
+// InstallWorkspaceGuardrails installs git guardrails in workspace root and all registered repos,
+// honoring git.push_policy and git.protected_branches from .agent-flow.json (with workspace inheritance).
 func InstallWorkspaceGuardrails(ctx context.Context, git core.GitRunner, root string) (map[string]any, error) {
 	cfg, err := LoadConfig(ctx, git, root)
 	if err != nil {
 		return nil, err
 	}
-	wsRes, err := guardrails.Install(ctx, git, root, []string{cfg.DefaultBranch})
+	wsGateCfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return nil, err
+	}
+	wsGit := wsGateCfg.EffectiveGit()
+	wsProtected := append([]string{cfg.DefaultBranch}, wsGit.EffectiveProtectedBranches()...)
+	wsRes, err := guardrails.InstallWithPolicy(ctx, git, root, wsGit.PushPolicy, wsProtected)
 	if err != nil {
 		return nil, err
 	}
@@ -416,7 +451,13 @@ func InstallWorkspaceGuardrails(ctx context.Context, git core.GitRunner, root st
 	for _, name := range names {
 		info := cfg.Repos[name]
 		if IsGitRepo(ctx, git, info.MainPath) {
-			res, err := guardrails.Install(ctx, git, info.MainPath, []string{info.DefaultBranch})
+			localGateCfg, err := core.LoadGateConfig(info.MainPath)
+			if err != nil {
+				return nil, err
+			}
+			repoGit := core.MergeGitConfig(wsGateCfg.Git, localGateCfg.Git)
+			protected := append([]string{info.DefaultBranch}, repoGit.EffectiveProtectedBranches()...)
+			res, err := guardrails.InstallWithPolicy(ctx, git, info.MainPath, repoGit.PushPolicy, protected)
 			if err != nil {
 				return nil, err
 			}

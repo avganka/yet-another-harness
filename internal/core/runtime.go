@@ -41,13 +41,17 @@ func (w WorktreeInfo) ToMap() map[string]any {
 
 // WorktreeRequest configures finding or creating a feature worktree via Runtime.
 type WorktreeRequest struct {
-	Repository      string
-	Slug            string
-	Base            string
-	Branch          string
-	Existing        bool
-	Activate        bool
-	DefaultBranchFn func(root string) (string, error)
+	Repository        string
+	Slug              string
+	Ticket            string
+	Base              string
+	Branch            string
+	BranchTemplate    string
+	FetchBeforeBranch bool
+	Remote            string
+	Existing          bool
+	Activate          bool
+	DefaultBranchFn   func(root string) (string, error)
 }
 
 // DispatchRequest carries role launch parameters to Runtime.DispatchRole.

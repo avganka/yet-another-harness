@@ -75,10 +75,10 @@ func Snapshot(ctx context.Context, git core.GitRunner, scope core.RepoScope, slu
 	if scope.IsWorkspace() {
 		return workspaceSnapshot(ctx, git, root, slug, roleName, rev, specPath, implPath, analysisPath, state)
 	}
-	return singleRepoSnapshot(ctx, git, root, slug, roleName, rev, specPath, implPath, analysisPath)
+	return singleRepoSnapshot(ctx, git, root, slug, roleName, rev, specPath, implPath, analysisPath, state)
 }
 
-func singleRepoSnapshot(ctx context.Context, git core.GitRunner, root, slug, roleName, rev, specPath, implPath, analysisPath string) (string, error) {
+func singleRepoSnapshot(ctx context.Context, git core.GitRunner, root, slug, roleName, rev, specPath, implPath, analysisPath string, state *core.FlowState) (string, error) {
 	if roleName == "builder" {
 		specData, err := os.ReadFile(specPath)
 		if err != nil {
@@ -116,6 +116,9 @@ func singleRepoSnapshot(ctx context.Context, git core.GitRunner, root, slug, rol
 	if base != analysisBase {
 		return "", errors.New("База реализации расходится с analysis.md.")
 	}
+	if state != nil && state.ReviewBase != "" {
+		base = state.ReviewBase
+	}
 	if !shaHexRe.MatchString(base) || !shaHexRe.MatchString(end) {
 		return "", errors.New("Проверь SHA в implementation.md.")
 	}
@@ -148,7 +151,11 @@ func singleRepoSnapshot(ctx context.Context, git core.GitRunner, root, slug, rol
 	if afterDiff != "" || dirty != "" {
 		return "", errors.New("Вне артефактов есть изменения после итогового SHA. Обнови реализацию перед ревью.")
 	}
-	return fmt.Sprintf("Ревизия %s. Пользователь передал на ревью диапазон %s..%s.", rev, baseFull, endFull), nil
+	note := fmt.Sprintf("Ревизия %s. Пользователь передал на ревью диапазон %s..%s.", rev, baseFull, endFull)
+	if state != nil && state.ReviewBase != "" {
+		note += " После синхронизации укажи в review.md Базовый SHA всей фичи — " + state.ReviewBase + "."
+	}
+	return note, nil
 }
 
 func workspaceSnapshot(ctx context.Context, git core.GitRunner, root, slug, roleName, rev, specPath, implPath, analysisPath string, state *core.FlowState) (string, error) {

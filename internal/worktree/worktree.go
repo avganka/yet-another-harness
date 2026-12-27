@@ -150,14 +150,18 @@ func FindFeature(ctx context.Context, orca core.OrcaClient, root, repo, branch s
 
 // PrepareOptions configures feature worktree discovery/creation.
 type PrepareOptions struct {
-	Repository      string
-	Slug            string
-	Base            string
-	Branch          string
-	Existing        bool
-	Activate        bool
-	DefaultBranchFn func(root string) (string, error)
-	PrepareReadonly func(workspacePath string) (map[string]any, error)
+	Repository        string
+	Slug              string
+	Ticket            string
+	Base              string
+	Branch            string
+	BranchTemplate    string
+	FetchBeforeBranch bool
+	Remote            string
+	Existing          bool
+	Activate          bool
+	DefaultBranchFn   func(root string) (string, error)
+	PrepareReadonly   func(workspacePath string) (map[string]any, error)
 }
 
 // Prepare creates or finds a shared Orca Git worktree for a feature.
@@ -182,9 +186,10 @@ func Prepare(ctx context.Context, git core.GitRunner, orca core.OrcaClient, opts
 	if err != nil {
 		root = filepath.Clean(top)
 	}
-	branchArg := opts.Branch
+	branchArg := strings.TrimSpace(opts.Branch)
 	if branchArg == "" {
-		branchArg = "feature/" + opts.Slug
+		g := core.GitConfig{BranchTemplate: opts.BranchTemplate}
+		branchArg = g.RenderBranchName(opts.Slug, opts.Ticket)
 	}
 	branch, err := git.Run(ctx, root, "check-ref-format", "--branch", branchArg)
 	if err != nil {
@@ -217,6 +222,15 @@ func Prepare(ctx context.Context, git core.GitRunner, orca core.OrcaClient, opts
 	}
 	created := wt == nil
 	if created {
+		if !opts.FetchBeforeBranch && opts.Base == "" && opts.DefaultBranchFn != nil && !opts.Existing {
+			opts.Base = "refs/heads/" + defaultBranch
+		}
+		if opts.FetchBeforeBranch && !opts.Existing {
+			opts.Base, err = core.RefreshBase(ctx, git, root, opts.Remote, defaultBranch, opts.Base)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if opts.Existing {
 			return nil, fmt.Errorf("Worktree для %s ещё нет.", branch)
 		}

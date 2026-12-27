@@ -49,7 +49,7 @@ bash /путь/к/ai-harness/install.sh --build-only
 
 ## Рантаймы (`--runtime`): Orca, OpenCode CLI, Codex CLI, Claude Code CLI и Manual
 
-Базовое ядро (`flow`, `RepoScope`, все 11 DI-плагинов, Prompt Cache, `fresh-context`, `fs-observation`, гейты и `finish`) **не зависит от Orca**. Уникальные возможности каждой среды изолированы в её адаптере [internal/agentrt](internal/agentrt/resolve.go) через декларацию `Capabilities`:
+Базовое ядро (`flow`, `RepoScope`, все 12 DI-плагинов, Prompt Cache, `fresh-context`, `fs-observation`, гейты и `finish`) **не зависит от Orca**. Уникальные возможности каждой среды изолированы в её адаптере [internal/agentrt](internal/agentrt/resolve.go) через декларацию `Capabilities`:
 
 | Рантайм | Worktree | Запуск ролей (`Builder`/`Reviewer`) | Превью | Уникальные плюсы (только в этом рантайме) |
 |---|---|---|---|---|
@@ -81,9 +81,85 @@ agent-flow runtime --runtime opencode
 1. Вызови `$planner Добавь экспорт результатов в CSV` (для мелкой задачи — `$planner --quick ...`; для отдельного исследования — `$researcher ...`).
 2. В форме Planner выбери «Согласовать и запустить» для спеки, затем после отчёта Builder — «Передать на ревью» (для UI-фич доступна кнопка «Открыть превью в браузере» через `FLOW preview`).
 3. Planner координирует Reviewer и до трёх раундов исправлений (`FLOW fix` на 2-м и 3-м раунде автоматически открывает чистую сессию Builder с компактным handoff).
-4. После приёмки Planner показывает план слияния (`FLOW finish-plan`), при конфликте с `main` предлагает `FLOW sync` без повторного ревью, и только после явного подтверждения вливает в `main` (`FLOW finish`) и удаляет worktree (`FLOW cleanup`).
+4. После приёмки Planner показывает `FLOW finish-plan` и запрашивает подтверждение выбранного режима завершения. Для синхронизации с основной веткой используется `FLOW sync`.
 
 У каждой роли задана цепочка моделей и квотный фолбэк (`orca account list`) — подробнее в [models.md](internal/templates/files/docs/agent-workflow/models.md) и [role-planner.md](internal/templates/files/docs/agent-workflow/role-planner.md).
+
+## GitFlow, тикеты и завершение фичи
+
+Базовые настройки доступны в `agent-flow setup`. Для точной настройки добавь секцию `git` в отслеживаемый файл `.agent-flow.json` проекта. Пример для команды с веткой `develop` и задачами вида `APP-42`:
+
+```json
+{
+  "git": {
+    "default_branch": "develop",
+    "protected_branches": ["release/*"],
+    "remote": "origin",
+    "fetch_before_branch": true,
+    "branch_template": "feature/{ticket}-{slug}",
+    "branch_pattern": "^(feature|fix)/{ticket}-[a-z0-9-]+$",
+    "ticket_pattern": "[A-Z]+-[0-9]+",
+    "require_ticket_in_branch": true,
+    "require_ticket_in_commit": true,
+    "commit_preset": "conventional",
+    "commit_example": "feat(export): [APP-42] add CSV download",
+    "push_policy": "feature-only",
+    "sync_strategy": "merge",
+    "finish_mode": "pr",
+    "merge_strategy": "no-ff",
+    "merge_message_template": "chore: [{ticket}] merge {branch} into {default_branch}",
+    "artifacts_commit_message": "docs: [{ticket}] record {slug} artifacts",
+    "commit_artifacts": "local-only",
+    "pr": {
+      "provider": "auto",
+      "title_template": "feat({slug}): [{ticket}] {title}",
+      "draft": false,
+      "labels": [],
+      "reviewers": [],
+      "squash": true,
+      "delete_branch": true,
+      "auto_merge": false
+    },
+    "rules_note": "Релизы идут через отдельный MR."
+  }
+}
+```
+
+```bash
+agent-flow gates install-hooks
+echo 'Добавить экспорт CSV' | agent-flow role planner csv-export --ticket APP-42
+# Или только создать worktree
+agent-flow worktree . csv-export --ticket APP-42
+```
+
+Обе команды используют `feature/APP-42-csv-export`. Явные `--branch` и `--base` имеют приоритет. По умолчанию перед созданием новой ветки выполняется fetch, если настроен remote. При отставании локальной ветки используется полученный SHA, основной checkout остаётся без изменений. Ошибка fetch останавливает запуск. Для автономной работы задай `fetch_before_branch: false`. Перед локальным завершением актуализируй основной checkout, если он ещё не содержит базу фичи.
+
+ID сохраняется в состоянии фичи. Без флага Planner может взять его из поля `- Тикет — APP-42` в spec.md или из имени ветки по `ticket_pattern`. Для создания ветки с ID передавай его сразу. `FLOW done` и `agent-flow gates check BASE [END]` проверяют заголовки всех коммитов диапазона, кроме merge-коммитов. Свой regex `commit_pattern` имеет приоритет над пресетом. Можно использовать `{ticket}` в обоих regex. Нативный commit-msg не устанавливается.
+
+После изменения правил переустанови хуки. pre-commit защищает main, master, основную ветку и дополнительные шаблоны с `*` и `?`. pre-push поддерживает `deny` (по умолчанию), `feature-only` (только незащищённые ветки) и `allow` (без ограничений push). Для ручного исключения есть `AGENT_FLOW_ALLOW_PUSH=1`. Пользовательские хуки сохраняются. Локальные хуки можно обойти, поэтому обязательные ограничения закрепляй также на сервере.
+
+### Как работает FLOW sync
+
+Допустим, от общей базы B разработчик сделал F1 и F2, а в develop появился D. После подтверждения FLOW фиксирует SHA базы D и передаёт Builder команду для каждого затронутого репозитория.
+
+| sync_strategy | Действие Builder | Результат |
+| --- | --- | --- |
+| `merge` (по умолчанию) | `git merge D` | F2 и D должны быть предками результата. После проверок возвращается `accepted`. |
+| `rebase` | `git rebase D` | Получается D → F1′ → F2′. FLOW проверяет линейность и наличие D, сбрасывает прежнее одобрение и возвращает `ready`. Перед завершением нужен `FLOW approve НОВЫЙ_SHA` и новое ревью. |
+
+Исходный SHA в analysis.md и implementation.md сохраняется. Новый диапазон ревью берётся из состояния FLOW. Если ветка опубликована, после rebase обычный push может быть отклонён. FLOW не выполняет force push.
+
+### Что делает FLOW finish
+
+Сначала покажи пользователю `FLOW finish-plan`. Только после подтверждения выполни `FLOW finish FINGERPRINT`. Изменение плана требует нового согласия.
+
+- `local-merge` (по умолчанию) сливает локально в `default_branch` (по умолчанию main) без push. `merge_strategy` принимает `no-ff`, `ff-only` или `squash`. После squash очистка сохраняет локальную ветку.
+- `manual` выводит команды для пользователя и оставляет worktree в состоянии `prepared`.
+- `pr` публикует проверенный SHA и создаёт GitHub PR или GitLab MR с текстом summary.md в описании. Проверь содержимое перед подтверждением. Нужны разрешённый push, актуальная remote-tracking ветка и авторизованный `gh` или `glab`. Для своего сервера задай `pr.provider` явно (`github` или `gitlab`). Заголовок использует первую строку summary.md. Повторный запуск после ошибки переиспользует открытый запрос для той же пары веток. Ссылки доступны в `pr_urls`, стадия — `pr_open`. Worktree сохраняется. Явный `FLOW cleanup SOURCE` требует чистого дерева и сохраняет локальные ветки.
+
+GitLab принимает `squash` и `delete_branch` при создании MR. Для GitHub эти параметры передаются при `auto_merge: true`, иначе выбери их при ручном слиянии. Автослияние может произойти сразу, если условия уже выполнены. Оно несовместимо с `draft: true`.
+
+В multi-repo ветки интеграции задаёт workspace.json. Сервис наследует настройки workspace и может переопределять шаблон ветки, проверки, remote и параметры PR. Стратегия sync и режим завершения общие. Запросы открываются для изменённых репозиториев. При `commit_artifacts: "local-only"` записи docs/features коммитятся в ветку корневого репозитория workspace, в сервисы они не копируются. В single-repo этот режим коммитит записи только для локального слияния. Другие значения — `always` и `never`. Незакоммиченные записи блокируют очистку до сохранения.
 
 ## Конфигурация `.agent-flow.json` и внешние shell-хуки
 
@@ -164,7 +240,7 @@ internal/
 ├── slop/               # Детектор текстового AI-slop
 ├── templates/          # //go:embed шаблонов .md/.yaml и previous-workflow.txt
 ├── installer/          # Установка/обновление по профилям, уборка legacy .py, автокоммит
-└── plugins/            # Встроенные DI-плагины (writezones, secrets, projectgates, reviewpolicy, fsobservation, previewlifecycle, telemetry, promptcore, frontendui, workspacectx, freshcontext)
+└── plugins/            # Встроенные DI-плагины (writezones, secrets, gitpolicy, projectgates, reviewpolicy, fsobservation, previewlifecycle, telemetry, promptcore, frontendui, workspacectx, freshcontext)
 ```
 
 Запуск всех тестов с детектором гонок:

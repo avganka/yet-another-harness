@@ -7,6 +7,7 @@ func RegisterAll(ctx *core.Context, fallbackReadDoc func(rel string) (string, bo
 	return ctx.Register(
 		NewWriteZonesPlugin(),
 		NewSecretsPlugin(),
+		NewGitPolicyPlugin(),
 		NewReviewPolicyPlugin(),
 		NewProjectGatesPlugin(),
 		NewFSObservationPlugin(),

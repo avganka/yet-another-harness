@@ -199,7 +199,14 @@ func transitionLocked(
 			return nil, err
 		}
 		state.Merged = merged
-		if err := save("merged"); err != nil {
+		finalStage := "merged"
+		if urls, ok := merged["pr_urls"].(map[string]string); ok {
+			state.PRURLs = urls
+			finalStage = "pr_open"
+		} else if merged["finish_mode"] == "manual" {
+			finalStage = "prepared"
+		}
+		if err := save(finalStage); err != nil {
 			return nil, err
 		}
 		// Emit AfterFinish and AfterTransition AFTER state is durably saved as "merged".
@@ -207,7 +214,7 @@ func transitionLocked(
 			Slug: slug, Action: "merge", State: state, Result: merged,
 		})
 		mergedEv := &core.TransitionEvent{
-			Slug: slug, Action: "finish", FromStage: stage, NextStage: "merged", State: state,
+			Slug: slug, Action: "finish", FromStage: stage, NextStage: finalStage, State: state,
 		}
 		_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, mergedEv)
 		flushWarnings(hctx, mergedEv)
@@ -224,7 +231,7 @@ func transitionLocked(
 	}
 
 	if stage == "merged" {
-		return nil, errors.New("Фича уже в main. Доступны status и cleanup.")
+		return nil, errors.New("Фича уже в основной ветке. Доступны status и cleanup.")
 	}
 
 	if action == "proposal" {
@@ -337,6 +344,9 @@ func handleCompletion(
 			return errors.New("Не найден implementation.md.")
 		}
 
+		if state.ReviewBase != "" {
+			baseSHA = state.ReviewBase
+		}
 		ev.BaseSHA = baseSHA
 		ev.EndSHA = end
 		ev.EndMap = endMap
@@ -370,7 +380,7 @@ func handleCompletion(
 				prevEnd = state.End
 			}
 			if end == prevEnd {
-				return errors.New("Нет нового коммита синхронизации с main.")
+				return errors.New("Нет нового коммита синхронизации с основной веткой.")
 			}
 			// Verify every target continues its pre-sync commit (no history rewrite).
 			targets := hctx.Scope.Targets(state, endMap, baseSHA, end)
@@ -382,6 +392,29 @@ func handleCompletion(
 				prevTarget := prevEnd
 				if hctx.Scope.IsWorkspace() {
 					prevTarget = prevRepos[t.Name]
+				}
+				if tip := state.SyncTargets[t.Name]; tip != "" {
+					if _, err := hctx.Git.Run(ctx, t.Path, "merge-base", "--is-ancestor", tip, t.EndSHA); err != nil {
+						return fmt.Errorf("%s: результат не содержит %s", t.Name, tip)
+					}
+					if hctx.Scope.IsWorkspace() {
+						r := state.Repos[t.Name]
+						r.Base = tip
+						state.Repos[t.Name] = r
+					} else {
+						state.ReviewBase = tip
+						ev.BaseSHA = tip
+					}
+					if state.SyncStrategy == "rebase" {
+						merges, err := hctx.Git.Run(ctx, t.Path, "rev-list", "--merges", tip+".."+t.EndSHA)
+						if err != nil {
+							return err
+						}
+						if merges != "" {
+							return fmt.Errorf("%s: после rebase остались merge-коммиты", t.Name)
+						}
+						continue
+					}
 				}
 				if _, err := hctx.Git.Run(ctx, t.Path, "merge-base", "--is-ancestor", prevTarget, t.EndSHA); err != nil {
 					return err
@@ -399,6 +432,16 @@ func handleCompletion(
 			state.SyncBaseEnd = ""
 			nextEvent = "accepted"
 			syncDone = true
+			if state.SyncStrategy == "rebase" {
+				nextEvent = "ready"
+				state.Approved = ""
+				state.Report = ""
+				state.PrevEnd = ""
+				state.PrevReposEnd = nil
+				syncDone = false
+			}
+			state.SyncTargets = nil
+			state.SyncStrategy = ""
 
 		default: // building | fixing
 			if stage == "fixing" {
@@ -444,7 +487,7 @@ func handleCompletion(
 
 	note := ""
 	if syncDone {
-		note = " (после синхронизации с main)"
+		note = " (после синхронизации с основной веткой)"
 	}
 	guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
 	msg := fmt.Sprintf(
@@ -486,23 +529,19 @@ func plannerStageGuidance(slug, stage string, syncDone, repeatedRejection bool) 
 		prefix := "Инструкция этапа accepted: покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md, " +
 			"сохрани summary.md рядом со спекой (что, где и почему изменено, SHA, проверки и вердикт) и дай итог пользователю. "
 		if syncDone {
-			prefix = "Инструкция этапа accepted (после синхронизации с main): при необходимости обнови SHA в summary.md. "
+			prefix = "Инструкция этапа accepted (после синхронизации с основной веткой): при необходимости обнови SHA в summary.md. "
 		}
-		return prefix + fmt.Sprintf(
-			"Завершение фичи: "+
-				"(1) Выполни FLOW finish-plan. Покажи ветку, путь worktree, проверенный end, текущую main, состав изменений, 5 файлов фичи и main_commits (если не пуст — эти коммиты не проходили ревью вместе с фичей). "+
-				"Если конфликт с main — не меняй spec.md, не повышай ревизию и не запускай повторное ревью: покажи конфликтные файлы и SHA main, запроси согласие формой «Подтянуть актуальную main в ветку %s, разрешить конфликты и прогнать проверки без повторного ревью?» («Позже», «Нужны правки», «Подтянуть main»; запасной CONFIRM sync %s MAIN_SHA), выполни FLOW sync и после события accepted повтори FLOW finish-plan. При других ошибках сообщи причину и сохрани worktree; не обходи проверку ручным слиянием. "+
-				"(2) Запроси отдельное согласие формой «Влить %s в локальную main и удалить worktree вместе с его чатами и веткой?» (объясни про merge-коммит, удаление локальной ветки и worktree, без push; если main_commits не пуст — предупреди, что совместная работа не проверялась; варианты «Позже», «Нужны правки», «Влить и удалить worktree», для UI добавь «Открыть превью в браузере» через FLOW preview; запасной CONFIRM finish %s END). При отмене оставь accepted. "+
-				"(3) После подтверждения выполни FLOW finish FINGERPRINT с исходным fingerprint (при изменении плана получи новое согласие), покажи commit, предупреди о закрытии чата и последней командой запусти FLOW cleanup COMMIT (не объявляй удаление завершённым по ответу removing). "+
-				"(4) В состоянии merged не повторяй слияние; при отказе cleanup сохрани файлы, сообщи причину и после устранения блокера повтори только FLOW cleanup COMMIT. Без force и без push.",
-			slug, slug, slug, slug,
-		)
+		return prefix + "Выполни FLOW finish-plan. Покажи ветки, SHA, изменения, main_commits, артефакты и все действия плана, включая публикацию summary.md, push, автообъединение и удаление ветки, если включены. При конфликте запроси согласие на FLOW sync (после rebase нужно повторное ревью). Запроси отдельное согласие на выбранный режим завершения и очистку, затем FLOW finish FINGERPRINT. При изменении плана повтори согласование. Только для merged с сохранёнными артефактами выполни FLOW cleanup COMMIT после подтверждения. Для pr_open или prepared покажи ссылки или команды, сохрани worktree. Не делай ручной push."
 	case "limit":
 		return "Инструкция этапа limit: покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md, остановись и сообщи оставшиеся замечания. Не запускай FLOW build для обхода лимита."
 	case "blocked":
 		return "Инструкция этапа blocked: остановись, прочитай implementation.md/review.md и сообщи пользователю блокер."
+	case "pr_open":
+		return "Покажи pr_urls. Сохрани worktree и локальные ветки. Очистка чистого worktree только после отдельного согласия через FLOW cleanup SOURCE."
+	case "prepared":
+		return "Покажи команды из merged.commands. Дальнейшие действия выполняются вручную."
 	case "merged":
-		return "Инструкция этапа merged: фича уже в main, не повторяй слияние. Если worktree ещё не удалён, после устранения блокера выполни только FLOW cleanup COMMIT (без force и push)."
+		return "Инструкция этапа merged: фича уже в основной ветке, не повторяй слияние. Если worktree ещё не удалён, после устранения блокера выполни только FLOW cleanup COMMIT (без force и push)."
 	default:
 		return ""
 	}
@@ -526,8 +565,8 @@ func handleDispatch(
 		return nil, err
 	}
 	defaultBranch := hctx.Scope.DefaultBranch()
-	if branch == "" || branch == "main" || branch == defaultBranch {
-		return nil, errors.New("Для работы агентов нужна ветка фичи вне main.")
+	if branch == "" || hctx.Config.EffectiveGit().Protected(branch) || branch == defaultBranch {
+		return nil, errors.New("Для работы агентов нужна отдельная незащищённая ветка.")
 	}
 
 	ev := &core.TransitionEvent{
@@ -548,7 +587,7 @@ func handleDispatch(
 	switch action {
 	case "build":
 		switch stage {
-		case "building", "fixing", "reviewing", "changes", "fixed", "limit":
+		case "building", "fixing", "reviewing", "syncing", "changes", "fixed", "limit":
 			return nil, errors.New("Этап занят или требуется решение пользователя.")
 		}
 		if arg != "" {
@@ -605,7 +644,7 @@ func handleDispatch(
 			if err != nil {
 				return nil, err
 			}
-			reposState, roHeads, err := workspace.EnsureFeatureWorktrees(ctx, hctx.Git, hctx.Root, slug, affected, branch, state.Repos)
+			reposState, roHeads, err := workspace.EnsureFeatureWorktrees(ctx, hctx.Git, hctx.Root, slug, affected, branch, state.Repos, state.Ticket)
 			if err != nil {
 				return nil, err
 			}
@@ -632,7 +671,7 @@ func handleDispatch(
 
 	case "sync":
 		if !(stage == "accepted" || ((stage == "blocked" || stage == "cancelled") && state.SyncBaseEnd != "")) {
-			return nil, errors.New("Синхронизация с main доступна только после приёмки Reviewer.")
+			return nil, errors.New("Синхронизация с основной веткой доступна только после приёмки Reviewer.")
 		}
 		repDig, ok, err := core.FileDigest(reportPath)
 		if err != nil || !ok || state.Report == "" || repDig != state.Report {
@@ -642,6 +681,30 @@ func handleDispatch(
 			return nil, err
 		}
 		if stage == "accepted" {
+			state.SyncStrategy = hctx.Config.EffectiveGit().SyncStrategy
+			state.SyncTargets = map[string]string{}
+			for _, t := range hctx.Scope.Targets(state, nil, "", "") {
+				ref := "refs/heads/" + t.DefaultBranch
+				g := hctx.Config.EffectiveGit()
+				if !t.IsWorkspaceRoot {
+					local, e := core.LoadGateConfig(t.MainPath)
+					if e != nil {
+						return nil, e
+					}
+					g = core.MergeGitConfig(hctx.Config.Git, local.Git)
+				}
+				if g.FetchEnabled() {
+					ref, err = core.RefreshBase(ctx, hctx.Git, t.Path, g.Remote, t.DefaultBranch, "")
+					if err != nil {
+						return nil, err
+					}
+				}
+				tip, err := hctx.Git.Run(ctx, t.Path, "rev-parse", "--verify", ref+"^{commit}")
+				if err != nil {
+					return nil, err
+				}
+				state.SyncTargets[t.Name] = tip
+			}
 			state.SyncBaseEnd = state.End
 			if hctx.Scope.IsWorkspace() {
 				state.SyncBaseRepos = copyStringMap(state.ReposEnd)
@@ -750,8 +813,12 @@ func handleDispatch(
 	}
 
 	if action == "build" {
+		state.Merged = nil
+		state.PRURLs = nil
 		state.Approved = ""
 		state.SyncBaseEnd = ""
+		state.SyncTargets = nil
+		state.SyncStrategy = ""
 		state.SyncBaseRepos = nil
 		state.LastReviewIssues = nil
 		state.RepeatedRejection = false
@@ -827,24 +894,11 @@ func buildDispatchTask(hctx *core.Context, opts Options, nextStage, targetRole, 
 	case "fixing":
 		task = "Исправь только замечания review.md и заново проверь всю фичу."
 	case "syncing":
-		if hctx.Scope.IsWorkspace() {
-			cmds := hctx.Scope.MergeCommandHint(state, branch)
-			task = fmt.Sprintf(
-				"Подтяни актуальные основные ветки в затронутых репозиториях (%s, без rebase и переписывания истории), "+
-					"разреши конфликты с сохранением принятых изменений фичи, прогони все согласованные проверки, "+
-					"закоммить результаты в ветках фичи и обнови в implementation.md «Итоговый SHA кода» и результаты проверок "+
-					"(сохрани «Состояние — готова к ревью» и прежний «Базовый SHA всей фичи»). spec.md и review.md не меняй.",
-				cmds,
-			)
-		} else {
-			task = fmt.Sprintf(
-				"Подтяни актуальную локальную main в ветку %s через git merge main (без rebase и переписывания истории), "+
-					"разреши конфликты с сохранением принятых изменений фичи и правок из main, прогони все согласованные проверки, "+
-					"закоммить результат в ветке %s и обнови в implementation.md «Итоговый SHA кода» и результаты проверок "+
-					"(сохрани «Состояние — готова к ревью» и прежний «Базовый SHA всей фичи»). spec.md и review.md не меняй.",
-				branch, branch,
-			)
+		var commands []string
+		for _, t := range hctx.Scope.Targets(state, nil, "", "") {
+			commands = append(commands, fmt.Sprintf("%s: git %s %s", t.Name, state.SyncStrategy, state.SyncTargets[t.Name]))
 		}
+		task = fmt.Sprintf("Синхронизируй ветки фичи (%s). Сохрани принятые изменения при разрешении конфликтов, прогони согласованные проверки. Обнови Итоговый SHA кода и результаты в implementation.md, сохрани базовый SHA и состояние готова к ревью. Не меняй spec.md и review.md. После rebase потребуется новое ревью. Не делай force push.", strings.Join(commands, ", "))
 	default:
 		task = "Выполни этап по текущей спецификации."
 	}
@@ -852,14 +906,14 @@ func buildDispatchTask(hctx *core.Context, opts Options, nextStage, targetRole, 
 	if targetRole == "builder" {
 		if hctx.Scope.IsWorkspace() {
 			task += fmt.Sprintf(
-				" Пользователь разрешил локальные коммиты реализации и исправлений в ветке %s каждого затронутого репозитория без дополнительного подтверждения. "+
+				" Пользователь разрешил локальные коммиты реализации и исправлений в назначенной ветке каждого затронутого репозитория (ветка workspace %s) без дополнительного подтверждения. "+
 					"Перед коммитом проверь ветку. В основную ветку не коммить. Не делай push.",
 				branch,
 			)
 		} else {
 			task += fmt.Sprintf(
 				" Пользователь разрешил локальные коммиты реализации и исправлений в ветке %s без дополнительного подтверждения. "+
-					"Перед коммитом проверь ветку. В main не коммить. Не делай push.",
+					"Перед коммитом проверь ветку. В основную ветку не коммить. Не делай push.",
 				branch,
 			)
 		}

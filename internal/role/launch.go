@@ -71,21 +71,22 @@ func joinSortedSections(sections []core.PromptSection) string {
 
 // LaunchOptions configures launching or continuing a role chat.
 type LaunchOptions struct {
-	Role           string
-	Slug           string
-	DispatchToken  string
-	Base           string
-	Branch         string
-	ResearchSlug   string
-	Quick          bool
-	NoWorktree     bool
-	Fallback       bool
-	Fresh          bool
-	Reuse          bool
-	Task           string
-	WorktreeInfo   map[string]any // optional pre-resolved worktree info (for tests/internal calls)
-	StateOverride  *core.FlowState
-	NowMs          int64
+	Role          string
+	Slug          string
+	DispatchToken string
+	Base          string
+	Ticket        string
+	Branch        string
+	ResearchSlug  string
+	Quick         bool
+	NoWorktree    bool
+	Fallback      bool
+	Fresh         bool
+	Reuse         bool
+	Task          string
+	WorktreeInfo  map[string]any // optional pre-resolved worktree info (for tests/internal calls)
+	StateOverride *core.FlowState
+	NowMs         int64
 }
 
 // Launch launches or continues a role chat in Orca, using DI plugins for cache-friendly prompts
@@ -118,6 +119,12 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 		}
 	}
 
+	if opts.Ticket != "" && roleName != "planner" {
+		return nil, errors.New("--ticket доступен только Planner")
+	}
+	if err := hctx.Config.EffectiveGit().ValidateTicket(opts.Ticket); err != nil {
+		return nil, err
+	}
 	info := opts.WorktreeInfo
 	if info == nil {
 		var err error
@@ -148,9 +155,14 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 			workCtx.Scope = workspace.NewWorkspaceRepoScope(wtRoot, cfg)
 		}
 	} else {
-		workCtx.Scope = core.NewSingleRepoScope(wtRoot, "main")
+		workCtx.Scope = core.NewSingleRepoScope(wtRoot, hctx.Config.EffectiveGit().DefaultBranch)
 	}
 
+	if roleName == "planner" {
+		if err := core.RememberTicket(ctx, workCtx.Store, wtRoot, slug, opts.Ticket); err != nil {
+			return nil, err
+		}
+	}
 	var state *core.FlowState
 	if opts.StateOverride != nil {
 		state = opts.StateOverride
@@ -211,6 +223,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 			Role:       roleName,
 			Slug:       slug,
 			Branch:     branch,
+			Ticket:     opts.Ticket,
 			Root:       wtRoot,
 			State:      state,
 			Quick:      opts.Quick,
@@ -590,6 +603,11 @@ func LoadResearchContext(ctx context.Context, git core.GitRunner, orca core.Orca
 }
 
 func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.OrcaClient, rt core.Runtime, root string, opts LaunchOptions) (map[string]any, error) {
+	cfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return nil, err
+	}
+	g := cfg.EffectiveGit()
 	defaultBranchFn := func(r string) (string, error) {
 		if workspace.IsWorkspace(r) {
 			cfg, err := workspace.LoadConfig(ctx, git, r)
@@ -597,7 +615,7 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 				return cfg.DefaultBranch, nil
 			}
 		}
-		return "main", nil
+		return g.DefaultBranch, nil
 	}
 	if rt != nil {
 		if opts.Role == "researcher" {
@@ -634,12 +652,16 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 		}
 		dispatched := opts.Role == "builder" || opts.Role == "reviewer"
 		info, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{
-			Repository:      root,
-			Slug:            opts.Slug,
-			Branch:          opts.Branch,
-			Base:            opts.Base,
-			Existing:        dispatched,
-			DefaultBranchFn: defaultBranchFn,
+			Repository:        root,
+			Slug:              opts.Slug,
+			Branch:            opts.Branch,
+			Ticket:            opts.Ticket,
+			BranchTemplate:    g.BranchTemplate,
+			FetchBeforeBranch: g.FetchEnabled(),
+			Remote:            g.Remote,
+			Base:              opts.Base,
+			Existing:          dispatched,
+			DefaultBranchFn:   defaultBranchFn,
 		})
 		if err != nil {
 			return nil, err
@@ -700,7 +722,7 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 						return cfg.DefaultBranch, nil
 					}
 				}
-				return "main", nil
+				return g.DefaultBranch, nil
 			},
 			PrepareReadonly: func(wsPath string) (map[string]any, error) {
 				return workspace.PrepareReadonly(ctx, git, wsPath, nil)
@@ -709,11 +731,15 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 	}
 	dispatched := opts.Role == "builder" || opts.Role == "reviewer"
 	return worktree.Prepare(ctx, git, orca, worktree.PrepareOptions{
-		Repository: root,
-		Slug:       opts.Slug,
-		Branch:     opts.Branch,
-		Base:       opts.Base,
-		Existing:   dispatched,
+		Repository:        root,
+		Slug:              opts.Slug,
+		Branch:            opts.Branch,
+		Ticket:            opts.Ticket,
+		BranchTemplate:    g.BranchTemplate,
+		FetchBeforeBranch: g.FetchEnabled(),
+		Remote:            g.Remote,
+		Base:              opts.Base,
+		Existing:          dispatched,
 		DefaultBranchFn: func(r string) (string, error) {
 			if workspace.IsWorkspace(r) {
 				cfg, err := workspace.LoadConfig(ctx, git, r)
@@ -721,7 +747,7 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 					return cfg.DefaultBranch, nil
 				}
 			}
-			return "main", nil
+			return g.DefaultBranch, nil
 		},
 		PrepareReadonly: func(wsPath string) (map[string]any, error) {
 			return workspace.PrepareReadonly(ctx, git, wsPath, nil)

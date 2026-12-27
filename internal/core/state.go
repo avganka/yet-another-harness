@@ -19,7 +19,13 @@ type RepoState struct {
 
 // FlowState persists the locked feature state machine in .git/orca-<slug>.json.
 type FlowState struct {
+	SyncTargets  map[string]string `json:"sync_targets,omitempty"`
+	SyncStrategy string            `json:"sync_strategy,omitempty"`
+	ReviewBase   string            `json:"review_base,omitempty"`
+	PRURLs       map[string]string `json:"pr_urls,omitempty"`
+
 	Stage             string               `json:"stage,omitempty"`
+	Ticket            string               `json:"ticket,omitempty"`
 	Fixes             int                  `json:"fixes,omitempty"`
 	Fallbacks         int                  `json:"fallbacks,omitempty"`
 	Spec              string               `json:"spec,omitempty"`

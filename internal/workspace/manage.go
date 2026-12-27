@@ -436,7 +436,16 @@ func AddRepo(ctx context.Context, git core.GitRunner, workspaceRoot, repoPath st
 
 	var hooksResult map[string]string
 	if opts.WithHooks {
-		hooksResult, err = guardrails.Install(ctx, git, resolvedRepo, []string{branch})
+		ws, err := core.LoadGateConfig(resolvedWS)
+		if err != nil {
+			return nil, err
+		}
+		local, err := core.LoadGateConfig(resolvedRepo)
+		if err != nil {
+			return nil, err
+		}
+		g := core.MergeGitConfig(ws.Git, local.Git)
+		hooksResult, err = guardrails.InstallWithPolicy(ctx, git, resolvedRepo, g.PushPolicy, append([]string{branch}, g.EffectiveProtectedBranches()...))
 		if err != nil {
 			return nil, err
 		}
@@ -970,16 +979,16 @@ func MigrateSingleRepo(ctx context.Context, git core.GitRunner, workspaceRoot, s
 	}
 
 	return map[string]any{
-		"dry_run":            false,
-		"name":               repoName,
-		"source":             source,
-		"workspace":          resolvedWS,
-		"default_branch":     branch,
+		"dry_run":             false,
+		"name":                repoName,
+		"source":              source,
+		"workspace":           resolvedWS,
+		"default_branch":      branch,
 		"removed_from_source": toRemove,
-		"skipped_modified":   skippedModified,
-		"kept_in_source":     kept,
-		"moved_to_workspace": moved,
-		"registered":         reg,
+		"skipped_modified":    skippedModified,
+		"kept_in_source":      kept,
+		"moved_to_workspace":  moved,
+		"registered":          reg,
 	}, nil
 }
 

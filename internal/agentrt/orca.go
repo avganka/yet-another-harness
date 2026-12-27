@@ -45,13 +45,17 @@ func (r *OrcaRuntime) Capabilities() core.Capabilities {
 
 func (r *OrcaRuntime) PrepareWorktree(ctx context.Context, req core.WorktreeRequest) (core.WorktreeInfo, error) {
 	payload, err := worktree.Prepare(ctx, r.Git, r.Orca, worktree.PrepareOptions{
-		Repository:      req.Repository,
-		Slug:            req.Slug,
-		Base:            req.Base,
-		Branch:          req.Branch,
-		Existing:        req.Existing,
-		Activate:        req.Activate,
-		DefaultBranchFn: req.DefaultBranchFn,
+		Repository:        req.Repository,
+		Slug:              req.Slug,
+		Ticket:            req.Ticket,
+		Base:              req.Base,
+		Branch:            req.Branch,
+		BranchTemplate:    req.BranchTemplate,
+		FetchBeforeBranch: req.FetchBeforeBranch,
+		Remote:            req.Remote,
+		Existing:          req.Existing,
+		Activate:          req.Activate,
+		DefaultBranchFn:   req.DefaultBranchFn,
 	})
 	if err != nil {
 		return core.WorktreeInfo{}, err

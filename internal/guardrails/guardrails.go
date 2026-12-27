@@ -12,10 +12,7 @@ import (
 
 const ManagedHookMarker = "# agent-flow-git-guardrail"
 
-// PreCommitHook returns a pure-bash (~5ms, 0 external forks on fast path) pre-commit hook that blocks:
-// 1. Direct commits to protected branches (main, master, default_branch) unless AGENT_FLOW_ALLOW_MAIN_COMMIT=1.
-// 2. Commits during active "reviewing" stage in .git/agent-flow-*.json unless AGENT_FLOW_ALLOW_REVIEW_COMMIT=1.
-func PreCommitHook(protectedBranches []string) string {
+func normalizeProtectedBranches(protectedBranches []string) []string {
 	seen := map[string]bool{}
 	var branches []string
 	for _, b := range append([]string{"main", "master"}, protectedBranches...) {
@@ -25,9 +22,44 @@ func PreCommitHook(protectedBranches []string) string {
 			branches = append(branches, b)
 		}
 	}
+	return branches
+}
+
+// bashGlobExpr safely turns a branch name or glob (e.g. "release/*") into a bash
+// pattern expression where literal parts are single-quoted and '*' / '?' stay wildcards.
+func bashGlobExpr(pattern string) string {
+	var b strings.Builder
+	var lit strings.Builder
+	flush := func() {
+		if lit.Len() > 0 {
+			b.WriteString(core.ShellQuote(lit.String()))
+			lit.Reset()
+		}
+	}
+	for i := 0; i < len(pattern); i++ {
+		ch := pattern[i]
+		if ch == '*' || ch == '?' {
+			flush()
+			b.WriteByte(ch)
+		} else {
+			lit.WriteByte(ch)
+		}
+	}
+	flush()
+	if b.Len() == 0 {
+		return "''"
+	}
+	return b.String()
+}
+
+// PreCommitHook returns a pure-bash (~5ms, 0 external forks on fast path) pre-commit hook that blocks:
+// 1. Direct commits to protected branches (main, master, default_branch, globs) unless AGENT_FLOW_ALLOW_MAIN_COMMIT=1.
+// 2. Commits during active "reviewing" stage in .git/agent-flow-*.json unless AGENT_FLOW_ALLOW_REVIEW_COMMIT=1.
+func PreCommitHook(protectedBranches []string) string {
+	branches := normalizeProtectedBranches(protectedBranches)
 	checks := make([]string, len(branches))
 	for i, b := range branches {
-		checks[i] = fmt.Sprintf(`[[ "$branch" == %s ]]`, core.ShellQuote(b))
+		checks[i] = fmt.Sprintf(`[[ "$branch" == %s ]]`, bashGlobExpr(b))
 	}
 	return fmt.Sprintf(`#!/usr/bin/env bash
 %s
@@ -127,8 +159,61 @@ echo "agent-flow guardrail: git push заблокирован. Для явног
 exit 1
 `
 
-// Install installs non-destructive pre-commit and pre-push guardrail hooks in .git/hooks.
+// PrePushHookForPolicy returns a pure-bash pre-push hook enforcing pushPolicy:
+// - "deny" (default): blocks all pushes unless AGENT_FLOW_ALLOW_PUSH=1
+// - "feature-only": allows pushing feature branches, blocks pushing/deleting protected branches
+// - "allow": allows git push
+func PrePushHookForPolicy(pushPolicy string, protectedBranches []string) string {
+	switch strings.ToLower(strings.TrimSpace(pushPolicy)) {
+	case "allow":
+		return fmt.Sprintf(`#!/usr/bin/env bash
+%s
+# push_policy=allow
+exit 0
+`, ManagedHookMarker)
+	case "feature-only":
+		branches := normalizeProtectedBranches(protectedBranches)
+		checks := make([]string, len(branches))
+		for i, b := range branches {
+			checks[i] = fmt.Sprintf(`[[ "$branch" == %s ]]`, bashGlobExpr(b))
+		}
+		return fmt.Sprintf(`#!/usr/bin/env bash
+%s
+# push_policy=feature-only
+set -euo pipefail
+if [[ "${AGENT_FLOW_ALLOW_PUSH:-0}" == "1" ]]; then
+    exit 0
+fi
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+    [[ -n "${remote_ref:-}" ]] || continue
+    [[ "$remote_ref" == refs/heads/* ]] || exit 1
+    branch="${remote_ref#refs/heads/}"
+    if %s; then
+        echo "agent-flow guardrail: push в защищённую ветку $branch заблокирован (push_policy=feature-only). Используй ветку фичи или AGENT_FLOW_ALLOW_PUSH=1." >&2
+        exit 1
+    fi
+done
+exit 0
+`, ManagedHookMarker, strings.Join(checks, " || "))
+	default:
+		return PrePushHook
+	}
+}
+
+// Install installs non-destructive pre-commit and pre-push guardrail hooks in .git/hooks
+// with default push_policy="deny".
 func Install(ctx context.Context, git core.GitRunner, root string, protectedBranches []string) (map[string]string, error) {
+	cfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return nil, err
+	}
+	g := cfg.EffectiveGit()
+	return InstallWithPolicy(ctx, git, root, g.PushPolicy, append(protectedBranches, g.EffectiveProtectedBranches()...))
+}
+
+// InstallWithPolicy installs non-destructive pre-commit and pre-push guardrail hooks
+// respecting pushPolicy ("deny" | "feature-only" | "allow") and protectedBranches.
+func InstallWithPolicy(ctx context.Context, git core.GitRunner, root, pushPolicy string, protectedBranches []string) (map[string]string, error) {
 	commonDir, err := core.GitCommonDir(ctx, git, root)
 	if err != nil {
 		return nil, err
@@ -139,7 +224,7 @@ func Install(ctx context.Context, git core.GitRunner, root string, protectedBran
 	}
 	hooks := map[string]string{
 		"pre-commit": PreCommitHook(protectedBranches),
-		"pre-push":   PrePushHook,
+		"pre-push":   PrePushHookForPolicy(pushPolicy, protectedBranches),
 	}
 	results := make(map[string]string, 2)
 	for name, body := range hooks {

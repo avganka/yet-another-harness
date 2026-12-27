@@ -391,3 +391,26 @@ func TestHeadlessRuntimeNestedFlowDoneDoesNotDeadlock(t *testing.T) {
 		t.Fatalf("expected stage=ready after synchronous headless build, got %q", st.Stage)
 	}
 }
+
+func TestFetchedTicketBranch(t *testing.T) {
+	dir := t.TempDir()
+	main, base, git := initTestRepo(t, filepath.Join(dir, "source"))
+	ctx := context.Background()
+	clone := filepath.Join(dir, "clone")
+	if _, err := git.Run(ctx, main, "clone", main, clone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, main, "commit", "--allow-empty", "-m", "advance"); err != nil {
+		t.Fatal(err)
+	}
+	tip, _ := git.Run(ctx, main, "rev-parse", "HEAD")
+	rt := agentrt.NewManualRuntime(git)
+	wt, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{Repository: clone, Slug: "export", Ticket: "APP-7", BranchTemplate: "fix/{ticket}-{slug}", FetchBeforeBranch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, _ := git.Run(ctx, clone, "rev-parse", "HEAD")
+	if wt.Branch != "fix/APP-7-export" || wt.Head != tip || local != base || tip == base {
+		t.Fatalf("%+v %s", wt, local)
+	}
+}

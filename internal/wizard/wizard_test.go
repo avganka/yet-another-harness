@@ -85,6 +85,7 @@ func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
 		"2",       // fresh_builder_on_fix = always
 		"2",       // fs_observation = always
 		"",        // accept suggested "go test ./..."
+		"",        // Git defaults
 		"y",       // auto-commit
 		"y",       // confirm apply
 		"",
@@ -169,6 +170,7 @@ func TestWizardMultiRepoWithOpenCodeAndServiceRegistration(t *testing.T) {
 		"y",    // git hooks
 		"",     // fresh-context default (auto)
 		"",     // fs-observation default (workspace)
+		"",     // Git defaults
 		"y",    // auto-commit
 		"y",    // confirm
 		"",

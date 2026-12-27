@@ -54,7 +54,7 @@ func NewContext(root string, git GitRunner, orca OrcaClient, scope RepoScope, st
 		store = NewFileStateStore(git)
 	}
 	if scope == nil {
-		scope = NewSingleRepoScope(root, "main")
+		scope = NewSingleRepoScope(root, cfg.EffectiveGit().DefaultBranch)
 	}
 	return &Context{
 		Root:       root,

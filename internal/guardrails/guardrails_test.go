@@ -3,6 +3,7 @@ package guardrails
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -183,5 +184,38 @@ func TestGuardrailsWorktreeDetachedHeadAndMultiRepoReviewing(t *testing.T) {
 	_, _ = git.Run(ctx, detRepo, "add", "det.txt")
 	if _, stderr, code, _ := git.RunWithEnv(ctx, detRepo, nil, "", "commit", "-m", "detached commit"); code != 0 {
 		t.Fatalf("expected detached HEAD commit to succeed, stderr=%s", stderr)
+	}
+}
+
+func TestProtectedPushRefs(t *testing.T) {
+	t.Setenv("AGENT_FLOW_ALLOW_PUSH", "0")
+	for _, ref := range []string{"refs/heads/feature/APP-1", "refs/heads/develop", "refs/heads/release/v1", "refs/tags/demo", "refs/heads/main"} {
+		cmd := exec.Command("bash", "-c", PrePushHookForPolicy("feature-only", []string{"develop", "release/*"}))
+		cmd.Stdin = strings.NewReader("HEAD 111 " + ref + " 222\n")
+		if err := cmd.Run(); (err == nil) != (ref == "refs/heads/feature/APP-1") {
+			t.Fatalf("%s: %v", ref, err)
+		}
+	}
+}
+
+func TestConfiguredProtectedBranches(t *testing.T) {
+	dir, g := initTestRepo(t, "develop")
+	ctx := context.Background()
+	t.Setenv("AGENT_FLOW_ALLOW_MAIN_COMMIT", "0")
+	if err := os.WriteFile(filepath.Join(dir, ".agent-flow.json"), []byte(`{"git":{"default_branch":"develop","protected_branches":["release/*"]}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(ctx, g, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, branch := range []string{"develop", "release/1", "fix/1"} {
+		if branch != "develop" {
+			if _, err := g.Run(ctx, dir, "checkout", "-b", branch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := g.Run(ctx, dir, "commit", "--allow-empty", "-m", "example"); (err == nil) != (branch == "fix/1") {
+			t.Fatalf("%s: %v", branch, err)
+		}
 	}
 }

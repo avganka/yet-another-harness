@@ -1,0 +1,471 @@
+package plugins
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/alexkalmuk/ai-harness/internal/core"
+)
+
+// GitPolicyPlugin enforces project GitFlow rules (branch naming, commit messages,
+// tracker ticket IDs, push & finish policies) and injects them into role prompts
+// without breaking Prefix Prompt Cache.
+type GitPolicyPlugin struct{}
+
+func NewGitPolicyPlugin() *GitPolicyPlugin { return &GitPolicyPlugin{} }
+func (p *GitPolicyPlugin) Name() string    { return "gitpolicy" }
+
+func (p *GitPolicyPlugin) Apply(ctx *core.Context) error {
+	ctx.Hooks.OnPromptStatic(15, p.addStaticPolicy)
+	ctx.Hooks.OnPromptDynamic(35, p.addDynamicPolicy)
+	ctx.Hooks.OnBeforeTransition(15, p.validateBeforeTransition)
+	ctx.Hooks.OnPrepareDispatch(15, p.checkServices)
+	ctx.Hooks.OnValidateDone(22, p.validateDone)
+	return nil
+}
+
+// ResolveFeatureTicket resolves the active tracker ticket ID from FlowState,
+// spec.md, or the current branch name using gitCfg.TicketPattern.
+func ResolveFeatureTicket(root, slug, branch string, state *core.FlowState, gitCfg core.GitConfig) string {
+	if state != nil && strings.TrimSpace(state.Ticket) != "" {
+		return strings.TrimSpace(state.Ticket)
+	}
+	if root != "" && slug != "" {
+		specPath := filepath.Join(root, "docs", "features", slug, "spec.md")
+		for _, fieldName := range []string{"Тикет", "Тикет или источник требований (при наличии)"} {
+			if val, err := core.Field(specPath, fieldName); err == nil {
+				val = strings.TrimSpace(val)
+				if val == "" || val == "…" || val == "..." || val == "-" || strings.EqualFold(val, "нет") {
+					continue
+				}
+				if extracted := gitCfg.ExtractTicket(val); extracted != "" {
+					return extracted
+				}
+				if gitCfg.TicketPattern == "" && !strings.ContainsAny(val, " \t/") && len(val) <= 40 {
+					return val
+				}
+			}
+		}
+	}
+	if extracted := gitCfg.ExtractTicket(branch); extracted != "" {
+		return extracted
+	}
+	return ""
+}
+
+// ResolveTargetGitConfig returns the effective GitConfig for target by merging
+// the root workspace config with target's local .agent-flow.json (if any).
+func ResolveTargetGitConfig(rootCfg core.GateConfig, target core.RepoTarget) (core.GitConfig, bool, error) {
+	if target.IsWorkspaceRoot {
+		g := rootCfg.EffectiveGit()
+		if target.DefaultBranch != "" {
+			g.DefaultBranch = target.DefaultBranch
+		}
+		return g, rootCfg.HasGitPolicy(), nil
+	}
+	dir := target.MainPath
+	if dir == "" {
+		dir = target.Path
+	}
+	localCfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		return core.GitConfig{}, false, err
+	}
+	merged := core.MergeGitConfig(rootCfg.Git, localCfg.Git)
+	if target.DefaultBranch != "" {
+		merged.DefaultBranch = target.DefaultBranch
+	}
+	hasPolicy := rootCfg.HasGitPolicy() || localCfg.HasGitPolicy()
+	return merged, hasPolicy, nil
+}
+
+func (p *GitPolicyPlugin) addStaticPolicy(_ context.Context, hctx *core.Context, ev *core.PromptEvent) error {
+	if ev.Role != "planner" && ev.Role != "builder" && ev.Role != "reviewer" {
+		return nil
+	}
+	if hctx.Scope != nil && hctx.Scope.IsWorkspace() {
+		// In multi-repo mode, policies can differ per affected service -> emitted in PromptDynamic.
+		return nil
+	}
+	if !hctx.Config.HasGitPolicy() {
+		return nil
+	}
+	section := formatGitPolicyBlock("GitFlow и правила коммитов проекта", hctx.Config.EffectiveGit(), ev.Role)
+	ev.AddStatic("git-policy-static", 15, section)
+	return nil
+}
+
+func (p *GitPolicyPlugin) addDynamicPolicy(_ context.Context, hctx *core.Context, ev *core.PromptEvent) error {
+	if ev.Role != "planner" && ev.Role != "builder" && ev.Role != "reviewer" {
+		return nil
+	}
+	rootGit := hctx.Config.EffectiveGit()
+	ticket := strings.TrimSpace(ev.Ticket)
+	if ticket == "" {
+		ticket = ResolveFeatureTicket(hctx.Root, ev.Slug, ev.Branch, ev.State, rootGit)
+	}
+
+	if hctx.Scope != nil && hctx.Scope.IsWorkspace() {
+		var blocks []string
+		if ticket != "" {
+			blocks = append(blocks, fmt.Sprintf("ID задачи (тикет): `%s`.", ticket))
+		}
+		targets := hctx.Scope.Targets(ev.State, nil, "", "")
+		if len(targets) == 0 && hctx.Config.HasGitPolicy() {
+			blocks = append(blocks, formatGitPolicyBlock("GitFlow и правила коммитов workspace", rootGit, ev.Role))
+		}
+		for _, t := range targets {
+			g, hasPolicy, err := ResolveTargetGitConfig(hctx.Config, t)
+			if err != nil {
+				return err
+			}
+			if !hasPolicy {
+				continue
+			}
+			blocks = append(blocks, formatGitPolicyBlock(fmt.Sprintf("GitFlow и правила коммитов (`%s`)", t.Name), g, ev.Role))
+		}
+		if len(blocks) > 0 {
+			ev.AddDynamic("git-policy-dynamic", 35, strings.Join(blocks, "\n\n"))
+		}
+		return nil
+	}
+
+	if ticket != "" {
+		ev.AddDynamic("git-ticket", 35, fmt.Sprintf("ID задачи (тикет): `%s` (используй его в ветке и коммитах согласно правилам проекта).", ticket))
+	}
+	return nil
+}
+
+func formatGitPolicyBlock(heading string, g core.GitConfig, role string) string {
+	var lines []string
+	lines = append(lines, "## "+heading, "- FLOW sync: git "+g.SyncStrategy+".")
+	lines = append(lines, fmt.Sprintf("- Основная ветка интеграции: `%s`.", g.DefaultBranch))
+	if len(g.ProtectedBranches) > 0 {
+		lines = append(lines, fmt.Sprintf("- Защищённые ветки: `%s`.", strings.Join(g.EffectiveProtectedBranches(), "`, `")))
+	}
+	if g.BranchTemplate != "" && g.BranchTemplate != "feature/{slug}" {
+		lines = append(lines, fmt.Sprintf("- Шаблон ветки фичи: `%s`.", g.BranchTemplate))
+	}
+	if g.BranchPattern != "" {
+		lines = append(lines, fmt.Sprintf("- Обязательный формат имени ветки (regex): `%s`.", g.BranchPattern))
+	}
+	if g.TicketPattern != "" {
+		var reqs []string
+		if g.RequireTicketInBranch {
+			reqs = append(reqs, "в ветке")
+		}
+		if g.RequireTicketInCommit {
+			reqs = append(reqs, "в каждом коммите")
+		}
+		reqSuffix := ""
+		if len(reqs) > 0 {
+			reqSuffix = " (обязателен " + strings.Join(reqs, " и ") + ")"
+		}
+		lines = append(lines, fmt.Sprintf("- Формат ID задачи (тикета): `%s`%s.", g.TicketPattern, reqSuffix))
+	} else if g.RequireTicketInBranch || g.RequireTicketInCommit {
+		lines = append(lines, "- Обязателен ID задачи из трекера в ветке/коммитах.")
+	}
+	if pat := g.EffectiveCommitPattern(); pat != "" {
+		presetLabel := ""
+		if g.CommitPreset != "" && g.CommitPattern == "" {
+			presetLabel = fmt.Sprintf(" (пресет `%s`)", g.CommitPreset)
+		}
+		lines = append(lines, fmt.Sprintf("- Обязательный формат коммит-сообщений%s: `%s`.", presetLabel, pat))
+	}
+	if g.CommitExample != "" {
+		lines = append(lines, fmt.Sprintf("- Пример коммита: `%s`.", g.CommitExample))
+	}
+	switch g.PushPolicy {
+	case "deny":
+		lines = append(lines, "- Политика `git push`: запрещён (`deny`).")
+	case "feature-only":
+		lines = append(lines, "- Политика `git push`: разрешён только в ветки фич (`feature-only`), пуш в защищённые ветки заблокирован.")
+	case "allow":
+		lines = append(lines, "- Политика `git push`: разрешён (`allow`).")
+	}
+	if role == "planner" || role == "builder" {
+		switch g.FinishMode {
+		case "pr":
+			pr := g.EffectivePR()
+			var flags []string
+			if pr.Draft {
+				flags = append(flags, "draft")
+			}
+			if pr.Squash {
+				flags = append(flags, "squash")
+			}
+			if pr.DeleteBranch {
+				flags = append(flags, "delete-branch")
+			}
+			if pr.AutoMerge {
+				flags = append(flags, "auto-merge")
+			}
+			extra := ""
+			if len(flags) > 0 {
+				extra = " (" + strings.Join(flags, ", ") + ")"
+			}
+			lines = append(lines, fmt.Sprintf("- Завершение фичи (`FLOW finish`): пуш в `%s` и создание PR/MR в `%s`%s.", g.Remote, g.DefaultBranch, extra))
+		case "manual":
+			lines = append(lines, "- Завершение фичи (`FLOW finish`): ручной режим (`manual`, без локального слияния и автопуша).")
+		default:
+			lines = append(lines, fmt.Sprintf("- Завершение фичи (`FLOW finish`): локальное слияние в `%s` (стратегия `%s`).", g.DefaultBranch, g.MergeStrategy))
+		}
+	}
+	if g.RulesNote != "" {
+		lines = append(lines, "- Примечание: "+g.RulesNote)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (p *GitPolicyPlugin) validateBeforeTransition(_ context.Context, hctx *core.Context, ev *core.TransitionEvent) error {
+	if ev.Action != "build" && ev.Action != "fix" && ev.Action != "sync" {
+		return nil
+	}
+	g := hctx.Config.EffectiveGit()
+	ticket := strings.TrimSpace(ev.Ticket)
+	if ticket == "" {
+		ticket = ResolveFeatureTicket(hctx.Root, ev.Slug, ev.Branch, ev.State, g)
+		if ticket != "" && ev.State != nil && ev.State.Ticket == "" {
+			ev.State.Ticket = ticket
+		}
+	}
+	return CheckBranchPolicy(ev.Branch, ticket, g, "")
+}
+
+func (p *GitPolicyPlugin) validateDone(ctx context.Context, hctx *core.Context, ev *core.TransitionEvent) error {
+	if ev.FromStage == "reviewing" {
+		return nil
+	}
+	targets := hctx.Scope.Targets(ev.State, ev.EndMap, ev.BaseSHA, ev.EndSHA)
+	if len(targets) == 0 {
+		return nil
+	}
+	rootGit := hctx.Config.EffectiveGit()
+	sharedTicket := ResolveFeatureTicket(hctx.Root, ev.Slug, ev.Branch, ev.State, rootGit)
+	if sharedTicket != "" && ev.State != nil && ev.State.Ticket == "" {
+		ev.State.Ticket = sharedTicket
+	}
+
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func(idx int, target core.RepoTarget) {
+			defer wg.Done()
+			g, hasPolicy, err := ResolveTargetGitConfig(hctx.Config, target)
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			if !hasPolicy {
+				return
+			}
+			branch, err := hctx.Git.Run(ctx, target.Path, "branch", "--show-current")
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			ticket := sharedTicket
+			if ticket == "" {
+				ticket = g.ExtractTicket(branch)
+			}
+			label := ""
+			if hctx.Scope.IsWorkspace() {
+				label = target.Name
+			}
+			errs[idx] = CheckGitPolicyForRepo(ctx, hctx.Git, target.Path, label, branch, target.BaseSHA, target.EndSHA, ticket, g)
+		}(i, t)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CheckGitPolicy runs branch & commit policy checks for a standalone repo (used by `agent-flow gates check`).
+func CheckGitPolicy(ctx context.Context, git core.GitRunner, root, baseSHA, endSHA string) error {
+	cfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return err
+	}
+	if !cfg.HasGitPolicy() {
+		return nil
+	}
+	g := cfg.EffectiveGit()
+	branch, err := git.Run(ctx, root, "branch", "--show-current")
+	if err != nil {
+		return err
+	}
+	ticket := g.ExtractTicket(branch)
+	return CheckGitPolicyForRepo(ctx, git, root, "", branch, baseSHA, endSHA, ticket, g)
+}
+
+// CheckBranchPolicy validates branch name against branch_pattern and require_ticket_in_branch.
+func CheckBranchPolicy(branch, ticket string, g core.GitConfig, label string) error {
+	if err := g.ValidateTicket(ticket); err != nil {
+		return err
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" || branch == "HEAD" {
+		if g.RequireTicketInBranch || g.BranchPattern != "" {
+			return fmt.Errorf("git-policy: требуется именованная ветка")
+		}
+		return nil
+	}
+	prefix := ""
+	if label != "" {
+		prefix = fmt.Sprintf("[%s] ", label)
+	}
+	if g.BranchPattern != "" {
+		pat := expandTicketInPattern(g.BranchPattern, ticket, g.TicketPattern)
+		rx, err := regexp.Compile(pat)
+		if err != nil {
+			return fmt.Errorf("%sНекорректный regex в git.branch_pattern (%s): %w", prefix, g.BranchPattern, err)
+		}
+		if !rx.MatchString(branch) {
+			return fmt.Errorf("%sГейт git-policy: имя ветки «%s» не соответствует шаблону `%s`.", prefix, branch, g.BranchPattern)
+		}
+	}
+	if g.RequireTicketInBranch {
+		if ticket != "" {
+			if !containsTicket(branch, ticket) {
+				return fmt.Errorf("%sГейт git-policy: в имени ветки «%s» должен быть ID задачи `%s`.", prefix, branch, ticket)
+			}
+		} else if g.TicketPattern != "" {
+			if g.ExtractTicket(branch) == "" {
+				return fmt.Errorf("%sГейт git-policy: имя ветки «%s» должно содержать ID задачи по формату `%s`.", prefix, branch, g.TicketPattern)
+			}
+		} else {
+			return fmt.Errorf("%sГейт git-policy: требуется ID задачи в имени ветки «%s» (задай --ticket или git.ticket_pattern).", prefix, branch)
+		}
+	}
+	return nil
+}
+
+// CheckGitPolicyForRepo validates branch name and every non-merge commit in baseSHA..endSHA.
+func CheckGitPolicyForRepo(
+	ctx context.Context,
+	git core.GitRunner,
+	repoPath, label, branch, baseSHA, endSHA, ticket string,
+	g core.GitConfig,
+) error {
+	if err := CheckBranchPolicy(branch, ticket, g, label); err != nil {
+		return err
+	}
+	commitPat := g.EffectiveCommitPattern()
+	if (commitPat == "" && !g.RequireTicketInCommit) || baseSHA == "" || endSHA == "" {
+		return nil
+	}
+	prefix := ""
+	if label != "" {
+		prefix = fmt.Sprintf("[%s] ", label)
+	}
+	var commitRx *regexp.Regexp
+	if commitPat != "" {
+		expanded := expandTicketInPattern(commitPat, ticket, g.TicketPattern)
+		var err error
+		commitRx, err = regexp.Compile(expanded)
+		if err != nil {
+			return fmt.Errorf("%sНекорректный regex в git.commit_pattern (%s): %w", prefix, commitPat, err)
+		}
+	}
+
+	raw, err := git.RunRaw(ctx, repoPath, "log", "--no-merges", "--format=%H\t%s", baseSHA+".."+endSHA)
+	if err != nil {
+		return err
+	}
+	var violations []string
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		sha := shortSHA(parts[0])
+		subject := parts[1]
+
+		var reasons []string
+		if commitRx != nil && !commitRx.MatchString(subject) {
+			reasons = append(reasons, fmt.Sprintf("не соответствует `%s`", commitPat))
+		}
+		if g.RequireTicketInCommit {
+			if ticket != "" {
+				if !containsTicket(subject, ticket) {
+					reasons = append(reasons, fmt.Sprintf("нет ID задачи `%s`", ticket))
+				}
+			} else if g.TicketPattern != "" {
+				if g.ExtractTicket(subject) == "" {
+					reasons = append(reasons, fmt.Sprintf("нет ID задачи по `%s`", g.TicketPattern))
+				}
+			} else {
+				reasons = append(reasons, "не указан ID задачи (задай --ticket или git.ticket_pattern)")
+			}
+		}
+		if len(reasons) > 0 {
+			violations = append(violations, fmt.Sprintf("  - %s %q (%s)", sha, subject, strings.Join(reasons, "; ")))
+		}
+	}
+	if len(violations) > 0 {
+		if len(violations) > 5 {
+			violations = append(violations[:5], fmt.Sprintf("  - … и ещё %d", len(violations)-5))
+		}
+		hint := ""
+		if g.CommitExample != "" {
+			hint = fmt.Sprintf("\nПример корректного сообщения: `%s`.", g.CommitExample)
+		}
+		return fmt.Errorf("%sГейт git-policy: коммиты не соответствуют правилам проекта:\n%s%s", prefix, strings.Join(violations, "\n"), hint)
+	}
+	return nil
+}
+
+func expandTicketInPattern(pattern, ticket, ticketPattern string) string {
+	if !strings.Contains(pattern, "{ticket}") {
+		return pattern
+	}
+	if strings.TrimSpace(ticket) != "" {
+		return strings.ReplaceAll(pattern, "{ticket}", regexp.QuoteMeta(strings.TrimSpace(ticket)))
+	}
+	if strings.TrimSpace(ticketPattern) != "" {
+		return strings.ReplaceAll(pattern, "{ticket}", "("+strings.TrimSpace(ticketPattern)+")")
+	}
+	return pattern
+}
+
+func containsTicket(value, ticket string) bool {
+	ok, _ := regexp.MatchString(`(^|[^[:alnum:]])`+regexp.QuoteMeta(ticket)+`($|[^[:alnum:]])`, value)
+	return ok
+}
+
+func (p *GitPolicyPlugin) checkServices(_ context.Context, h *core.Context, ev *core.TransitionEvent) error {
+	if ev.Role != "builder" || !h.Scope.IsWorkspace() {
+		return nil
+	}
+	for _, t := range h.Scope.Targets(ev.State, nil, "", "") {
+		if t.IsWorkspaceRoot {
+			continue
+		}
+		g, active, err := ResolveTargetGitConfig(h.Config, t)
+		if err != nil {
+			return err
+		}
+		if !active {
+			continue
+		}
+		branch := ev.State.Repos[t.Name].Branch
+		if err := CheckBranchPolicy(branch, ev.State.Ticket, g, t.Name); err != nil {
+			return err
+		}
+		ev.DispatchTask += fmt.Sprintf(" В %s используй ветку %s.", t.Name, branch)
+	}
+	return nil
+}

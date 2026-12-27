@@ -44,9 +44,10 @@ func (m gitWorktreeManager) PrepareWorktree(ctx context.Context, req core.Worktr
 	if r, err := filepath.EvalSymlinks(top); err == nil {
 		top = r
 	}
-	branchArg := req.Branch
+	branchArg := strings.TrimSpace(req.Branch)
 	if branchArg == "" {
-		branchArg = "feature/" + req.Slug
+		g := core.GitConfig{BranchTemplate: req.BranchTemplate}
+		branchArg = g.RenderBranchName(req.Slug, req.Ticket)
 	}
 	branch, err := m.git.Run(ctx, top, "check-ref-format", "--branch", branchArg)
 	if err != nil {
@@ -71,6 +72,15 @@ func (m gitWorktreeManager) PrepareWorktree(ctx context.Context, req core.Worktr
 	wtPath := existingPath
 
 	if created {
+		if !req.FetchBeforeBranch && req.Base == "" && req.DefaultBranchFn != nil && !req.Existing {
+			req.Base = "refs/heads/" + defaultBranch
+		}
+		if req.FetchBeforeBranch && !req.Existing {
+			req.Base, err = core.RefreshBase(ctx, m.git, top, req.Remote, defaultBranch, req.Base)
+			if err != nil {
+				return core.WorktreeInfo{}, err
+			}
+		}
 		if req.Existing {
 			return core.WorktreeInfo{}, fmt.Errorf("Worktree для %s ещё нет.", branch)
 		}

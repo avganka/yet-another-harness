@@ -45,13 +45,26 @@ func initNamedGitRepo(t *testing.T, dir, branch string, files map[string]string)
 	return dir
 }
 
+type workspaceRemote struct{ core.GitRunner }
+
+func (g workspaceRemote) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	if len(args) > 1 && args[0] == "remote" && args[1] == "get-url" {
+		return "git@github.com:org/api.git", nil
+	}
+	return g.GitRunner.Run(ctx, dir, args...)
+}
 func TestMultiRepoLifecycleConflictSyncAndMerge(t *testing.T) {
+	t.Run("local", func(t *testing.T) { workspaceLifecycle(t, false) })
+	t.Run("pr", func(t *testing.T) { workspaceLifecycle(t, true) })
+}
+func workspaceLifecycle(t *testing.T, pr bool) {
 	base := t.TempDir()
 	wsMain := initNamedGitRepo(t, filepath.Join(base, "ws-main"), "main", map[string]string{
 		"README.md": "workspace\n",
 	})
 	apiMain := initNamedGitRepo(t, filepath.Join(base, "api"), "main", map[string]string{
-		"api.go": "package api\nfunc Hello() string { return \"v1\" }\n",
+		".agent-flow.json": `{"git":{"branch_template":"fix/{slug}","branch_pattern":"^fix/"}}`,
+		"api.go":           "package api\nfunc Hello() string { return \"v1\" }\n",
 	})
 	webMain := initNamedGitRepo(t, filepath.Join(base, "web"), "main", map[string]string{
 		"package.json": `{"dependencies":{"react":"^19.0.0"}}`,
@@ -175,6 +188,27 @@ func TestMultiRepoLifecycleConflictSyncAndMerge(t *testing.T) {
 		t.Fatalf("sync done: %v", err)
 	}
 
+	remote := filepath.Join(base, "origin.git")
+	if pr {
+		for _, args := range [][]string{{"init", "--bare", remote}, {"remote", "add", "origin", remote}, {"push", "origin", "main"}} {
+			if _, err := git.Run(ctx, apiMain, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hctx.Git = workspaceRemote{git}
+		hctx.Config.Git = &core.GitConfig{FinishMode: "pr", PushPolicy: "feature-only"}
+		script := `#!/bin/sh
+case "$2" in
+list) echo '[]';;
+create) echo https://github.com/org/api/pull/42;;
+*) exit 1;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(base, "gh"), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", base+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	// Now finish-plan + finish + cleanup succeed!
 	out.Reset()
 	if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish-plan"}); err != nil {
@@ -189,6 +223,25 @@ func TestMultiRepoLifecycleConflictSyncAndMerge(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	var mergedOut map[string]any
 	_ = json.Unmarshal([]byte(lines[len(lines)-1]), &mergedOut)
+	if pr {
+		if mergedOut["pr_urls"].(map[string]any)["api"] != "https://github.com/org/api/pull/42" {
+			t.Fatal(mergedOut)
+		}
+		head, _ := git.Run(ctx, remote, "rev-parse", "refs/heads/fix/demo")
+		if head != apiSyncedEnd {
+			t.Fatal(head)
+		}
+		if _, err := git.Run(ctx, wsWT, "show", "HEAD:docs/features/demo/summary.md"); err != nil {
+			t.Fatal(err)
+		}
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "cleanup", Arg: mergedOut["source"].(string)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, apiMain, "rev-parse", "--verify", "refs/heads/fix/demo"); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	mergedCommit := mergedOut["commit"].(string)
 
 	// Verify apiMain got the merged code!
