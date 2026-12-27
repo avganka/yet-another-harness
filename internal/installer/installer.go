@@ -1,0 +1,492 @@
+package installer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/guardrails"
+	"github.com/alexkalmuk/ai-harness/internal/templates"
+	"github.com/alexkalmuk/ai-harness/internal/workspace"
+)
+
+// Options configures an `orca-flow install` invocation.
+type Options struct {
+	Target        string
+	Profile       string // "", "minimal", "standard", "full"
+	DryRun        bool
+	WithHooks     bool
+	WorkspaceMode bool
+	NoCommit      bool
+
+	// Workspace proxy actions (parity with install.sh):
+	Action        string // "", "register", "unregister", "sync", "list", "status", "migrate"
+	RegisterPath  string
+	RegisterName  string
+	DefaultBranch string
+	Kind          string
+	Unregister    string
+	RemoveHooks   bool
+	KeepArtifacts bool
+
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+// Run executes template installation, upgrade, or workspace management actions.
+func Run(ctx context.Context, git core.GitRunner, opts Options) error {
+	if git == nil {
+		git = core.NewExecGitRunner()
+	}
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+
+	targetDir := opts.Target
+	if targetDir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		targetDir = wd
+	}
+	absTarget, err := filepath.Abs(targetDir)
+	if err != nil {
+		return err
+	}
+	if resolved, err := filepath.EvalSymlinks(absTarget); err == nil {
+		absTarget = resolved
+	}
+	if info, err := os.Stat(absTarget); err != nil || !info.IsDir() {
+		return fmt.Errorf("Папка проекта недоступна: %s", targetDir)
+	}
+
+	if opts.Action != "" {
+		return runWorkspaceAction(ctx, git, absTarget, opts, stdout, stderr)
+	}
+
+	if opts.RegisterName != "" || opts.DefaultBranch != "" || opts.Kind != "" || opts.RemoveHooks || opts.KeepArtifacts {
+		return errors.New("Флаги --name, --default-branch, --kind, --remove-hooks и --keep-artifacts используются только с командами workspace.")
+	}
+
+	profile, err := templates.ParseProfile(opts.Profile, opts.WorkspaceMode)
+	if err != nil {
+		return err
+	}
+	files, err := templates.FilesForProfile(profile)
+	if err != nil {
+		return err
+	}
+	manifestBytes := templates.RenderInstalledManifest(files)
+	files["docs/agent-workflow/installed-files.txt"] = manifestBytes
+
+	prevHashes := templates.PreviousHashes()
+	// Also record any currently installed-files.txt hashes in target as known managed copies.
+	if existingManifest, err := os.ReadFile(filepath.Join(absTarget, "docs", "agent-workflow", "installed-files.txt")); err == nil {
+		if prevHashes["docs/agent-workflow/installed-files.txt"] == nil {
+			prevHashes["docs/agent-workflow/installed-files.txt"] = map[string]bool{}
+		}
+		prevHashes["docs/agent-workflow/installed-files.txt"][core.BytesDigest(existingManifest)] = true
+		for _, line := range strings.Split(strings.ReplaceAll(string(existingManifest), "\r\n", "\n"), "\n") {
+			parts := strings.SplitN(strings.TrimSpace(line), " ", 2)
+			if len(parts) == 2 {
+				rel := strings.TrimSpace(parts[1])
+				dig := strings.TrimSpace(parts[0])
+				if prevHashes[rel] == nil {
+					prevHashes[rel] = map[string]bool{}
+				}
+				prevHashes[rel][dig] = true
+			}
+		}
+	}
+
+	// Sort relative paths deterministically: AGENTS.md first, then alphabetical.
+	rels := make([]string, 0, len(files))
+	for rel := range files {
+		rels = append(rels, rel)
+	}
+	sort.Slice(rels, func(i, j int) bool {
+		if rels[i] == "AGENTS.md" {
+			return true
+		}
+		if rels[j] == "AGENTS.md" {
+			return false
+		}
+		return rels[i] < rels[j]
+	})
+
+	// Phase 1: Validate all destinations before mutating anything.
+	type plannedAction struct {
+		rel    string
+		action string
+	}
+	plan := make([]plannedAction, 0, len(rels))
+	for _, rel := range rels {
+		if err := checkParentDirsInsideTarget(absTarget, rel); err != nil {
+			return err
+		}
+		dst := filepath.Join(absTarget, filepath.FromSlash(rel))
+		linfo, lerr := os.Lstat(dst)
+		if rel == "AGENTS.md" && lerr == nil && !linfo.IsDir() && linfo.Mode()&os.ModeSymlink == 0 {
+			plan = append(plan, plannedAction{rel: rel, action: "Сохранить существующий"})
+			continue
+		}
+		if lerr == nil {
+			if linfo.Mode()&os.ModeSymlink != 0 || linfo.IsDir() {
+				return fmt.Errorf("Ожидался обычный файл: %s", dst)
+			}
+			curData, rerr := os.ReadFile(dst)
+			if rerr != nil {
+				return rerr
+			}
+			if bytes.Equal(curData, files[rel]) {
+				plan = append(plan, plannedAction{rel: rel, action: "Уже на месте"})
+			} else if prevHashes[rel][core.BytesDigest(curData)] {
+				plan = append(plan, plannedAction{rel: rel, action: "Обновить"})
+			} else {
+				return fmt.Errorf("В проекте уже есть другая версия: %s", dst)
+			}
+		} else if os.IsNotExist(lerr) {
+			plan = append(plan, plannedAction{rel: rel, action: "Добавить"})
+		} else {
+			return lerr
+		}
+	}
+
+	// Phase 2: Check legacy Python scripts for safe cleanup during upgrade.
+	type legacyPlan struct {
+		rel    string
+		action string // "Удалить (legacy)" | "Сохранить изменённый (legacy)"
+	}
+	var legacyActions []legacyPlan
+	for _, rel := range templates.LegacyPythonFiles {
+		dst := filepath.Join(absTarget, filepath.FromSlash(rel))
+		linfo, lerr := os.Lstat(dst)
+		if lerr != nil || linfo.IsDir() || linfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		curData, rerr := os.ReadFile(dst)
+		if rerr != nil {
+			continue
+		}
+		if prevHashes[rel][core.BytesDigest(curData)] {
+			legacyActions = append(legacyActions, legacyPlan{rel: rel, action: "Удалить устаревший"})
+		} else {
+			legacyActions = append(legacyActions, legacyPlan{rel: rel, action: "Сохранить изменённый"})
+		}
+	}
+
+	// Phase 3: Apply file writes and legacy removals.
+	var touched []string
+	hadUpdates := false
+	for _, item := range plan {
+		if !opts.DryRun && (item.action == "Добавить" || item.action == "Обновить") {
+			dst := filepath.Join(absTarget, filepath.FromSlash(item.rel))
+			if err := writeAtomic(dst, files[item.rel]); err != nil {
+				return err
+			}
+			touched = append(touched, item.rel)
+			if item.action == "Обновить" {
+				hadUpdates = true
+			}
+		}
+		fmt.Fprintf(stdout, "%s — %s\n", item.action, item.rel)
+	}
+	for _, leg := range legacyActions {
+		if !opts.DryRun && leg.action == "Удалить устаревший" {
+			dst := filepath.Join(absTarget, filepath.FromSlash(leg.rel))
+			if err := os.Remove(dst); err == nil {
+				touched = append(touched, leg.rel)
+				hadUpdates = true
+			}
+		}
+		fmt.Fprintf(stdout, "%s — %s\n", leg.action, leg.rel)
+	}
+
+	wsExisted := workspace.IsWorkspace(absTarget)
+	if opts.WorkspaceMode {
+		if opts.DryRun {
+			if wsExisted {
+				fmt.Fprintln(stdout, "Сохранить существующий — workspace.json")
+			} else {
+				fmt.Fprintln(stdout, "Добавить — workspace.json (пустой контейнер multi-repo)")
+			}
+			fmt.Fprintln(stdout, "Обновить — .gitignore (repos/, workspace.local.json)")
+		} else {
+			if _, _, _, err := workspace.InitWorkspaceFile(absTarget, false); err != nil {
+				return err
+			}
+			if _, err := workspace.EnsureGitignore(absTarget); err != nil {
+				return err
+			}
+			touched = append(touched, workspace.ConfigName, ".gitignore")
+			fmt.Fprintln(stdout, "Готов — workspace.json и .gitignore (multi-repo контейнер)")
+		}
+	}
+
+	if !opts.DryRun && len(touched) > 0 {
+		msg := fmt.Sprintf("chore(harness): install workflow files (%s)", profile)
+		if opts.WorkspaceMode {
+			if wsExisted {
+				msg = "chore(harness): update multi-repo workspace"
+			} else {
+				msg = "chore(harness): initialize multi-repo workspace"
+			}
+		} else if hadUpdates {
+			msg = fmt.Sprintf("chore(harness): update workflow files (%s)", profile)
+		}
+		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, msg, stdout, stderr, touched)
+	}
+
+	if opts.WithHooks {
+		if opts.DryRun {
+			fmt.Fprintln(stdout, "Установить git-хуки — .git/hooks/{pre-commit,pre-push}")
+		} else {
+			var res any
+			if workspace.IsWorkspace(absTarget) {
+				res, err = workspace.InstallWorkspaceGuardrails(ctx, git, absTarget)
+			} else {
+				res, err = guardrails.Install(ctx, git, absTarget, nil)
+			}
+			if err != nil {
+				return err
+			}
+			encoded, _ := json.Marshal(res)
+			fmt.Fprintln(stdout, string(encoded))
+		}
+	}
+
+	return nil
+}
+
+func runWorkspaceAction(ctx context.Context, git core.GitRunner, absTarget string, opts Options, stdout, stderr io.Writer) error {
+	if opts.WorkspaceMode {
+		return fmt.Errorf("Не совмещай --workspace с --%s.", opts.Action)
+	}
+	switch opts.Action {
+	case "migrate":
+		if opts.RegisterPath == "" {
+			return errors.New("Флаг --migrate-from требует путь к репозиторию.")
+		}
+		prevHashes := templates.PreviousHashes()
+		if !opts.DryRun && !workspace.IsWorkspace(absTarget) {
+			// Dry-run validation first so we don't half-init on invalid source repo.
+			if _, err := workspace.MigrateSingleRepo(ctx, git, absTarget, opts.RegisterPath, workspace.MigrateOptions{
+				Name:          opts.RegisterName,
+				DefaultBranch: opts.DefaultBranch,
+				Kind:          opts.Kind,
+				KeepArtifacts: opts.KeepArtifacts,
+				DryRun:        true,
+				KnownHashes:   prevHashes,
+			}); err != nil {
+				return err
+			}
+			initOpts := Options{
+				Target:        absTarget,
+				Profile:       string(templates.ProfileFull),
+				WorkspaceMode: true,
+				WithHooks:     opts.WithHooks,
+				NoCommit:      true,
+				Stdout:        stderr,
+				Stderr:        stderr,
+			}
+			if err := Run(ctx, git, initOpts); err != nil {
+				return err
+			}
+		}
+		res, err := workspace.MigrateSingleRepo(ctx, git, absTarget, opts.RegisterPath, workspace.MigrateOptions{
+			Name:          opts.RegisterName,
+			DefaultBranch: opts.DefaultBranch,
+			Kind:          opts.Kind,
+			WithHooks:     opts.WithHooks,
+			KeepArtifacts: opts.KeepArtifacts,
+			DryRun:        opts.DryRun,
+			KnownHashes:   prevHashes,
+		})
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(stdout, string(encoded))
+		return nil
+
+	case "register":
+		if !workspace.IsWorkspace(absTarget) {
+			return fmt.Errorf("Папка %s не инициализирована как workspace. Сначала выполни: orca-flow install %s --workspace", absTarget, absTarget)
+		}
+		res, err := workspace.AddRepo(ctx, git, absTarget, opts.RegisterPath, workspace.AddRepoOptions{
+			Name:          opts.RegisterName,
+			DefaultBranch: opts.DefaultBranch,
+			Kind:          opts.Kind,
+			WithHooks:     opts.WithHooks,
+		})
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(stdout, string(encoded))
+		label, _ := res["name"].(string)
+		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): register "+label, stderr, stderr, []string{workspace.ConfigName, workspace.ServicesDoc, ".agents/skills"})
+		return nil
+
+	case "unregister":
+		if !workspace.IsWorkspace(absTarget) {
+			return fmt.Errorf("Папка %s не инициализирована как workspace.", absTarget)
+		}
+		res, err := workspace.RemoveRepo(ctx, git, absTarget, opts.Unregister, opts.RemoveHooks)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(stdout, string(encoded))
+		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): unregister "+opts.Unregister, stderr, stderr, []string{workspace.ConfigName, workspace.ServicesDoc, ".agents/skills"})
+		return nil
+
+	case "sync":
+		if !workspace.IsWorkspace(absTarget) {
+			return fmt.Errorf("Папка %s не инициализирована как workspace.", absTarget)
+		}
+		res, err := workspace.SyncWorkspace(ctx, git, absTarget)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(stdout, string(encoded))
+		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync workspace services", stderr, stderr, []string{workspace.ServicesDoc, ".agents/skills"})
+		return nil
+
+	case "list", "status":
+		if !workspace.IsWorkspace(absTarget) {
+			return fmt.Errorf("Папка %s не инициализирована как workspace.", absTarget)
+		}
+		res, err := workspace.ListRepos(ctx, git, absTarget, opts.Action == "status")
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(stdout, string(encoded))
+		return nil
+
+	default:
+		return fmt.Errorf("Неизвестное действие install: %s.", opts.Action)
+	}
+}
+
+func checkParentDirsInsideTarget(absTarget, rel string) error {
+	dir := filepath.Dir(filepath.FromSlash(rel))
+	for dir != "." && dir != "" && dir != "/" {
+		full := filepath.Join(absTarget, dir)
+		if _, err := os.Lstat(full); err == nil {
+			resolved, rerr := filepath.EvalSymlinks(full)
+			if rerr != nil {
+				return fmt.Errorf("Ожидалась папка: %s", full)
+			}
+			relCheck, cerr := filepath.Rel(absTarget, resolved)
+			if cerr != nil || strings.HasPrefix(relCheck, "..") {
+				return fmt.Errorf("Путь выходит за пределы проекта: %s", full)
+			}
+		}
+		dir = filepath.Dir(dir)
+	}
+	return nil
+}
+
+func writeAtomic(dst string, data []byte) error {
+	parent := filepath.Dir(dst)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(parent, ".orca-install.*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o644); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func commitManagedFiles(ctx context.Context, git core.GitRunner, target string, noCommit bool, msg string, reportOut, errOut io.Writer, paths []string) {
+	if noCommit || len(paths) == 0 {
+		return
+	}
+	if !workspace.IsGitRepo(ctx, git, target) {
+		return
+	}
+	gitDir, err := git.Run(ctx, target, "rev-parse", "--absolute-git-dir")
+	if err == nil && gitDir != "" {
+		for _, op := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
+			if _, serr := os.Stat(filepath.Join(gitDir, op)); serr == nil {
+				fmt.Fprintf(errOut, "Предупреждение: автокоммит пропущен (не завершена операция Git: %s).\n", op)
+				return
+			}
+		}
+	}
+
+	var dirtyPaths []string
+	seen := map[string]bool{}
+	for _, p := range paths {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		st, _ := git.Run(ctx, target, "status", "--porcelain", "--untracked-files=all", "--", p)
+		if st != "" {
+			dirtyPaths = append(dirtyPaths, p)
+		}
+	}
+	if len(dirtyPaths) == 0 {
+		return
+	}
+	addArgs := append([]string{"add", "-A", "--"}, dirtyPaths...)
+	if _, err := git.Run(ctx, target, addArgs...); err != nil {
+		fmt.Fprintln(errOut, "Предупреждение: не удалось подготовить файлы харнесса к коммиту.")
+		return
+	}
+
+	var commitArgs []string
+	if _, err := git.Run(ctx, target, "rev-parse", "--verify", "HEAD"); err == nil {
+		commitArgs = append([]string{"commit", "--only", "-m", msg, "--"}, dirtyPaths...)
+	} else {
+		commitArgs = append([]string{"commit", "-m", msg, "--"}, dirtyPaths...)
+	}
+	stdout, stderr, code, err := git.RunWithEnv(ctx, target, []string{"ORCA_ALLOW_MAIN_COMMIT=1"}, "", commitArgs...)
+	if err != nil || code != 0 {
+		detail := strings.TrimSpace(stderr)
+		if detail == "" {
+			detail = strings.TrimSpace(stdout)
+		}
+		fmt.Fprintf(errOut, "Предупреждение: не удалось автоматически закоммитить изменения харнесса: %s\n", detail)
+		return
+	}
+	sha, _ := git.Run(ctx, target, "rev-parse", "--short", "HEAD")
+	fmt.Fprintf(reportOut, "Автокоммит — %s (%s)\n", sha, msg)
+}

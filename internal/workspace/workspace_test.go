@@ -1,0 +1,270 @@
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/alexkalmuk/ai-harness/internal/core"
+)
+
+func createGitRepo(t *testing.T, dir, branch string, files map[string]string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"init", "-b", branch},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := git.Run(ctx, dir, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	for rel, content := range files {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := git.Run(ctx, dir, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "init"); err != nil {
+		t.Fatal(err)
+	}
+	return resolveClean(dir)
+}
+
+func TestDetectRepoKindAutoAndOverride(t *testing.T) {
+	feDir := t.TempDir()
+	pkg := `{"dependencies":{"react":"^19.0.0","@radix-ui/react-dialog":"^1.0.0"},"devDependencies":{"@playwright/test":"^1.0.0"}}`
+	if err := os.WriteFile(filepath.Join(feDir, "package.json"), []byte(pkg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(feDir, "vite.config.ts"), []byte("export default {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := DetectRepoKind(feDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsFrontend || info.Kind != "frontend" || info.KindSource != "auto" {
+		t.Fatalf("expected auto frontend, got %+v", info)
+	}
+	if len(info.BrowserTools) != 1 || info.BrowserTools[0] != "playwright" {
+		t.Fatalf("expected playwright browser tool, got %+v", info.BrowserTools)
+	}
+
+	override, err := DetectRepoKind(feDir, "backend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if override.IsFrontend || override.Kind != "backend" || override.KindSource != "config" {
+		t.Fatalf("expected backend override, got %+v", override)
+	}
+}
+
+func TestWorkspaceRegisterSyncWorktreesScopeAndUnregister(t *testing.T) {
+	base := t.TempDir()
+	wsDir := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{
+		"README.md": "workspace\n",
+	})
+	apiDir := createGitRepo(t, filepath.Join(base, "api"), "main", map[string]string{
+		"ARCHITECTURE.md":                 "# API\nClean Go API service\n",
+		".agents/skills/api-deploy/SKILL.md": "# API deploy skill\n",
+	})
+	webDir := createGitRepo(t, filepath.Join(base, "web"), "develop", map[string]string{
+		"package.json": `{"dependencies":{"react":"^19.0.0","tailwindcss":"^4.0.0"}}`,
+		"DESIGN.md":    "# Design\n",
+	})
+
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+
+	if _, _, created, err := InitWorkspaceFile(wsDir, false); err != nil || !created {
+		t.Fatalf("InitWorkspaceFile: created=%v err=%v", created, err)
+	}
+	if added, err := EnsureGitignore(wsDir); err != nil || len(added) != 2 {
+		t.Fatalf("EnsureGitignore: added=%v err=%v", added, err)
+	}
+
+	apiReg, err := AddRepo(ctx, git, wsDir, apiDir, AddRepoOptions{WithHooks: true})
+	if err != nil {
+		t.Fatalf("AddRepo api: %v", err)
+	}
+	if apiReg["is_frontend"] != false {
+		t.Fatalf("expected api not frontend: %v", apiReg)
+	}
+	if skills := ListServiceSkills(wsDir, "api"); len(skills) != 1 || skills[0] != "api--api-deploy" {
+		t.Fatalf("expected synced skill api--api-deploy, got %v", skills)
+	}
+
+	webReg, err := AddRepo(ctx, git, wsDir, webDir, AddRepoOptions{})
+	if err != nil {
+		t.Fatalf("AddRepo web: %v", err)
+	}
+	if webReg["is_frontend"] != true || webReg["default_branch"] != "develop" {
+		t.Fatalf("unexpected web registration: %v", webReg)
+	}
+
+	docBytes, err := os.ReadFile(filepath.Join(wsDir, ServicesDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docText := string(docBytes)
+	if !strings.Contains(docText, "## api") || !strings.Contains(docText, "## web") || !strings.Contains(docText, "`$api--api-deploy`") {
+		t.Fatalf("unexpected services doc:\n%s", docText)
+	}
+
+	// Commit workspace config so feature worktree sees workspace.json.
+	_, _ = git.Run(ctx, wsDir, "add", ".")
+	_, _, _, _ = git.RunWithEnv(ctx, wsDir, []string{"ORCA_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", "ws setup")
+
+	// Mount read-only worktrees, then promote api onto feature/demo while web stays read-only.
+	mounted, err := PrepareReadonly(ctx, git, wsDir, nil)
+	if err != nil {
+		t.Fatalf("PrepareReadonly: %v", err)
+	}
+	if len(mounted) != 2 {
+		t.Fatalf("expected 2 mounted repos, got %v", mounted)
+	}
+
+	reposState, roHeads, err := EnsureFeatureWorktrees(ctx, git, wsDir, "demo", []string{"api"}, "feature/demo", nil)
+	if err != nil {
+		t.Fatalf("EnsureFeatureWorktrees: %v", err)
+	}
+	if _, ok := reposState["api"]; !ok {
+		t.Fatalf("expected api in reposState")
+	}
+	if _, ok := roHeads["web"]; !ok {
+		t.Fatalf("expected web in readonly_heads")
+	}
+
+	// Verify WorkspaceRepoScope.
+	cfg, err := LoadConfig(ctx, git, wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := NewWorkspaceRepoScope(wsDir, cfg)
+	apiWT := RepoWorktreePath(wsDir, cfg, "api")
+	apiHead, _ := git.Run(ctx, apiWT, "rev-parse", "HEAD")
+	st := &core.FlowState{Repos: reposState, ReadonlyHeads: roHeads}
+	endMap, canonical, err := scope.ResolveEnds(ctx, git, "api:"+apiHead[:7], st)
+	if err != nil {
+		t.Fatalf("ResolveEnds: %v", err)
+	}
+	if endMap["api"] != apiHead || canonical != "api:"+apiHead {
+		t.Fatalf("unexpected ResolveEnds: %v %s", endMap, canonical)
+	}
+	targets := scope.Targets(st, endMap, "", "")
+	if len(targets) != 1 || targets[0].Name != "api" || targets[0].EndSHA != apiHead {
+		t.Fatalf("unexpected targets: %+v", targets)
+	}
+	roTargets := scope.ReadonlyTargets(st)
+	if len(roTargets) != 1 || roTargets[0].Name != "web" {
+		t.Fatalf("unexpected readonly targets: %+v", roTargets)
+	}
+
+	// Clean up mounted worktrees and unregister api.
+	removed, err := RemoveMountedWorktrees(ctx, git, wsDir, nil, false)
+	if err != nil {
+		t.Fatalf("RemoveMountedWorktrees: %v", err)
+	}
+	if len(removed) != 2 {
+		t.Fatalf("expected 2 removed worktrees, got %v", removed)
+	}
+	unreg, err := RemoveRepo(ctx, git, wsDir, "api", false)
+	if err != nil {
+		t.Fatalf("RemoveRepo: %v", err)
+	}
+	if unreg["removed"] != "api" {
+		t.Fatalf("unexpected unreg: %v", unreg)
+	}
+	if skills := ListServiceSkills(wsDir, "api"); len(skills) != 0 {
+		t.Fatalf("expected api skills cleaned up, got %v", skills)
+	}
+}
+
+func TestWorkspaceLocalOverride(t *testing.T) {
+	base := t.TempDir()
+	wsDir := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{
+		"workspace.json": `{"repos_dir":"repos","repos":{"svc":{"path":"../svc","default_branch":"main"}}}`,
+	})
+	svcDir := createGitRepo(t, filepath.Join(base, "svc"), "develop", map[string]string{
+		"app.txt": "ok\n",
+	})
+	_ = svcDir
+	overrideJSON, _ := json.Marshal(map[string]any{
+		"repos": map[string]any{
+			"svc": map[string]any{"default_branch": "develop"},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(wsDir, LocalConfigName), overrideJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git := core.NewExecGitRunner()
+	cfg, err := LoadConfig(context.Background(), git, wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Repos["svc"].DefaultBranch != "develop" {
+		t.Fatalf("expected local override default_branch=develop, got %+v", cfg.Repos["svc"])
+	}
+}
+
+func TestMigrateSingleRepoToWorkspace(t *testing.T) {
+	base := t.TempDir()
+	wsDir := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{
+		"README.md": "ws\n",
+	})
+	_, _, _, _ = InitWorkspaceFile(wsDir, false)
+
+	managedContent := "# Managed role\n"
+	managedDigest := core.BytesDigest([]byte(managedContent))
+	srcDir := createGitRepo(t, filepath.Join(base, "billing"), "main", map[string]string{
+		"docs/agent-workflow/role-builder.md":   managedContent,
+		"docs/agent-workflow/custom-local.md":   "custom user note\n",
+		"docs/features/feat-1/spec.md":          "# Spec\n",
+		"ARCHITECTURE.md":                       "# Billing\nHandles invoices\n",
+		".agents/skills/billing-cli/SKILL.md":   "# Custom skill\n",
+	})
+
+	git := core.NewExecGitRunner()
+	res, err := MigrateSingleRepo(context.Background(), git, wsDir, srcDir, MigrateOptions{
+		KnownHashes: map[string]map[string]bool{
+			"docs/agent-workflow/role-builder.md": {managedDigest: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("MigrateSingleRepo failed: %v", err)
+	}
+	if res["dry_run"] != false {
+		t.Fatalf("expected dry_run=false")
+	}
+	// Untouched managed file removed, custom file skipped/kept, feature moved to workspace.
+	if isFile(filepath.Join(srcDir, "docs/agent-workflow/role-builder.md")) {
+		t.Fatalf("managed file should have been removed from source")
+	}
+	if !isFile(filepath.Join(srcDir, "docs/agent-workflow/custom-local.md")) {
+		t.Fatalf("custom file should be preserved in source")
+	}
+	if !isFile(filepath.Join(wsDir, "docs/features/feat-1/spec.md")) {
+		t.Fatalf("feature artifact should be moved to workspace")
+	}
+	if isFile(filepath.Join(srcDir, "docs/features/feat-1/spec.md")) {
+		t.Fatalf("feature artifact should be removed from source when keep_artifacts=false")
+	}
+	if skills := ListServiceSkills(wsDir, "billing"); len(skills) != 1 || skills[0] != "billing--billing-cli" {
+		t.Fatalf("expected custom skill synced, got %v", skills)
+	}
+}

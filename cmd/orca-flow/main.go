@@ -1,0 +1,817 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/alexkalmuk/ai-harness/internal/ask"
+	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/flow"
+	"github.com/alexkalmuk/ai-harness/internal/guardrails"
+	"github.com/alexkalmuk/ai-harness/internal/installer"
+	"github.com/alexkalmuk/ai-harness/internal/plugins"
+	"github.com/alexkalmuk/ai-harness/internal/preview"
+	"github.com/alexkalmuk/ai-harness/internal/role"
+	"github.com/alexkalmuk/ai-harness/internal/slop"
+	"github.com/alexkalmuk/ai-harness/internal/templates"
+	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"github.com/alexkalmuk/ai-harness/internal/worktree"
+)
+
+const version = "2.0.0-go"
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		printUsage()
+		return 0
+	}
+	ctx := context.Background()
+	sub := args[0]
+	rest := args[1:]
+
+	var err error
+	switch sub {
+	case "version", "--version":
+		fmt.Println("orca-flow " + version)
+		return 0
+	case "flow":
+		err = cmdFlow(ctx, rest)
+	case "role":
+		err = cmdRole(ctx, rest)
+	case "worktree":
+		err = cmdWorktree(ctx, rest)
+	case "gates":
+		err = cmdGates(ctx, rest)
+	case "workspace":
+		err = cmdWorkspace(ctx, rest)
+	case "preview":
+		err = cmdPreview(ctx, rest)
+	case "ask":
+		err = cmdAsk(ctx, rest)
+	case "slop-check":
+		return cmdSlopCheck(rest)
+	case "install":
+		err = cmdInstall(ctx, rest)
+	default:
+		fmt.Fprintf(os.Stderr, "Неизвестная подкоманда: %s\n", sub)
+		printUsage()
+		return 2
+	}
+
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		if role.IsChatSelectionError(err) {
+			return role.ChatSelectionFailed
+		}
+		return 1
+	}
+	return 0
+}
+
+func printUsage() {
+	fmt.Print(`orca-flow — единый Go-движок ai-harness (DI + HookBus + встроенные шаблоны)
+
+Подкоманды:
+  orca-flow flow <slug> <action> [arg] [--fresh|--reuse]
+  orca-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse]
+  orca-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--existing] [--activate]
+  orca-flow gates install-hooks [--only-current] | check <base> [end]
+  orca-flow workspace init|register|unregister|sync|list|status|migrate ...
+  orca-flow preview start|stop|status|serve ...
+  orca-flow ask [--confirm spec|review|sync|finish] ...
+  orca-flow slop-check <files...>
+  orca-flow install [target] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
+  orca-flow version
+`)
+}
+
+// buildHarnessContext is the Composition Root wiring Git, Orca, RepoScope, Config, StateStore, and all DI plugins.
+func buildHarnessContext(ctx context.Context, root string) (*core.Context, error) {
+	git := core.NewExecGitRunner()
+	orca := core.NewExecOrcaClient()
+	cfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return nil, err
+	}
+	var scope core.RepoScope
+	if workspace.IsWorkspace(root) {
+		wsCfg, err := workspace.LoadConfig(ctx, git, root)
+		if err != nil {
+			return nil, err
+		}
+		scope = workspace.NewWorkspaceRepoScope(root, wsCfg)
+	} else {
+		scope = core.NewSingleRepoScope(root, "main")
+	}
+	store := core.NewFileStateStore(git)
+	hctx := core.NewContext(root, git, orca, scope, store, cfg)
+	if err := plugins.RegisterAll(hctx, templates.ReadDoc); err != nil {
+		return nil, err
+	}
+	return hctx, nil
+}
+
+func gitTopLevel(ctx context.Context) (string, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	git := core.NewExecGitRunner()
+	top, err := git.Run(ctx, wd, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(top); err == nil {
+		return resolved, nil
+	}
+	return top, nil
+}
+
+func cmdFlow(ctx context.Context, args []string) error {
+	// Parse flexible order: flags like --fresh / --reuse may appear before or after positional args.
+	var positional []string
+	freshMode := ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--fresh":
+			freshMode = "fresh"
+		case "--reuse":
+			freshMode = "reuse"
+		default:
+			positional = append(positional, args[i])
+		}
+	}
+	if len(positional) < 2 || len(positional) > 3 {
+		return errors.New("Использование: orca-flow flow <slug> <action> [arg] [--fresh|--reuse]")
+	}
+	slug := positional[0]
+	action := positional[1]
+	arg := ""
+	if len(positional) == 3 {
+		arg = positional[2]
+	}
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		return err
+	}
+	hctx, err := buildHarnessContext(ctx, root)
+	if err != nil {
+		return err
+	}
+	return flow.Run(ctx, hctx, flow.Options{
+		Slug:       slug,
+		Action:     action,
+		Arg:        arg,
+		FreshMode:  freshMode,
+		BinaryName: "orca-flow",
+	})
+}
+
+func cmdRole(ctx context.Context, args []string) error {
+	var (
+		dispatchToken string
+		baseRef       string
+		branchName    string
+		researchSlug  string
+		quick         bool
+		noWorktree    bool
+		cleanup       bool
+		fallback      bool
+		fresh         bool
+		reuse         bool
+		positional    []string
+	)
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--dispatch":
+			if i+1 >= len(args) {
+				return errors.New("--dispatch требует значение.")
+			}
+			dispatchToken = args[i+1]
+			i++
+		case "--base":
+			if i+1 >= len(args) {
+				return errors.New("--base требует значение.")
+			}
+			baseRef = args[i+1]
+			i++
+		case "--branch":
+			if i+1 >= len(args) {
+				return errors.New("--branch требует значение.")
+			}
+			branchName = args[i+1]
+			i++
+		case "--research":
+			if i+1 >= len(args) {
+				return errors.New("--research требует значение.")
+			}
+			researchSlug = args[i+1]
+			i++
+		case "--quick":
+			quick = true
+		case "--no-worktree":
+			noWorktree = true
+		case "--cleanup":
+			cleanup = true
+		case "--fallback":
+			fallback = true
+		case "--fresh":
+			fresh = true
+		case "--reuse":
+			reuse = true
+		default:
+			positional = append(positional, args[i])
+		}
+	}
+	if len(positional) != 2 {
+		return errors.New("Использование: orca-flow role <researcher|planner|builder|reviewer> <slug> [флаги]")
+	}
+	roleName, slug := positional[0], positional[1]
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		return err
+	}
+	if cleanup {
+		if roleName != "researcher" {
+			return errors.New("--cleanup доступен только Researcher.")
+		}
+		res, err := role.CleanupResearchWorktree(ctx, core.NewExecGitRunner(), core.NewExecOrcaClient(), root, slug)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.Marshal(res)
+		fmt.Println(string(encoded))
+		return nil
+	}
+
+	task := ""
+	if stat, err := os.Stdin.Stat(); err == nil && (stat.Mode()&os.ModeCharDevice) == 0 {
+		if raw, err := io.ReadAll(os.Stdin); err == nil {
+			task = strings.TrimSpace(string(raw))
+		}
+	}
+	hctx, err := buildHarnessContext(ctx, root)
+	if err != nil {
+		return err
+	}
+	_, err = role.Launch(ctx, hctx, role.LaunchOptions{
+		Role:          roleName,
+		Slug:          slug,
+		DispatchToken: dispatchToken,
+		Base:          baseRef,
+		Branch:        branchName,
+		ResearchSlug:  researchSlug,
+		Quick:         quick,
+		NoWorktree:    noWorktree,
+		Fallback:      fallback,
+		Fresh:         fresh,
+		Reuse:         reuse,
+		Task:          task,
+	})
+	return err
+}
+
+func cmdWorktree(ctx context.Context, args []string) error {
+	var (
+		baseRef    string
+		branchName string
+		existing   bool
+		activate   bool
+		positional []string
+	)
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--base":
+			if i+1 >= len(args) {
+				return errors.New("--base требует значение.")
+			}
+			baseRef = args[i+1]
+			i++
+		case "--branch":
+			if i+1 >= len(args) {
+				return errors.New("--branch требует значение.")
+			}
+			branchName = args[i+1]
+			i++
+		case "--existing":
+			existing = true
+		case "--activate":
+			activate = true
+		default:
+			positional = append(positional, args[i])
+		}
+	}
+	if len(positional) != 2 {
+		return errors.New("Использование: orca-flow worktree <repository> <slug> [--base REF] [--branch NAME] [--existing] [--activate]")
+	}
+	git := core.NewExecGitRunner()
+	orca := core.NewExecOrcaClient()
+	payload, err := worktree.Prepare(ctx, git, orca, worktree.PrepareOptions{
+		Repository: positional[0],
+		Slug:       positional[1],
+		Base:       baseRef,
+		Branch:     branchName,
+		Existing:   existing,
+		Activate:   activate,
+		DefaultBranchFn: func(r string) (string, error) {
+			if workspace.IsWorkspace(r) {
+				cfg, err := workspace.LoadConfig(ctx, git, r)
+				if err == nil {
+					return cfg.DefaultBranch, nil
+				}
+			}
+			return "main", nil
+		},
+		PrepareReadonly: func(wsPath string) (map[string]any, error) {
+			return workspace.PrepareReadonly(ctx, git, wsPath, os.Stderr)
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("Не удалось подготовить worktree — %w", err)
+	}
+	encoded, _ := json.Marshal(payload)
+	fmt.Println(string(encoded))
+	return nil
+}
+
+func cmdGates(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New("Использование: orca-flow gates install-hooks [--only-current] | check <base> [end]")
+	}
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		return err
+	}
+	git := core.NewExecGitRunner()
+	switch args[0] {
+	case "install-hooks":
+		onlyCurrent := false
+		for _, a := range args[1:] {
+			if a == "--only-current" {
+				onlyCurrent = true
+			}
+		}
+		var res any
+		if !onlyCurrent && workspace.IsWorkspace(root) {
+			res, err = workspace.InstallWorkspaceGuardrails(ctx, git, root)
+		} else {
+			res, err = guardrails.Install(ctx, git, root, nil)
+		}
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.Marshal(res)
+		fmt.Println(string(encoded))
+		return nil
+
+	case "check":
+		if len(args) < 2 {
+			return errors.New("Использование: orca-flow gates check <base> [end]")
+		}
+		baseSHA := args[1]
+		endSHA := "HEAD"
+		if len(args) >= 3 {
+			endSHA = args[2]
+		}
+		if err := plugins.CheckSecrets(ctx, git, root, baseSHA, endSHA); err != nil {
+			return err
+		}
+		if err := plugins.CheckProjectGate(ctx, root, nil, 120); err != nil {
+			return err
+		}
+		fmt.Println("PASS")
+		return nil
+	default:
+		return fmt.Errorf("Неизвестная команда gates: %s", args[0])
+	}
+}
+
+func cmdWorkspace(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New("Использование: orca-flow workspace init|register|unregister|sync|list|status|migrate ...")
+	}
+	git := core.NewExecGitRunner()
+	sub := args[0]
+	rest := args[1:]
+
+	if sub == "init" {
+		fs := flag.NewFlagSet("workspace init", flag.ContinueOnError)
+		overwrite := fs.Bool("overwrite", false, "")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		target := "."
+		if fs.NArg() > 0 {
+			target = fs.Arg(0)
+		}
+		cfgFile, payload, created, err := workspace.InitWorkspaceFile(target, *overwrite)
+		if err != nil {
+			return err
+		}
+		added, err := workspace.EnsureGitignore(target)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(map[string]any{
+			"config":          cfgFile,
+			"created":         created,
+			"repos":           payload["repos"],
+			"gitignore_added": added,
+		}, "", "  ")
+		fmt.Println(string(encoded))
+		return nil
+	}
+
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		root, _ = os.Getwd()
+	}
+
+	switch sub {
+	case "register", "add":
+		var name, branch, kind, pathArg string
+		var withHooks bool
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--name":
+				i++
+				if i < len(rest) {
+					name = rest[i]
+				}
+			case "--default-branch":
+				i++
+				if i < len(rest) {
+					branch = rest[i]
+				}
+			case "--kind":
+				i++
+				if i < len(rest) {
+					kind = rest[i]
+				}
+			case "--with-hooks":
+				withHooks = true
+			default:
+				if pathArg == "" {
+					pathArg = rest[i]
+				}
+			}
+		}
+		if pathArg == "" {
+			return errors.New("Использование: orca-flow workspace register <path> [--name NAME] [--default-branch BRANCH] [--kind KIND] [--with-hooks]")
+		}
+		res, err := workspace.AddRepo(ctx, git, root, pathArg, workspace.AddRepoOptions{
+			Name: name, DefaultBranch: branch, Kind: kind, WithHooks: withHooks,
+		})
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(encoded))
+		return nil
+
+	case "unregister", "remove":
+		var name string
+		var removeHooks bool
+		for _, a := range rest {
+			if a == "--remove-hooks" {
+				removeHooks = true
+			} else if name == "" {
+				name = a
+			}
+		}
+		if name == "" {
+			return errors.New("Использование: orca-flow workspace unregister <name> [--remove-hooks]")
+		}
+		res, err := workspace.RemoveRepo(ctx, git, root, name, removeHooks)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(encoded))
+		return nil
+
+	case "sync":
+		res, err := workspace.SyncWorkspace(ctx, git, root)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(encoded))
+		return nil
+
+	case "list", "status":
+		res, err := workspace.ListRepos(ctx, git, root, sub == "status")
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(encoded))
+		return nil
+
+	case "migrate":
+		var pathArg, name, branch, kind, wsRoot string
+		var withHooks, keepArtifacts, dryRun bool
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--name":
+				i++
+				if i < len(rest) {
+					name = rest[i]
+				}
+			case "--default-branch":
+				i++
+				if i < len(rest) {
+					branch = rest[i]
+				}
+			case "--kind":
+				i++
+				if i < len(rest) {
+					kind = rest[i]
+				}
+			case "--workspace-root":
+				i++
+				if i < len(rest) {
+					wsRoot = rest[i]
+				}
+			case "--with-hooks":
+				withHooks = true
+			case "--keep-artifacts":
+				keepArtifacts = true
+			case "--dry-run":
+				dryRun = true
+			default:
+				if pathArg == "" {
+					pathArg = rest[i]
+				}
+			}
+		}
+		if pathArg == "" {
+			return errors.New("Использование: orca-flow workspace migrate <path> [флаги]")
+		}
+		if wsRoot == "" {
+			wsRoot = root
+		}
+		res, err := workspace.MigrateSingleRepo(ctx, git, wsRoot, pathArg, workspace.MigrateOptions{
+			Name:          name,
+			DefaultBranch: branch,
+			Kind:          kind,
+			WithHooks:     withHooks,
+			KeepArtifacts: keepArtifacts,
+			DryRun:        dryRun,
+			KnownHashes:   templates.PreviousHashes(),
+		})
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(encoded))
+		return nil
+
+	default:
+		return fmt.Errorf("Неизвестная команда workspace: %s", sub)
+	}
+}
+
+func cmdPreview(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New("Использование: orca-flow preview start|stop|status|serve ...")
+	}
+	sub := args[0]
+	rest := args[1:]
+
+	if sub == "serve" {
+		fs := flag.NewFlagSet("preview serve", flag.ContinueOnError)
+		port := fs.Int("port", 8080, "")
+		dir := fs.String("dir", ".", "")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		return preview.ServeStatic(*dir, *port)
+	}
+
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		return err
+	}
+	slug := ""
+	service := ""
+	noBrowser := false
+	for _, a := range rest {
+		if a == "--no-browser" {
+			noBrowser = true
+		} else if slug == "" {
+			slug = a
+		} else if service == "" {
+			service = a
+		}
+	}
+	if slug == "" {
+		return errors.New("Укажи slug фичи.")
+	}
+	switch sub {
+	case "start":
+		git := core.NewExecGitRunner()
+		store := core.NewFileStateStore(git)
+		stPath, _ := store.StatePath(ctx, root, slug)
+		st, _ := store.Load(stPath)
+		res, err := preview.Start(ctx, git, core.NewExecOrcaClient(), root, slug, &st, service, !noBrowser)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.Marshal(res)
+		fmt.Println(string(encoded))
+		return nil
+	case "stop":
+		res := preview.Stop(root, slug, service)
+		encoded, _ := json.Marshal(res)
+		fmt.Println(string(encoded))
+		return nil
+	case "status":
+		res := preview.Status(root, slug)
+		encoded, _ := json.Marshal(res)
+		fmt.Println(string(encoded))
+		return nil
+	default:
+		return fmt.Errorf("Неизвестная команда preview: %s", sub)
+	}
+}
+
+func cmdAsk(ctx context.Context, args []string) error {
+	confirmStage := ""
+	var positional []string
+	afterSep := false
+	for i := 0; i < len(args); i++ {
+		if !afterSep && args[i] == "--" {
+			afterSep = true
+			continue
+		}
+		if !afterSep && args[i] == "--confirm" {
+			if i+1 >= len(args) {
+				return errors.New("--confirm требует этап (spec|review|sync|finish).")
+			}
+			confirmStage = args[i+1]
+			i++
+			continue
+		}
+		positional = append(positional, args[i])
+	}
+
+	var answer string
+	var err error
+	if confirmStage != "" {
+		if len(positional) != 2 {
+			return errors.New("Для подтверждения нужны slug и ревизия или SHA.")
+		}
+		answer, err = ask.Confirm(ctx, nil, confirmStage, positional[0], positional[1])
+	} else {
+		if len(positional) < 3 || len(positional) > 4 {
+			return errors.New("Нужны вопрос и два или три варианта.")
+		}
+		answer, err = ask.Question(ctx, nil, positional[0], positional[1:])
+	}
+	if err != nil {
+		return err
+	}
+	var out any = answer
+	if answer == "" {
+		out = nil
+	}
+	encoded, _ := json.Marshal(map[string]any{"answer": out})
+	fmt.Println(string(encoded))
+	return nil
+}
+
+func cmdSlopCheck(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "Использование: orca-flow slop-check <files...>")
+		return 2
+	}
+	total := 0
+	for _, p := range args {
+		findings, err := slop.ScanFile(p)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", p, err)
+			return 1
+		}
+		for _, f := range findings {
+			fmt.Printf("%s:%d: [%s] %s\n", p, f.Line, f.Category, f.Snippet)
+			total++
+		}
+	}
+	if total == 0 {
+		fmt.Println("CLEAN")
+		return 0
+	}
+	return 1
+}
+
+func cmdInstall(ctx context.Context, args []string) error {
+	var opts installer.Options
+	setAction := func(act string) error {
+		if opts.Action != "" {
+			return fmt.Errorf("Нельзя совмещать --%s и --%s.", opts.Action, act)
+		}
+		opts.Action = act
+		return nil
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--dry-run":
+			opts.DryRun = true
+		case "--with-hooks":
+			opts.WithHooks = true
+		case "--workspace":
+			opts.WorkspaceMode = true
+		case "--no-commit":
+			opts.NoCommit = true
+		case "--remove-hooks":
+			opts.RemoveHooks = true
+		case "--keep-artifacts":
+			opts.KeepArtifacts = true
+		case "--profile":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --profile требует значение (minimal|standard|full).")
+			}
+			opts.Profile = args[i+1]
+			i++
+		case "--register":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --register требует значение.")
+			}
+			if err := setAction("register"); err != nil {
+				return err
+			}
+			opts.RegisterPath = args[i+1]
+			i++
+		case "--migrate-from":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --migrate-from требует значение.")
+			}
+			if err := setAction("migrate"); err != nil {
+				return err
+			}
+			opts.RegisterPath = args[i+1]
+			i++
+		case "--unregister":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --unregister требует значение.")
+			}
+			if err := setAction("unregister"); err != nil {
+				return err
+			}
+			opts.Unregister = args[i+1]
+			i++
+		case "--name":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --name требует значение.")
+			}
+			opts.RegisterName = args[i+1]
+			i++
+		case "--default-branch":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --default-branch требует значение.")
+			}
+			opts.DefaultBranch = args[i+1]
+			i++
+		case "--kind":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --kind требует значение.")
+			}
+			opts.Kind = args[i+1]
+			i++
+		case "--sync":
+			if err := setAction("sync"); err != nil {
+				return err
+			}
+		case "--list":
+			if err := setAction("list"); err != nil {
+				return err
+			}
+		case "--status":
+			if err := setAction("status"); err != nil {
+				return err
+			}
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("Неизвестный параметр: %s", arg)
+			}
+			if opts.Target != "" {
+				return errors.New("Укажи только одну папку проекта.")
+			}
+			opts.Target = arg
+		}
+	}
+	return installer.Run(ctx, core.NewExecGitRunner(), opts)
+}

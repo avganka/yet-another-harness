@@ -1,0 +1,924 @@
+package finish
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"github.com/alexkalmuk/ai-harness/internal/worktree"
+)
+
+func checkClean(ctx context.Context, git core.GitRunner, root string, extraArgs ...string) error {
+	args := append([]string{"status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", "--", "."}, extraArgs...)
+	status, err := git.Run(ctx, root, args...)
+	if err != nil {
+		return err
+	}
+	if status != "" {
+		return fmt.Errorf("Есть несохранённые изменения в %s:\n%s", root, status)
+	}
+	gitDir, err := git.Run(ctx, root, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
+		if _, err := os.Stat(filepath.Join(gitDir, marker)); err == nil {
+			return fmt.Errorf("В %s не завершена операция Git (%s).", root, marker)
+		}
+	}
+	return nil
+}
+
+func isAncestor(ctx context.Context, git core.GitRunner, root, older, newer string) (bool, error) {
+	_, stderr, code, _ := git.RunWithEnv(ctx, root, nil, "", "merge-base", "--is-ancestor", older, newer)
+	if code == 0 {
+		return true, nil
+	}
+	if code == 1 {
+		return false, nil
+	}
+	detail := strings.TrimSpace(stderr)
+	if detail == "" {
+		detail = "Не удалось сравнить коммиты."
+	}
+	return false, errors.New(detail)
+}
+
+func mergedTree(ctx context.Context, git core.GitRunner, root, target, source, label string) (string, error) {
+	stdout, stderr, code, _ := git.RunWithEnv(ctx, root, nil, "", "merge-tree", "--write-tree", "--no-messages", "--name-only", target, source)
+	var lines []string
+	for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if code == 1 && len(lines) > 0 {
+		prefix := ""
+		if label != "" {
+			prefix = fmt.Sprintf("[%s] ", label)
+		}
+		return "", fmt.Errorf(
+			"%sСлияние с текущей main даст конфликт в файлах: %s. Синхронизируй ветку фичи с main через FLOW sync без правки spec.md и повторного ревью.",
+			prefix, strings.Join(lines[1:], ", "),
+		)
+	}
+	if code != 0 || len(lines) != 1 {
+		detail := strings.TrimSpace(stderr)
+		if detail == "" {
+			detail = "git merge-tree --write-tree недоступен. Нужен Git 2.38 или новее."
+		}
+		return "", errors.New(detail)
+	}
+	return lines[0], nil
+}
+
+// Fingerprint computes a deterministic SHA-256 fingerprint of a finish plan map.
+// Go's encoding/json marshals map keys in sorted order, matching Python's sort_keys=True.
+func Fingerprint(plan map[string]any) (string, error) {
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return "", err
+	}
+	return core.BytesDigest(data), nil
+}
+
+// Plan builds a dry-run merge plan for an accepted single-repo or multi-repo feature.
+// In multi-repo workspaces, git merge-tree checks run in parallel across repositories.
+func Plan(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (map[string]any, error) {
+	if state == nil || state.Stage != "accepted" {
+		return nil, errors.New("Сначала дождись приёмки Reviewer.")
+	}
+	if hctx.Scope.IsWorkspace() {
+		return planWorkspace(ctx, hctx, slug, state)
+	}
+	return planSingle(ctx, hctx, slug, state)
+}
+
+func planSingle(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (map[string]any, error) {
+	root := resolveClean(hctx.Root)
+	git := hctx.Git
+	branch, err := git.Run(ctx, root, "branch", "--show-current")
+	if err != nil {
+		return nil, err
+	}
+	mainPath, err := workspace.MainCheckout(ctx, git, root)
+	if err != nil {
+		return nil, err
+	}
+	if branch == "" || branch == "main" || mainPath == root {
+		return nil, errors.New("Завершение доступно только из отдельного worktree фичи.")
+	}
+	mainBranch, err := git.Run(ctx, mainPath, "branch", "--show-current")
+	if err != nil {
+		return nil, err
+	}
+	if mainBranch != "main" {
+		return nil, errors.New("В основном checkout должна быть открыта main.")
+	}
+	if err := checkClean(ctx, git, mainPath); err != nil {
+		return nil, err
+	}
+	rootCommon, err := core.GitCommonDir(ctx, git, root)
+	if err != nil {
+		return nil, err
+	}
+	mainCommon, err := core.GitCommonDir(ctx, git, mainPath)
+	if err != nil {
+		return nil, err
+	}
+	if rootCommon != mainCommon {
+		return nil, errors.New("Основной checkout принадлежит другому репозиторию.")
+	}
+
+	files, err := verifyAcceptedArtifacts(root, slug, state)
+	if err != nil {
+		return nil, err
+	}
+	folderRel := filepath.ToSlash(filepath.Join("docs", "features", slug))
+	baseField, err := core.Field(filepath.Join(root, folderRel, "implementation.md"), "Базовый SHA всей фичи")
+	if err != nil {
+		return nil, err
+	}
+	analysisBase, err := core.Field(filepath.Join(root, folderRel, "analysis.md"), "Базовый SHA всей фичи")
+	if err != nil {
+		return nil, err
+	}
+	if baseField != analysisBase {
+		return nil, errors.New("База фичи изменилась.")
+	}
+
+	source, err := git.Run(ctx, root, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	target, err := git.Run(ctx, mainPath, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	endFull, err := git.Run(ctx, root, "rev-parse", "--verify", "--end-of-options", state.End+"^{commit}")
+	if err != nil {
+		return nil, err
+	}
+	baseFull, err := git.Run(ctx, root, "rev-parse", "--verify", "--end-of-options", baseField+"^{commit}")
+	if err != nil {
+		return nil, err
+	}
+	ancBaseTarget, err := isAncestor(ctx, git, root, baseFull, target)
+	if err != nil {
+		return nil, err
+	}
+	if !ancBaseTarget {
+		return nil, errors.New("main не содержит проверенную базу фичи (история переписана). Слияние через FLOW невозможно.")
+	}
+	ancBaseEnd, err := isAncestor(ctx, git, root, baseFull, endFull)
+	if err != nil {
+		return nil, err
+	}
+	ancEndSource, err := isAncestor(ctx, git, root, endFull, source)
+	if err != nil {
+		return nil, err
+	}
+	if !ancBaseEnd || !ancEndSource {
+		return nil, errors.New("Ветка фичи не продолжает проверенный снимок.")
+	}
+
+	exclusions := excludeLiteralArgs(files)
+	if err := checkClean(ctx, git, root, exclusions...); err != nil {
+		return nil, err
+	}
+	diffArgs := append([]string{"diff", "--name-only", endFull, source, "--", "."}, exclusions...)
+	afterReview, err := git.Run(ctx, root, diffArgs...)
+	if err != nil {
+		return nil, err
+	}
+	if afterReview != "" {
+		return nil, errors.New("Код изменился после ревью.")
+	}
+	mainTouched, err := git.Run(ctx, root, "diff", "--name-only", baseFull, target, "--", folderRel)
+	if err != nil {
+		return nil, err
+	}
+	if mainTouched != "" {
+		return nil, fmt.Errorf("main изменила %s после старта фичи.", folderRel)
+	}
+
+	tree, err := mergedTree(ctx, git, root, target, source, "")
+	if err != nil {
+		return nil, err
+	}
+	mainCommits, _ := git.Run(ctx, root, "log", "--oneline", "--no-decorate", baseFull+".."+target)
+	changes, _ := git.Run(ctx, root, "diff", "--stat", target+"..."+source)
+
+	return map[string]any{
+		"branch":       branch,
+		"worktree":     root,
+		"main_path":    mainPath,
+		"main":         target,
+		"base":         baseFull,
+		"source":       source,
+		"end":          endFull,
+		"files":        files,
+		"tree":         tree,
+		"main_commits": mainCommits,
+		"changes":      changes,
+	}, nil
+}
+
+func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (map[string]any, error) {
+	root := resolveClean(hctx.Root)
+	git := hctx.Git
+	cfg, err := workspace.LoadConfig(ctx, git, root)
+	if err != nil {
+		return nil, err
+	}
+	defaultBranch := cfg.DefaultBranch
+	branch, err := git.Run(ctx, root, "branch", "--show-current")
+	if err != nil {
+		return nil, err
+	}
+	mainPath, err := workspace.MainCheckout(ctx, git, root)
+	if err != nil {
+		return nil, err
+	}
+	if branch == "" || branch == "main" || branch == defaultBranch || mainPath == root {
+		return nil, errors.New("Завершение доступно только из отдельного worktree фичи.")
+	}
+	mainBranch, err := git.Run(ctx, mainPath, "branch", "--show-current")
+	if err != nil {
+		return nil, err
+	}
+	if mainBranch != defaultBranch {
+		return nil, fmt.Errorf("В основном checkout workspace должна быть открыта ветка %s.", defaultBranch)
+	}
+	if err := checkClean(ctx, git, mainPath); err != nil {
+		return nil, err
+	}
+	rootCommon, err := core.GitCommonDir(ctx, git, root)
+	if err != nil {
+		return nil, err
+	}
+	mainCommon, err := core.GitCommonDir(ctx, git, mainPath)
+	if err != nil {
+		return nil, err
+	}
+	if rootCommon != mainCommon {
+		return nil, errors.New("Основной checkout принадлежит другому репозиторию.")
+	}
+
+	files, err := verifyAcceptedArtifacts(root, slug, state)
+	if err != nil {
+		return nil, err
+	}
+	folderRel := filepath.ToSlash(filepath.Join("docs", "features", slug))
+	baseField, err := core.Field(filepath.Join(root, folderRel, "implementation.md"), "Базовый SHA всей фичи")
+	if err != nil {
+		return nil, err
+	}
+	analysisBase, err := core.Field(filepath.Join(root, folderRel, "analysis.md"), "Базовый SHA всей фичи")
+	if err != nil {
+		return nil, err
+	}
+	if baseField != analysisBase {
+		return nil, errors.New("База фичи изменилась.")
+	}
+
+	source, err := git.Run(ctx, root, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	target, err := git.Run(ctx, mainPath, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	baseFull, err := git.Run(ctx, root, "rev-parse", "--verify", "--end-of-options", baseField+"^{commit}")
+	if err != nil {
+		return nil, err
+	}
+	if anc, err := isAncestor(ctx, git, root, baseFull, target); err != nil || !anc {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%s workspace не содержит проверенную базу фичи (история переписана).", defaultBranch)
+	}
+	if anc, err := isAncestor(ctx, git, root, baseFull, source); err != nil || !anc {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("Ветка workspace не продолжает проверенную базу.")
+	}
+	exclusions := excludeLiteralArgs(files)
+	if err := checkClean(ctx, git, root, exclusions...); err != nil {
+		return nil, err
+	}
+	if len(state.Repos) == 0 || len(state.Repos) != len(state.ReposEnd) {
+		return nil, errors.New("В состоянии multi-repo фичи отсутствуют проверенные SHA репозиториев.")
+	}
+	for k := range state.Repos {
+		if _, ok := state.ReposEnd[k]; !ok {
+			return nil, errors.New("В состоянии multi-repo фичи отсутствуют проверенные SHA репозиториев.")
+		}
+	}
+
+	if _, hasRoot := state.Repos[workspace.WorkspaceRepoName]; hasRoot {
+		wsEnd, err := git.Run(ctx, root, "rev-parse", "--verify", "--end-of-options", state.ReposEnd[workspace.WorkspaceRepoName]+"^{commit}")
+		if err != nil {
+			return nil, err
+		}
+		anc1, _ := isAncestor(ctx, git, root, baseFull, wsEnd)
+		anc2, _ := isAncestor(ctx, git, root, wsEnd, source)
+		if !anc1 || !anc2 {
+			return nil, errors.New("Ветка workspace не продолжает проверенный снимок.")
+		}
+		diffArgs := append([]string{"diff", "--name-only", wsEnd, source, "--", "."}, exclusions...)
+		if after, err := git.Run(ctx, root, diffArgs...); err != nil || after != "" {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("В корне workspace код изменился после ревью.")
+		}
+	} else {
+		diffArgs := append([]string{"diff", "--name-only", baseFull, source, "--", "."}, exclusions...)
+		if after, err := git.Run(ctx, root, diffArgs...); err != nil || after != "" {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("В корне workspace есть посторонние коммиты вне артефактов фичи.")
+		}
+	}
+	if touched, err := git.Run(ctx, root, "diff", "--name-only", baseFull, target, "--", folderRel); err != nil || touched != "" {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%s workspace изменила %s после старта фичи.", defaultBranch, folderRel)
+	}
+
+	// Run merge-tree & per-repo verification in parallel across workspace root and all affected child repos.
+	var childNames []string
+	for name := range state.Repos {
+		if name != workspace.WorkspaceRepoName {
+			childNames = append(childNames, name)
+		}
+	}
+	sort.Strings(childNames)
+
+	var (
+		rootTree    string
+		rootErr     error
+		childPlans  = make([]map[string]any, len(childNames))
+		childErrs   = make([]error, len(childNames))
+		childConfl  = make([]string, len(childNames))
+		rootConfl   string
+		wg          sync.WaitGroup
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t, err := mergedTree(ctx, git, root, target, source, "workspace")
+		if err != nil {
+			if strings.Contains(err.Error(), "конфликт") {
+				rootConfl = err.Error()
+			} else {
+				rootErr = err
+			}
+			return
+		}
+		rootTree = t
+	}()
+
+	for i, name := range childNames {
+		wg.Add(1)
+		go func(idx int, repoName string) {
+			defer wg.Done()
+			rs := state.Repos[repoName]
+			info := cfg.Repos[repoName]
+			repoMain := info.MainPath
+			repoWT := workspace.RepoWorktreePath(root, cfg, repoName)
+			repoDefault := info.DefaultBranch
+
+			mb, err := git.Run(ctx, repoMain, "branch", "--show-current")
+			if err != nil {
+				childErrs[idx] = err
+				return
+			}
+			if mb != repoDefault {
+				childErrs[idx] = fmt.Errorf("В основном checkout «%s» (%s) должна быть открыта ветка %s.", repoName, repoMain, repoDefault)
+				return
+			}
+			if err := checkClean(ctx, git, repoMain); err != nil {
+				childErrs[idx] = err
+				return
+			}
+			wb, err := git.Run(ctx, repoWT, "branch", "--show-current")
+			if err != nil {
+				childErrs[idx] = err
+				return
+			}
+			if wb != rs.Branch {
+				childErrs[idx] = fmt.Errorf("Worktree «%s» не на ветке %s.", repoName, rs.Branch)
+				return
+			}
+			if err := checkClean(ctx, git, repoWT); err != nil {
+				childErrs[idx] = err
+				return
+			}
+			rSource, err := git.Run(ctx, repoWT, "rev-parse", "HEAD")
+			if err != nil {
+				childErrs[idx] = err
+				return
+			}
+			rTarget, err := git.Run(ctx, repoMain, "rev-parse", "HEAD")
+			if err != nil {
+				childErrs[idx] = err
+				return
+			}
+			rBase, err := git.Run(ctx, repoWT, "rev-parse", "--verify", "--end-of-options", rs.Base+"^{commit}")
+			if err != nil {
+				childErrs[idx] = err
+				return
+			}
+			rEnd, err := git.Run(ctx, repoWT, "rev-parse", "--verify", "--end-of-options", state.ReposEnd[repoName]+"^{commit}")
+			if err != nil {
+				childErrs[idx] = err
+				return
+			}
+			if anc, err := isAncestor(ctx, git, repoWT, rBase, rTarget); err != nil || !anc {
+				if err != nil {
+					childErrs[idx] = err
+				} else {
+					childErrs[idx] = fmt.Errorf("[%s] Ветка %s не содержит проверенную базу фичи (история переписана).", repoName, repoDefault)
+				}
+				return
+			}
+			if anc, err := isAncestor(ctx, git, repoWT, rBase, rEnd); err != nil || !anc || rEnd != rSource {
+				if err != nil {
+					childErrs[idx] = err
+				} else {
+					childErrs[idx] = fmt.Errorf("[%s] Код изменился после ревью.", repoName)
+				}
+				return
+			}
+			rTree, err := mergedTree(ctx, git, repoWT, rTarget, rSource, repoName)
+			if err != nil {
+				if strings.Contains(err.Error(), "конфликт") {
+					childConfl[idx] = err.Error()
+				} else {
+					childErrs[idx] = err
+				}
+				return
+			}
+			alreadyMerged, _ := isAncestor(ctx, git, repoWT, rSource, rTarget)
+			mc, _ := git.Run(ctx, repoWT, "log", "--oneline", "--no-decorate", rBase+".."+rTarget)
+			ch, _ := git.Run(ctx, repoWT, "diff", "--stat", rTarget+"..."+rSource)
+			childPlans[idx] = map[string]any{
+				"branch":         rs.Branch,
+				"default_branch": repoDefault,
+				"worktree":       repoWT,
+				"main_path":      repoMain,
+				"main":           rTarget,
+				"base":           rBase,
+				"source":         rSource,
+				"end":            rEnd,
+				"tree":           rTree,
+				"has_changes":    !alreadyMerged,
+				"main_commits":   mc,
+				"changes":        ch,
+			}
+		}(i, name)
+	}
+	wg.Wait()
+
+	if rootErr != nil {
+		return nil, rootErr
+	}
+	for _, err := range childErrs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	var conflicts []string
+	if rootConfl != "" {
+		conflicts = append(conflicts, rootConfl)
+	}
+	for _, c := range childConfl {
+		if c != "" {
+			conflicts = append(conflicts, c)
+		}
+	}
+	if len(conflicts) > 0 {
+		return nil, errors.New(strings.Join(conflicts, "\n"))
+	}
+
+	reposPlan := map[string]any{}
+	for i, name := range childNames {
+		reposPlan[name] = childPlans[i]
+	}
+	mainCommits, _ := git.Run(ctx, root, "log", "--oneline", "--no-decorate", baseFull+".."+target)
+	changes, _ := git.Run(ctx, root, "diff", "--stat", target+"..."+source)
+
+	return map[string]any{
+		"workspace":      true,
+		"branch":         branch,
+		"default_branch": defaultBranch,
+		"worktree":       root,
+		"main_path":      mainPath,
+		"main":           target,
+		"base":           baseFull,
+		"source":         source,
+		"end":            state.End,
+		"files":          files,
+		"tree":           rootTree,
+		"main_commits":   mainCommits,
+		"changes":        changes,
+		"repos":          reposPlan,
+	}, nil
+}
+
+func verifyAcceptedArtifacts(root, slug string, state *core.FlowState) (map[string]string, error) {
+	folderRel := filepath.ToSlash(filepath.Join("docs", "features", slug))
+	files := make(map[string]string, 5)
+	for _, name := range []string{"analysis", "spec", "implementation", "review", "summary"} {
+		rel := folderRel + "/" + name + ".md"
+		full := filepath.Join(root, rel)
+		info, err := os.Lstat(full)
+		if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("Проверь %s.", rel)
+		}
+		data, err := os.ReadFile(full)
+		if err != nil || len(strings.TrimSpace(string(data))) == 0 {
+			return nil, fmt.Errorf("Проверь %s.", rel)
+		}
+		dig := core.BytesDigest(data)
+		files[rel] = dig
+		switch name {
+		case "spec":
+			if dig != state.Spec {
+				return nil, fmt.Errorf("%s изменён после приёмки.", rel)
+			}
+		case "implementation":
+			if dig != state.Implementation {
+				return nil, fmt.Errorf("%s изменён после приёмки.", rel)
+			}
+		case "review":
+			if dig != state.Report {
+				return nil, fmt.Errorf("%s изменён после приёмки.", rel)
+			}
+		}
+	}
+	verdict, err := core.Field(filepath.Join(root, folderRel, "review.md"), "Вердикт")
+	if err != nil || verdict != "принято" {
+		return nil, errors.New("Нет приёмки.")
+	}
+	return files, nil
+}
+
+func excludeLiteralArgs(files map[string]string) []string {
+	keys := make([]string, 0, len(files))
+	for k := range files {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = ":(exclude,literal)" + k
+	}
+	return out
+}
+
+func mergeSingleRepo(ctx context.Context, git core.GitRunner, repoMain, slug, source, expectedTree, defaultBranch string) (string, error) {
+	if _, err := git.Run(ctx, repoMain, "merge", "--no-ff", "--no-overwrite-ignore", "-m", fmt.Sprintf("Merge %s into %s", slug, defaultBranch), source); err != nil {
+		if gd, gerr := git.Run(ctx, repoMain, "rev-parse", "--absolute-git-dir"); gerr == nil {
+			if _, serr := os.Stat(filepath.Join(gd, "MERGE_HEAD")); serr == nil {
+				_, _ = git.Run(ctx, repoMain, "merge", "--abort")
+			}
+		}
+		return "", err
+	}
+	res, err := git.Run(ctx, repoMain, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	actualTree, err := git.Run(ctx, repoMain, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return "", err
+	}
+	if actualTree != expectedTree {
+		return "", fmt.Errorf("Итоговое дерево %s отличается от предпросмотра слияния. Worktree сохранён.", defaultBranch)
+	}
+	if err := checkClean(ctx, git, repoMain); err != nil {
+		return "", err
+	}
+	return res, nil
+}
+
+func syncWorkspaceAfterMerge(ctx context.Context, git core.GitRunner, mainPath, slug string) (string, bool, error) {
+	if _, err := workspace.SyncWorkspace(ctx, git, mainPath); err != nil {
+		return "", false, err
+	}
+	var syncPaths []string
+	for _, p := range []string{workspace.ServicesDoc, ".agents/skills"} {
+		if _, err := os.Stat(filepath.Join(mainPath, p)); err == nil {
+			syncPaths = append(syncPaths, p)
+			continue
+		}
+		if tracked, _ := git.Run(ctx, mainPath, "ls-files", "--", p); tracked != "" {
+			syncPaths = append(syncPaths, p)
+		}
+	}
+	if len(syncPaths) == 0 {
+		return "", false, nil
+	}
+	stArgs := append([]string{"status", "--porcelain", "--untracked-files=all", "--"}, syncPaths...)
+	dirty, err := git.Run(ctx, mainPath, stArgs...)
+	if err != nil || dirty == "" {
+		return "", false, err
+	}
+	addArgs := append([]string{"add", "-A", "--"}, syncPaths...)
+	if _, err := git.Run(ctx, mainPath, addArgs...); err != nil {
+		return "", false, err
+	}
+	commitArgs := append([]string{"commit", "-m", fmt.Sprintf("Sync workspace services after %s", slug), "--"}, syncPaths...)
+	stdout, stderr, code, err := git.RunWithEnv(ctx, mainPath, []string{"ORCA_ALLOW_MAIN_COMMIT=1"}, "", commitArgs...)
+	if err != nil || code != 0 {
+		detail := strings.TrimSpace(stderr)
+		if detail == "" {
+			detail = strings.TrimSpace(stdout)
+		}
+		if detail == "" {
+			detail = "Не удалось закоммитить синхронизацию workspace."
+		}
+		return "", false, errors.New(detail)
+	}
+	if err := checkClean(ctx, git, mainPath); err != nil {
+		return "", false, err
+	}
+	head, err := git.Run(ctx, mainPath, "rev-parse", "HEAD")
+	return head, true, err
+}
+
+// Merge executes a confirmed finish plan, committing feature artifacts and merging into main.
+func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState, expectedFingerprint string) (map[string]any, error) {
+	ev := &core.FinishEvent{Slug: slug, Action: "merge", State: state}
+	if err := hctx.Hooks.EmitBeforeFinish(ctx, hctx, ev); err != nil {
+		return nil, err
+	}
+	info, err := Plan(ctx, hctx, slug, state)
+	if err != nil {
+		return nil, err
+	}
+	fp, err := Fingerprint(info)
+	if err != nil {
+		return nil, err
+	}
+	if fp != expectedFingerprint {
+		return nil, errors.New("План изменился. Покажи новый план и запроси подтверждение.")
+	}
+
+	root := resolveClean(hctx.Root)
+	git := hctx.Git
+	mainPath, _ := info["main_path"].(string)
+	filesMap, _ := info["files"].(map[string]string)
+	paths := make([]string, 0, len(filesMap))
+	for k := range filesMap {
+		paths = append(paths, k)
+	}
+	sort.Strings(paths)
+
+	addArgs := append([]string{"add", "--"}, paths...)
+	if _, err := git.Run(ctx, root, addArgs...); err != nil {
+		return nil, err
+	}
+	diffCachedArgs := append([]string{"diff", "--cached", "--name-only", "--"}, paths...)
+	if staged, _ := git.Run(ctx, root, diffCachedArgs...); staged != "" {
+		commitArgs := append([]string{"commit", "--only", "-m", fmt.Sprintf("Record %s feature artifacts", slug), "--"}, paths...)
+		if _, err := git.Run(ctx, root, commitArgs...); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkClean(ctx, git, root); err != nil {
+		return nil, err
+	}
+
+	current, err := Plan(ctx, hctx, slug, state)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"branch", "main_path", "main", "end"} {
+		if current[key] != info[key] {
+			return nil, errors.New("Снимок изменился во время подготовки коммита.")
+		}
+	}
+	if !equalJSON(current["files"], info["files"]) {
+		return nil, errors.New("Снимок изменился во время подготовки коммита.")
+	}
+
+	var result map[string]any
+	if isWS, _ := info["workspace"].(bool); isWS {
+		if !equalJSON(current["repos"], info["repos"]) {
+			return nil, errors.New("Состояние одного из репозиториев изменилось до слияния.")
+		}
+		curRepos, _ := current["repos"].(map[string]any)
+		repoNames := make([]string, 0, len(curRepos))
+		for name := range curRepos {
+			repoNames = append(repoNames, name)
+		}
+		sort.Strings(repoNames)
+
+		mergedRepos := map[string]any{}
+		for _, name := range repoNames {
+			rp, _ := curRepos[name].(map[string]any)
+			rMain, _ := rp["main_path"].(string)
+			rSource, _ := rp["source"].(string)
+			rTree, _ := rp["tree"].(string)
+			rDefault, _ := rp["default_branch"].(string)
+			hasChanges, _ := rp["has_changes"].(bool)
+
+			var commitSHA string
+			if hasChanges {
+				c, merr := mergeSingleRepo(ctx, git, rMain, slug, rSource, rTree, rDefault)
+				if merr != nil {
+					var done []string
+					for dn := range mergedRepos {
+						done = append(done, dn)
+					}
+					sort.Strings(done)
+					note := ""
+					if len(done) > 0 {
+						note = " Уже влиты: " + strings.Join(done, ", ") + "."
+					}
+					return nil, fmt.Errorf("%w%s", merr, note)
+				}
+				commitSHA = c
+			} else {
+				commitSHA, _ = rp["main"].(string)
+			}
+			mergedRepos[name] = map[string]any{
+				"commit":             commitSHA,
+				"source":             rSource,
+				"branch":             rp["branch"],
+				"default_branch":     rDefault,
+				"worktree":           rp["worktree"],
+				"main_path":          rMain,
+				"skipped_no_changes": !hasChanges,
+			}
+		}
+
+		curSource, _ := current["source"].(string)
+		curTree, _ := current["tree"].(string)
+		defBranch, _ := info["default_branch"].(string)
+		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, slug, curSource, curTree, defBranch)
+		if err != nil {
+			return nil, err
+		}
+		syncedCommit, wsSynced, err := syncWorkspaceAfterMerge(ctx, git, mainPath, slug)
+		if err != nil {
+			return nil, err
+		}
+		if syncedCommit != "" {
+			commitSHA = syncedCommit
+		}
+		result = map[string]any{
+			"commit":           commitSHA,
+			"source":           curSource,
+			"branch":           info["branch"],
+			"default_branch":   defBranch,
+			"worktree":         root,
+			"workspace":        true,
+			"workspace_synced": wsSynced,
+			"repos":            mergedRepos,
+		}
+	} else {
+		curSource, _ := current["source"].(string)
+		curTree, _ := current["tree"].(string)
+		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, slug, curSource, curTree, "main")
+		if err != nil {
+			return nil, err
+		}
+		result = map[string]any{
+			"commit":   commitSHA,
+			"source":   curSource,
+			"branch":   info["branch"],
+			"worktree": root,
+		}
+	}
+
+	ev.Result = result
+	if err := hctx.Hooks.EmitAfterFinish(ctx, hctx, ev); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// Cleanup verifies the merge commit in main, removes child worktrees, purges disposable
+// ignored files, and asks Orca to delete the feature worktree and branch.
+func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState, expectedCommit string) (map[string]any, error) {
+	if state == nil || state.Stage != "merged" || expectedCommit == "" || state.Merged == nil {
+		return nil, errors.New("Нужен подтверждённый SHA слияния в main.")
+	}
+	mergedCommit, _ := state.Merged["commit"].(string)
+	if expectedCommit != mergedCommit {
+		return nil, errors.New("Нужен подтверждённый SHA слияния в main.")
+	}
+	root := resolveClean(hctx.Root)
+	git := hctx.Git
+	mergedWT, _ := state.Merged["worktree"].(string)
+	mergedBranch, _ := state.Merged["branch"].(string)
+	mergedSource, _ := state.Merged["source"].(string)
+	curBranch, err := git.Run(ctx, root, "branch", "--show-current")
+	if err != nil {
+		return nil, err
+	}
+	curHead, err := git.Run(ctx, root, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	if resolveClean(mergedWT) != root || curBranch != mergedBranch || curHead != mergedSource {
+		return nil, errors.New("Worktree изменился после слияния.")
+	}
+	defaultBranch, _ := state.Merged["default_branch"].(string)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	if anc, err := isAncestor(ctx, git, root, mergedSource, expectedCommit); err != nil || !anc {
+		return nil, errors.New("Worktree изменился после слияния.")
+	}
+	if anc, err := isAncestor(ctx, git, root, expectedCommit, "refs/heads/"+defaultBranch); err != nil || !anc {
+		return nil, errors.New("Коммит слияния не найден в основной ветке.")
+	}
+
+	showRes, err := hctx.Orca.JSON(ctx, root, "worktree", "show", "--worktree", "path:"+root)
+	if err != nil {
+		return nil, err
+	}
+	wt, _ := showRes["worktree"].(map[string]any)
+	wtPath, _ := wt["path"].(string)
+	wtBranch, _ := wt["branch"].(string)
+	wtID, _ := wt["id"].(string)
+	if resolveClean(wtPath) != root || strings.TrimPrefix(wtBranch, "refs/heads/") != mergedBranch {
+		return nil, errors.New("Orca показала другой worktree.")
+	}
+
+	ev := &core.FinishEvent{Slug: slug, Action: "cleanup", State: state}
+	if err := hctx.Hooks.EmitBeforeFinish(ctx, hctx, ev); err != nil {
+		return nil, err
+	}
+
+	isWS, _ := state.Merged["workspace"].(bool)
+	if isWS || workspace.IsWorkspace(root) {
+		var mergedRepos map[string]map[string]any
+		if rawRepos, ok := state.Merged["repos"].(map[string]any); ok {
+			mergedRepos = make(map[string]map[string]any, len(rawRepos))
+			for k, v := range rawRepos {
+				if m, ok := v.(map[string]any); ok {
+					mergedRepos[k] = m
+				}
+			}
+		}
+		if _, err := workspace.RemoveMountedWorktrees(ctx, git, root, mergedRepos, true); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkClean(ctx, git, root); err != nil {
+		return nil, err
+	}
+	remaining, err := worktree.PurgeDisposableIgnored(ctx, git, root)
+	if err != nil {
+		return nil, err
+	}
+	if len(remaining) > 0 {
+		return nil, fmt.Errorf("В worktree есть игнорируемые файлы (%s). Сохрани их перед удалением. Слияние уже выполнено.", remaining[0])
+	}
+
+	res, err := hctx.Orca.JSON(ctx, root, "worktree", "rm", "--worktree", "id:"+wtID, "--delete-branch")
+	if err != nil {
+		return nil, err
+	}
+	ev.Result = res
+	_ = hctx.Hooks.EmitAfterCleanup(ctx, hctx, ev)
+	return res, nil
+}
+
+func resolveClean(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = filepath.Clean(p)
+	}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		return r
+	}
+	return abs
+}
+
+func equalJSON(a, b any) bool {
+	ja, err1 := json.Marshal(a)
+	jb, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && string(ja) == string(jb)
+}

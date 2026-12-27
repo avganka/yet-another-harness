@@ -1,0 +1,569 @@
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/alexkalmuk/ai-harness/internal/core"
+)
+
+const (
+	ConfigName        = "workspace.json"
+	LocalConfigName   = "workspace.local.json"
+	DefaultReposDir   = "repos"
+	WorkspaceRepoName = "workspace"
+	ServicesDoc       = "docs/workspace-services.md"
+	SkillOwnerMarker  = ".orca-workspace-owner"
+)
+
+var (
+	ServiceProfileFiles = []string{
+		"ARCHITECTURE.md",
+		"AGENTS.md",
+		"CODING_STANDARDS.md",
+		"GLOSSARY.md",
+		"DESIGN.md",
+		".orca-gates.json",
+	}
+	ValidRepoKinds = []string{"frontend", "backend", "service", "auto"}
+	CoreSkillNames = map[string]bool{
+		"builder":      true,
+		"de-slop":      true,
+		"orchestrator": true,
+		"planner":      true,
+		"project-init": true,
+		"researcher":   true,
+		"retro":        true,
+		"reviewer":     true,
+		"test-cull":    true,
+		"ui-design":    true,
+	}
+	frontendPackages = map[string]string{
+		"react":                 "react",
+		"react-dom":             "react",
+		"next":                  "nextjs",
+		"vue":                   "vue",
+		"nuxt":                  "nuxt",
+		"svelte":                "svelte",
+		"@sveltejs/kit":         "sveltekit",
+		"solid-js":              "solid",
+		"astro":                 "astro",
+		"@angular/core":         "angular",
+		"preact":                "preact",
+		"@builder.io/qwik":      "qwik",
+		"lit":                   "lit",
+		"@remix-run/react":      "remix",
+		"react-router":          "react-router",
+		"gatsby":                "gatsby",
+		"vite":                  "vite",
+		"tailwindcss":           "tailwind",
+		"@tailwindcss/vite":     "tailwind",
+		"@tailwindcss/postcss":  "tailwind",
+		"@mui/material":         "mui",
+		"@chakra-ui/react":      "chakra-ui",
+		"antd":                  "antd",
+		"storybook":             "storybook",
+		"@storybook/react":      "storybook",
+		"@storybook/vue3":       "storybook",
+	}
+	browserTestPackages = map[string]string{
+		"playwright":       "playwright",
+		"@playwright/test": "playwright",
+		"cypress":          "cypress",
+	}
+	frontendConfigGlobs = []struct {
+		pattern string
+		tag     string
+	}{
+		{"next.config.*", "nextjs"},
+		{"nuxt.config.*", "nuxt"},
+		{"svelte.config.*", "svelte"},
+		{"astro.config.*", "astro"},
+		{"vite.config.*", "vite"},
+		{"tailwind.config.*", "tailwind"},
+		{"angular.json", "angular"},
+		{"index.html", "html"},
+		{"src/index.html", "html"},
+		{"public/index.html", "html"},
+	}
+	repoNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	shaRe      = regexp.MustCompile(`^[a-f0-9]{7,64}$`)
+	listSplit  = regexp.MustCompile(`[,;]+`)
+)
+
+// RepoEntry describes one repository registered in workspace.json (after local overrides).
+type RepoEntry struct {
+	Name                string   `json:"name"`
+	Path                string   `json:"path"`
+	MainPath            string   `json:"main_path"`
+	DefaultBranch       string   `json:"default_branch"`
+	Kind                string   `json:"kind,omitempty"`
+	RoutineChecks       []string `json:"routine_checks,omitempty"`
+	TimeoutSeconds      int      `json:"timeout_seconds"`
+	PreviewCommand      string   `json:"preview_command,omitempty"`
+	PreviewURL          string   `json:"preview_url,omitempty"`
+	PreviewReadyTimeout int      `json:"preview_ready_timeout,omitempty"`
+	HooksManaged        bool     `json:"hooks_managed,omitempty"`
+}
+
+// Config is the resolved workspace.json + workspace.local.json model.
+type Config struct {
+	ReposDir      string               `json:"repos_dir"`
+	BaseDir       string               `json:"base_dir"`
+	DefaultBranch string               `json:"default_branch"`
+	Repos         map[string]RepoEntry `json:"repos"`
+}
+
+// RepoKindInfo holds frontend/UI detection results for a repository.
+type RepoKindInfo struct {
+	Kind         string   `json:"kind"`
+	IsFrontend   bool     `json:"is_frontend"`
+	KindSource   string   `json:"kind_source"`
+	UIStack      []string `json:"ui_stack"`
+	BrowserTools []string `json:"browser_tools"`
+	HasDesignDoc bool     `json:"has_design_doc"`
+	Signals      []string `json:"signals"`
+}
+
+// ValidateRepoKind validates an optional kind override.
+func ValidateRepoKind(kind string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(kind))
+	if normalized == "" {
+		return "", nil
+	}
+	for _, allowed := range ValidRepoKinds {
+		if normalized == allowed {
+			return normalized, nil
+		}
+	}
+	return "", fmt.Errorf("Недопустимый kind «%s»: ожидается одно из (%s).", kind, strings.Join(ValidRepoKinds, ", "))
+}
+
+// DetectRepoKind detects whether repoPath is a frontend/UI repository from files & package.json.
+func DetectRepoKind(repoPath string, configuredKind string) (RepoKindInfo, error) {
+	override, err := ValidateRepoKind(configuredKind)
+	if err != nil {
+		return RepoKindInfo{}, err
+	}
+	uiStack := []string{}
+	browserTools := []string{}
+	signals := []string{}
+
+	addUnique := func(dst *[]string, val string) {
+		for _, cur := range *dst {
+			if cur == val {
+				return
+			}
+		}
+		*dst = append(*dst, val)
+	}
+
+	hasDesignDoc := isFile(filepath.Join(repoPath, "DESIGN.md"))
+	if hasDesignDoc {
+		addUnique(&signals, "DESIGN.md")
+	}
+
+	pkgFile := filepath.Join(repoPath, "package.json")
+	if data, err := os.ReadFile(pkgFile); err == nil {
+		var pkg map[string]any
+		if json.Unmarshal(data, &pkg) == nil && pkg != nil {
+			deps := map[string]struct{}{}
+			for _, sec := range []string{"dependencies", "devDependencies", "peerDependencies"} {
+				if block, ok := pkg[sec].(map[string]any); ok {
+					for dep := range block {
+						deps[dep] = struct{}{}
+					}
+				}
+			}
+			depNames := make([]string, 0, len(deps))
+			for dep := range deps {
+				depNames = append(depNames, dep)
+			}
+			sort.Strings(depNames)
+			for _, dep := range depNames {
+				if tag, ok := frontendPackages[dep]; ok {
+					addUnique(&uiStack, tag)
+					addUnique(&signals, "package.json:"+dep)
+				} else if strings.HasPrefix(dep, "@radix-ui/") {
+					addUnique(&uiStack, "radix-ui")
+					addUnique(&signals, "package.json:@radix-ui/*")
+				}
+				if tool, ok := browserTestPackages[dep]; ok {
+					addUnique(&browserTools, tool)
+				}
+			}
+		}
+	}
+
+	if isDir(repoPath) {
+		for _, item := range frontendConfigGlobs {
+			matched := false
+			if strings.Contains(item.pattern, "*") {
+				if matches, err := filepath.Glob(filepath.Join(repoPath, item.pattern)); err == nil {
+					for _, m := range matches {
+						if isFile(m) {
+							matched = true
+							break
+						}
+					}
+				}
+			} else {
+				matched = isFile(filepath.Join(repoPath, item.pattern))
+			}
+			if matched {
+				addUnique(&uiStack, item.tag)
+				addUnique(&signals, item.pattern)
+			}
+		}
+	}
+
+	var kind, source string
+	var isFrontend bool
+	if override != "" && override != "auto" {
+		kind = override
+		isFrontend = kind == "frontend"
+		source = "config"
+	} else if len(signals) > 0 {
+		kind = "frontend"
+		isFrontend = true
+		source = "auto"
+	} else {
+		kind = "service"
+		isFrontend = false
+		source = "auto"
+	}
+
+	return RepoKindInfo{
+		Kind:         kind,
+		IsFrontend:   isFrontend,
+		KindSource:   source,
+		UIStack:      uiStack,
+		BrowserTools: browserTools,
+		HasDesignDoc: hasDesignDoc,
+		Signals:      signals,
+	}, nil
+}
+
+// ConfigPath returns <root>/workspace.json.
+func ConfigPath(root string) string {
+	return filepath.Join(root, ConfigName)
+}
+
+// IsWorkspace reports whether root contains a workspace.json file.
+func IsWorkspace(root string) bool {
+	return isFile(ConfigPath(root))
+}
+
+// MainCheckout returns the primary checkout path of the Git repo containing root.
+func MainCheckout(ctx context.Context, git core.GitRunner, root string) (string, error) {
+	raw, err := git.RunRaw(ctx, root, "worktree", "list", "--porcelain", "-z")
+	if err == nil {
+		first := strings.SplitN(raw, "\x00", 2)[0]
+		if strings.HasPrefix(first, "worktree ") {
+			return resolveClean(strings.TrimPrefix(first, "worktree ")), nil
+		}
+	}
+	top, err := git.Run(ctx, root, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return resolveClean(root), nil
+	}
+	return resolveClean(top), nil
+}
+
+func validateReposDir(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "", errors.New("Поле repos_dir в workspace.json должно быть непустой строкой.")
+	}
+	if filepath.IsAbs(value) || value == "." || value == "./" {
+		return "", fmt.Errorf("Недопустимый repos_dir в workspace.json: %s", value)
+	}
+	for _, part := range strings.Split(filepath.ToSlash(value), "/") {
+		if part == ".." {
+			return "", fmt.Errorf("Недопустимый repos_dir в workspace.json: %s", value)
+		}
+	}
+	return strings.Trim(value, "/"), nil
+}
+
+func validateRepoName(name string, allowReserved bool) (string, error) {
+	if !repoNameRe.MatchString(name) {
+		return "", fmt.Errorf("Недопустимое имя репозитория «%s»: используй строчные латинские буквы, цифры, '.', '_' или '-'.", name)
+	}
+	if !allowReserved && name == WorkspaceRepoName {
+		return "", fmt.Errorf("Имя «%s» зарезервировано для корня workspace. Укажи другое имя сервиса (--name).", WorkspaceRepoName)
+	}
+	return name, nil
+}
+
+// LoadConfig loads workspace.json merged with optional workspace.local.json overrides.
+func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, error) {
+	resolvedRoot := resolveClean(root)
+	cfgFile := ConfigPath(resolvedRoot)
+	if !isFile(cfgFile) {
+		return Config{}, fmt.Errorf("Не найден %s в %s.", ConfigName, resolvedRoot)
+	}
+	data, err := os.ReadFile(cfgFile)
+	if err != nil {
+		return Config{}, err
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return Config{}, fmt.Errorf("Неверный формат %s: ожидается JSON-объект.", ConfigName)
+	}
+	reposDirRaw := DefaultReposDir
+	if v, ok := raw["repos_dir"]; ok {
+		s, ok := v.(string)
+		if !ok {
+			return Config{}, errors.New("Поле repos_dir в workspace.json должно быть непустой строкой.")
+		}
+		reposDirRaw = s
+	}
+	reposDir, err := validateReposDir(reposDirRaw)
+	if err != nil {
+		return Config{}, err
+	}
+	rawRepos, ok := raw["repos"].(map[string]any)
+	if raw["repos"] != nil && !ok {
+		return Config{}, fmt.Errorf("Поле repos в %s должно быть объектом.", ConfigName)
+	}
+	if rawRepos == nil {
+		rawRepos = map[string]any{}
+	}
+
+	baseDir, _ := MainCheckout(ctx, git, resolvedRoot)
+	localOverride := map[string]any{}
+	for _, candidate := range []string{filepath.Join(resolvedRoot, LocalConfigName), filepath.Join(baseDir, LocalConfigName)} {
+		if isFile(candidate) {
+			if ldata, lerr := os.ReadFile(candidate); lerr == nil {
+				var loaded map[string]any
+				if json.Unmarshal(ldata, &loaded) == nil && loaded != nil {
+					if nested, ok := loaded["repos"].(map[string]any); ok {
+						localOverride = nested
+					} else {
+						localOverride = loaded
+					}
+				}
+			}
+			break
+		}
+	}
+
+	repos := make(map[string]RepoEntry, len(rawRepos))
+	for name, entryVal := range rawRepos {
+		if _, err := validateRepoName(name, false); err != nil {
+			return Config{}, err
+		}
+		var entry map[string]any
+		switch v := entryVal.(type) {
+		case string:
+			entry = map[string]any{"path": v}
+		case map[string]any:
+			entry = make(map[string]any, len(v))
+			for k, val := range v {
+				entry[k] = val
+			}
+		default:
+			return Config{}, fmt.Errorf("Для репозитория «%s» в %s нужен параметр path.", name, ConfigName)
+		}
+		if ov, exists := localOverride[name]; exists {
+			switch ovVal := ov.(type) {
+			case map[string]any:
+				for k, val := range ovVal {
+					entry[k] = val
+				}
+			case string:
+				entry["path"] = ovVal
+			}
+		}
+		pathStr, _ := entry["path"].(string)
+		if strings.TrimSpace(pathStr) == "" {
+			return Config{}, fmt.Errorf("Для репозитория «%s» в %s нужен параметр path.", name, ConfigName)
+		}
+		expanded := expandUser(pathStr)
+		var mainPath string
+		if filepath.IsAbs(expanded) {
+			mainPath = resolveClean(expanded)
+		} else {
+			mainPath = resolveClean(filepath.Join(baseDir, expanded))
+		}
+		defBranch := "main"
+		if v, ok := entry["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
+			defBranch = strings.TrimSpace(v)
+		}
+		kindStr, _ := entry["kind"].(string)
+		kind, err := ValidateRepoKind(kindStr)
+		if err != nil {
+			return Config{}, err
+		}
+		timeout := 120
+		if f, ok := entry["timeout_seconds"].(float64); ok && int(f) > 0 {
+			timeout = int(f)
+		}
+		var checks []string
+		if arr, ok := entry["routine_checks"].([]any); ok {
+			for _, item := range arr {
+				if s, ok := item.(string); ok {
+					checks = append(checks, s)
+				}
+			}
+		}
+		previewCmd, _ := entry["preview_command"].(string)
+		previewURL, _ := entry["preview_url"].(string)
+		previewTimeout := 0
+		if f, ok := entry["preview_ready_timeout"].(float64); ok && int(f) > 0 {
+			previewTimeout = int(f)
+		}
+		hooksManaged, _ := entry["hooks_managed"].(bool)
+
+		repos[name] = RepoEntry{
+			Name:                name,
+			Path:                pathStr,
+			MainPath:            mainPath,
+			DefaultBranch:       defBranch,
+			Kind:                kind,
+			RoutineChecks:       checks,
+			TimeoutSeconds:      timeout,
+			PreviewCommand:      previewCmd,
+			PreviewURL:          previewURL,
+			PreviewReadyTimeout: previewTimeout,
+			HooksManaged:        hooksManaged,
+		}
+	}
+
+	wsDefaultBranch := "main"
+	if v, ok := raw["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
+		wsDefaultBranch = strings.TrimSpace(v)
+	}
+	return Config{
+		ReposDir:      reposDir,
+		BaseDir:       baseDir,
+		DefaultBranch: wsDefaultBranch,
+		Repos:         repos,
+	}, nil
+}
+
+// RepoWorktreePath returns the checkout directory inside the workspace for a repo name.
+func RepoWorktreePath(root string, cfg Config, name string) string {
+	if name == WorkspaceRepoName {
+		return resolveClean(root)
+	}
+	return resolveClean(filepath.Join(root, cfg.ReposDir, name))
+}
+
+// ParseAffectedRepos parses comma/semicolon-separated repo names from spec.md.
+func ParseAffectedRepos(value string, cfg *Config) ([]string, error) {
+	parts := listSplit.Split(value, -1)
+	var seen []string
+	seenSet := map[string]bool{}
+	for _, raw := range parts {
+		name := strings.Trim(strings.TrimSpace(raw), "`")
+		if name == "" {
+			continue
+		}
+		if _, err := validateRepoName(name, true); err != nil {
+			return nil, err
+		}
+		if cfg != nil && name != WorkspaceRepoName {
+			if _, ok := cfg.Repos[name]; !ok {
+				known := make([]string, 0, len(cfg.Repos)+1)
+				for k := range cfg.Repos {
+					known = append(known, k)
+				}
+				known = append(known, WorkspaceRepoName)
+				sort.Strings(known)
+				return nil, fmt.Errorf("Репозиторий «%s» не найден в %s. Доступны: %s.", name, ConfigName, strings.Join(known, ", "))
+			}
+		}
+		if !seenSet[name] {
+			seenSet[name] = true
+			seen = append(seen, name)
+		}
+	}
+	if len(seen) == 0 {
+		return nil, errors.New("Укажи хотя бы один репозиторий в поле «Затронутые репозитории».")
+	}
+	return seen, nil
+}
+
+// ParseRepoSHAs parses "repo-a:<sha>, repo-b:<sha>" into a map.
+func ParseRepoSHAs(value string) (map[string]string, error) {
+	parts := listSplit.Split(value, -1)
+	result := map[string]string{}
+	for _, raw := range parts {
+		item := strings.Trim(strings.TrimSpace(raw), "`")
+		if item == "" {
+			continue
+		}
+		idx := strings.Index(item, ":")
+		if idx < 0 {
+			return nil, fmt.Errorf("Ожидался формат «репозиторий:SHA» в «Итоговый SHA кода», получено: %s", item)
+		}
+		name := strings.Trim(strings.TrimSpace(item[:idx]), "`")
+		sha := strings.Trim(strings.TrimSpace(item[idx+1:]), "`")
+		if _, err := validateRepoName(name, true); err != nil {
+			return nil, err
+		}
+		if !shaRe.MatchString(sha) {
+			return nil, fmt.Errorf("Некорректный SHA для «%s»: %s", name, sha)
+		}
+		if _, dup := result[name]; dup {
+			return nil, fmt.Errorf("Дублирующийся репозиторий «%s» в «Итоговый SHA кода».", name)
+		}
+		result[name] = sha
+	}
+	if len(result) == 0 {
+		return nil, errors.New("Поле «Итоговый SHA кода» должно содержать пары repo:SHA.")
+	}
+	return result, nil
+}
+
+// FormatRepoSHAs formats {repo: sha} in deterministic sorted order.
+func FormatRepoSHAs(mapping map[string]string) string {
+	names := make([]string, 0, len(mapping))
+	for name := range mapping {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, len(names))
+	for i, name := range names {
+		parts[i] = name + ":" + mapping[name]
+	}
+	return strings.Join(parts, ", ")
+}
+
+func isFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+func resolveClean(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = filepath.Clean(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
+func expandUser(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}

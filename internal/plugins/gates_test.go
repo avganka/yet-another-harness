@@ -1,0 +1,337 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/workspace"
+)
+
+func initRepo(t *testing.T, dir string, files map[string]string) (string, string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := git.Run(ctx, dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for rel, content := range files {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := git.Run(ctx, dir, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "init"); err != nil {
+		t.Fatal(err)
+	}
+	sha, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, sha
+}
+
+func commitFile(t *testing.T, dir, rel, content, msg string) string {
+	t.Helper()
+	full := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	if _, err := git.Run(ctx, dir, "add", rel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", msg); err != nil {
+		t.Fatal(err)
+	}
+	sha, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha
+}
+
+func TestSecretsGateCases(t *testing.T) {
+	dir, base := initRepo(t, t.TempDir(), map[string]string{"app.go": "package app\n"})
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+
+	// .env.example with allowed fake token passes.
+	end1 := commitFile(t, dir, ".env.example", "AWS=AKIA1234567890ABCDEF # gate:allow-secret\n", "example")
+	if err := CheckSecrets(ctx, git, dir, base, end1); err != nil {
+		t.Fatalf("expected clean .env.example to pass, got %v", err)
+	}
+
+	// Real secret fails.
+	end2 := commitFile(t, dir, "leak.txt", "token=AKIA1234567890ABCDEF\n", "leak")
+	if err := CheckSecrets(ctx, git, dir, end1, end2); err == nil || !strings.Contains(err.Error(), "AWS access key") {
+		t.Fatalf("expected AWS secret failure, got %v", err)
+	}
+
+	// Forbidden .env file fails.
+	end3 := commitFile(t, dir, ".env.local", "FOO=bar\n", "env")
+	if err := CheckSecrets(ctx, git, dir, end2, end3); err == nil || !strings.Contains(err.Error(), ".env.local") {
+		t.Fatalf("expected forbidden .env.local failure, got %v", err)
+	}
+}
+
+func TestWriteZonesBuilderAndReviewer(t *testing.T) {
+	dir, base := initRepo(t, t.TempDir(), map[string]string{
+		"docs/features/demo/spec.md": "- Ревизия — 1\n",
+		"src/app.go":                 "package app\n",
+	})
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	scope := core.NewSingleRepoScope(dir, "main")
+
+	specDigest, _, _ := core.FileDigest(filepath.Join(dir, "docs/features/demo/spec.md"))
+	state := &core.FlowState{
+		ZoneDigests: map[string]string{"docs/features/demo/spec.md": specDigest},
+	}
+
+	endClean := commitFile(t, dir, "src/app.go", "package app\n// ok\n", "code")
+	if err := CheckWriteZones(ctx, git, scope, "demo", "builder", state, nil, base, endClean); err != nil {
+		t.Fatalf("expected clean builder zone, got %v", err)
+	}
+
+	// Builder modifying spec.md fails.
+	endBad := commitFile(t, dir, "docs/features/demo/spec.md", "- Ревизия — 2\n", "tamper")
+	if err := CheckWriteZones(ctx, git, scope, "demo", "builder", state, nil, base, endBad); err == nil {
+		t.Fatalf("expected builder write-zone violation")
+	}
+
+	// Reviewer dirtying code fails.
+	if err := os.WriteFile(filepath.Join(dir, "src/app.go"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWriteZones(ctx, git, scope, "demo", "reviewer", &core.FlowState{}, nil, base, endBad); err == nil {
+		t.Fatalf("expected reviewer dirty code violation")
+	}
+}
+
+func TestProjectGateAndExternalShellHooks(t *testing.T) {
+	dir, base := initRepo(t, t.TempDir(), map[string]string{"app.go": "package app\n"})
+	end := commitFile(t, dir, "app.go", "package app\n// v2\n", "v2")
+
+	// Write .orca-gates.json with routine check + external hooks (one appending prompt, one failing on warn, one failing hard).
+	hookScript := filepath.Join(dir, "check.sh")
+	scriptBody := `#!/usr/bin/env bash
+input=$(cat)
+echo "$input" > hook-stdin.json
+echo '{"warnings":["custom warning"],"prompt_append":"EXTRA HOOK CONTEXT"}'
+`
+	if err := os.WriteFile(hookScript, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgRaw := `{
+		"routine_checks": ["true"],
+		"timeout_seconds": 30,
+		"hooks": {
+			"validate_done": [
+				{"matcher": "builder", "command": "./check.sh", "timeout": 10},
+				{"matcher": "builder", "command": "echo warn-err >&2; exit 1", "on_error": "warn"}
+			],
+			"prompt_dynamic": [
+				{"matcher": "builder", "command": "./check.sh"}
+			]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, ".orca-gates.json"), []byte(cfgRaw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hctx := core.NewContext(dir, core.NewExecGitRunner(), nil, core.NewSingleRepoScope(dir, "main"), nil, cfg)
+	if err := hctx.Register(NewProjectGatesPlugin()); err != nil {
+		t.Fatal(err)
+	}
+
+	ev := &core.TransitionEvent{
+		Slug:      "demo",
+		Action:    "done",
+		FromStage: "building",
+		Role:      "builder",
+		BaseSHA:   base,
+		EndSHA:    end,
+		State:     &core.FlowState{Fixes: 1},
+	}
+	if err := hctx.Hooks.EmitValidateDone(context.Background(), hctx, ev); err != nil {
+		t.Fatalf("EmitValidateDone failed: %v", err)
+	}
+	if len(ev.Warnings) < 2 {
+		t.Fatalf("expected warnings from stdout json + warn-mode failing hook, got %v", ev.Warnings)
+	}
+	if len(ev.PromptAppends) != 1 || ev.PromptAppends[0] != "EXTRA HOOK CONTEXT" {
+		t.Fatalf("expected prompt_append captured, got %v", ev.PromptAppends)
+	}
+	stdinBytes, err := os.ReadFile(filepath.Join(dir, "hook-stdin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(stdinBytes, &sent); err != nil || sent["slug"] != "demo" || sent["event"] != "validate_done" {
+		t.Fatalf("unexpected JSON stdin payload: %s", string(stdinBytes))
+	}
+
+	// Verify prompt_dynamic external hook injects PromptSection.
+	pev := &core.PromptEvent{Role: "builder", Slug: "demo", Root: dir}
+	if err := hctx.Hooks.EmitPromptDynamic(context.Background(), hctx, pev); err != nil {
+		t.Fatalf("EmitPromptDynamic failed: %v", err)
+	}
+	if len(pev.DynamicSections) != 1 || pev.DynamicSections[0].Content != "EXTRA HOOK CONTEXT" {
+		t.Fatalf("expected dynamic prompt section from external hook, got %+v", pev.DynamicSections)
+	}
+}
+
+func TestReviewPolicyAndRepeatedRejection(t *testing.T) {
+	dir := t.TempDir()
+	specPath := filepath.Join(dir, "spec.md")
+	reportPath := filepath.Join(dir, "review.md")
+
+	spec := "# Spec\n- Ревизия — 1\n\n## Критерии приёмки\n- экспорт CSV работает\n- экранируются кавычки\n"
+	report := `# Review
+- Ревизия spec.md — 1
+- Базовый SHA всей фичи — aaa1111
+- Итоговый SHA кода — bbb2222
+- Вердикт — нужны правки
+
+## Spec
+- spec.md:5 — проверено → выполнено
+- spec.md:6 — кавычки не экранируются в файле csv.go:42
+- Итог Spec — нужны правки по экранированию кавычек
+
+## Standards
+- Итог Standards — замечаний нет
+`
+	_ = os.WriteFile(specPath, []byte(spec), 0o644)
+	_ = os.WriteFile(reportPath, []byte(report), 0o644)
+
+	if err := CheckReview(reportPath, specPath); err != nil {
+		t.Fatalf("CheckReview failed: %v", err)
+	}
+	issues1, err := ExtractReviewIssues(reportPath)
+	if err != nil || len(issues1) != 1 {
+		t.Fatalf("expected 1 issue, got %v (err=%v)", issues1, err)
+	}
+	// Rephrased with different line number still counts as repeated rejection.
+	report2 := strings.ReplaceAll(report, "csv.go:42", "csv.go:88")
+	_ = os.WriteFile(reportPath, []byte(report2), 0o644)
+	issues2, _ := ExtractReviewIssues(reportPath)
+	if !IsRepeatedRejection(issues1, issues2) {
+		t.Fatalf("expected repeated rejection to be detected: %v vs %v", issues1, issues2)
+	}
+}
+
+func TestFSObservationWorkspaceAndSingle(t *testing.T) {
+	base := t.TempDir()
+	wsDir, _ := initRepo(t, filepath.Join(base, "ws"), map[string]string{"README.md": "ws\n"})
+	apiDir, _ := initRepo(t, filepath.Join(base, "api"), map[string]string{"internal/handler.go": "package internal\n"})
+	webDir, _ := initRepo(t, filepath.Join(base, "web"), map[string]string{"src/App.tsx": "export default 1\n"})
+
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	_, _, _, _ = workspace.InitWorkspaceFile(wsDir, false)
+	_, _ = workspace.AddRepo(ctx, git, wsDir, apiDir, workspace.AddRepoOptions{})
+	_, _ = workspace.AddRepo(ctx, git, wsDir, webDir, workspace.AddRepoOptions{})
+	_, _ = git.Run(ctx, wsDir, "add", ".")
+	_, _ = git.Run(ctx, wsDir, "commit", "-m", "ws")
+
+	reposState, roHeads, err := workspace.EnsureFeatureWorktrees(ctx, git, wsDir, "demo", []string{"api", "web"}, "feature/demo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsCfg, err := workspace.LoadConfig(ctx, git, wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := workspace.NewWorkspaceRepoScope(wsDir, wsCfg)
+	hctx := core.NewContext(wsDir, git, nil, scope, nil, core.DefaultGateConfig())
+	if err := hctx.Register(NewFSObservationPlugin()); err != nil {
+		t.Fatal(err)
+	}
+
+	implFile := filepath.Join(wsDir, "docs/features/demo/implementation.md")
+	_ = os.MkdirAll(filepath.Dir(implFile), 0o755)
+	ev := &core.TransitionEvent{
+		Slug:      "demo",
+		FromStage: "building",
+		State:     &core.FlowState{Repos: reposState, ReadonlyHeads: roHeads},
+	}
+
+	// Missing section fails in workspace mode.
+	_ = os.WriteFile(implFile, []byte("# Impl\n"), 0o644)
+	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err == nil || !strings.Contains(err.Error(), "fs-observation") {
+		t.Fatalf("expected fs-observation missing section error, got %v", err)
+	}
+
+	// Only covering api fails because web is also affected.
+	_ = os.WriteFile(implFile, []byte("## Проверенные файлы и контракты\n- `api:internal/handler.go` — контракт API\n"), 0o644)
+	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err == nil || !strings.Contains(err.Error(), "web") {
+		t.Fatalf("expected uncovered repo web error, got %v", err)
+	}
+
+	// Covering both api and web with real files passes!
+	_ = os.WriteFile(implFile, []byte("## Проверенные файлы и контракты\n- `api:internal/handler.go` — контракт\n- `repos/web/src/App.tsx` — UI компонент\n"), 0o644)
+	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err != nil {
+		t.Fatalf("expected fs-observation to pass, got %v", err)
+	}
+}
+
+func TestTelemetryPluginAppendsJSONL(t *testing.T) {
+	dir, _ := initRepo(t, t.TempDir(), map[string]string{"a.txt": "1\n"})
+	git := core.NewExecGitRunner()
+	hctx := core.NewContext(dir, git, nil, core.NewSingleRepoScope(dir, "main"), nil, core.DefaultGateConfig())
+	hctx.Now = func() time.Time { return time.Unix(1700000000, 0) }
+	if err := hctx.Register(NewTelemetryPlugin()); err != nil {
+		t.Fatal(err)
+	}
+
+	err := hctx.Hooks.EmitAfterTransition(context.Background(), hctx, &core.TransitionEvent{
+		Slug:      "demo",
+		NextStage: "accepted",
+		State:     &core.FlowState{Fixes: 1, Fallbacks: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commonDir, _ := core.GitCommonDir(context.Background(), git, dir)
+	data, err := os.ReadFile(filepath.Join(commonDir, "orca-metrics.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &row); err != nil {
+		t.Fatal(err)
+	}
+	if row["slug"] != "demo" || row["event"] != "accepted" || row["fixes"] != float64(1) || row["fallbacks"] != float64(2) {
+		t.Fatalf("unexpected telemetry row: %v", row)
+	}
+}
