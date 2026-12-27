@@ -29,6 +29,7 @@ type Context struct {
 	Root     string
 	Git      GitRunner
 	Orca     OrcaClient
+	Runtime  Runtime
 	Scope    RepoScope
 	Store    StateStore
 	Config   GateConfig

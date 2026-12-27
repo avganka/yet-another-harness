@@ -128,15 +128,22 @@ func (p *PromptCorePlugin) addStaticInstructions(_ context.Context, hctx *core.C
 	return nil
 }
 
-func (p *PromptCorePlugin) addDynamicRoutingAndTask(_ context.Context, _ *core.Context, ev *core.PromptEvent) error {
+func (p *PromptCorePlugin) addDynamicRoutingAndTask(_ context.Context, hctx *core.Context, ev *core.PromptEvent) error {
 	bin := p.BinaryName
 	if bin == "" {
 		bin = "orca-flow"
 	}
 	var meta strings.Builder
 	meta.WriteString(fmt.Sprintf("Текущий slug фичи: `%s` (везде в инструкциях подставляй `%s` вместо `<slug>`, папка артефактов `docs/features/%s/`).", ev.Slug, ev.Slug, ev.Slug))
+	if hctx != nil && hctx.Runtime != nil && hctx.Runtime.Name() != "orca" {
+		meta.WriteString(fmt.Sprintf("\nАктивный рантайм: `%s` (автономный режим без Orca: worktree через `git worktree`, синхронный запуск ролей или ручной handoff).", hctx.Runtime.Name()))
+	}
 	if ev.Role == "planner" {
-		flowPrefix := core.ShellJoin([]string{bin, "flow", ev.Slug})
+		flowArgs := []string{bin, "flow", ev.Slug}
+		if hctx != nil && hctx.Runtime != nil && hctx.Runtime.Name() != "orca" {
+			flowArgs = append(flowArgs, "--runtime", hctx.Runtime.Name())
+		}
+		flowPrefix := core.ShellJoin(flowArgs)
 		askPrefix := core.ShellJoin([]string{bin, "ask", "--"})
 		confirmPrefix := core.ShellJoin([]string{bin, "ask", "--confirm"})
 		meta.WriteString(fmt.Sprintf("\nПрефикс ASK — %s. Префикс CONFIRM — %s. Префикс FLOW — %s. Координируй роли через него.", askPrefix, confirmPrefix, flowPrefix))

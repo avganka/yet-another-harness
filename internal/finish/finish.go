@@ -854,16 +854,28 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 		return nil, errors.New("Коммит слияния не найден в основной ветке.")
 	}
 
-	showRes, err := hctx.Orca.JSON(ctx, root, "worktree", "show", "--worktree", "path:"+root)
-	if err != nil {
-		return nil, err
-	}
-	wt, _ := showRes["worktree"].(map[string]any)
-	wtPath, _ := wt["path"].(string)
-	wtBranch, _ := wt["branch"].(string)
-	wtID, _ := wt["id"].(string)
-	if resolveClean(wtPath) != root || strings.TrimPrefix(wtBranch, "refs/heads/") != mergedBranch {
-		return nil, errors.New("Orca показала другой worktree.")
+	var wtInfo core.WorktreeInfo
+	if hctx.Runtime != nil {
+		wtInfo, err = hctx.Runtime.ShowWorktree(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		if resolveClean(wtInfo.Path) != root || strings.TrimPrefix(wtInfo.Branch, "refs/heads/") != mergedBranch {
+			return nil, errors.New("Рантайм показал другой worktree.")
+		}
+	} else {
+		showRes, err := hctx.Orca.JSON(ctx, root, "worktree", "show", "--worktree", "path:"+root)
+		if err != nil {
+			return nil, err
+		}
+		wt, _ := showRes["worktree"].(map[string]any)
+		wtPath, _ := wt["path"].(string)
+		wtBranch, _ := wt["branch"].(string)
+		wtID, _ := wt["id"].(string)
+		if resolveClean(wtPath) != root || strings.TrimPrefix(wtBranch, "refs/heads/") != mergedBranch {
+			return nil, errors.New("Orca показала другой worktree.")
+		}
+		wtInfo = core.WorktreeInfo{ID: wtID, Path: resolveClean(wtPath), Branch: strings.TrimPrefix(wtBranch, "refs/heads/")}
 	}
 
 	ev := &core.FinishEvent{Slug: slug, Action: "cleanup", State: state}
@@ -897,7 +909,12 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 		return nil, fmt.Errorf("В worktree есть игнорируемые файлы (%s). Сохрани их перед удалением. Слияние уже выполнено.", remaining[0])
 	}
 
-	res, err := hctx.Orca.JSON(ctx, root, "worktree", "rm", "--worktree", "id:"+wtID, "--delete-branch")
+	var res map[string]any
+	if hctx.Runtime != nil {
+		res, err = hctx.Runtime.RemoveWorktree(ctx, root, wtInfo, true)
+	} else {
+		res, err = hctx.Orca.JSON(ctx, root, "worktree", "rm", "--worktree", "id:"+wtInfo.ID, "--delete-branch")
+	}
 	if err != nil {
 		return nil, err
 	}

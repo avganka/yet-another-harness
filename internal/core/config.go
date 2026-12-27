@@ -23,6 +23,8 @@ type GateConfig struct {
 	TimeoutSeconds    int                          `json:"timeout_seconds,omitempty"`
 	FreshBuilderOnFix string                       `json:"fresh_builder_on_fix,omitempty"` // "auto" | "always" | "never"
 	FSObservation     string                       `json:"fs_observation,omitempty"`       // "workspace" | "always" | "off"
+	Runtime           string                       `json:"runtime,omitempty"`              // "auto" | "orca" | "opencode" | "codex" | "claude" | "manual"
+	RuntimeModels     map[string]string            `json:"runtime_models,omitempty"`       // optional per-role model override for CLI runtimes
 	Hooks             map[string][]ShellHookConfig `json:"hooks,omitempty"`
 	HasRoutineChecks  bool                         `json:"-"`
 	HasTimeoutSeconds bool                         `json:"-"`
@@ -34,6 +36,7 @@ func DefaultGateConfig() GateConfig {
 		TimeoutSeconds:    120,
 		FreshBuilderOnFix: "auto",
 		FSObservation:     "workspace",
+		Runtime:           "auto",
 	}
 }
 

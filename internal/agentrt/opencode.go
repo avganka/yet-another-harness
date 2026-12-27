@@ -1,0 +1,152 @@
+package agentrt
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/alexkalmuk/ai-harness/internal/core"
+)
+
+// OpenCodeRuntime runs roles via the native `opencode run` CLI with pure git worktrees,
+// native OpenCode session resume (`--session`), `--title`, `--file`, and `--auto`.
+// Orca-exclusive features (multi-provider quota API, embedded browser) are not required.
+type OpenCodeRuntime struct {
+	gitWorktreeManager
+	Bin  string
+	Exec CommandExecFunc
+}
+
+func NewOpenCodeRuntime(git core.GitRunner) *OpenCodeRuntime {
+	if git == nil {
+		git = core.NewExecGitRunner()
+	}
+	bin := strings.TrimSpace(os.Getenv("ORCA_FLOW_OPENCODE_BIN"))
+	if bin == "" {
+		bin = "opencode"
+	}
+	return &OpenCodeRuntime{
+		gitWorktreeManager: gitWorktreeManager{git: git, runtimeName: "opencode"},
+		Bin:                bin,
+		Exec:               defaultCommandExec,
+	}
+}
+
+func (r *OpenCodeRuntime) Name() string { return "opencode" }
+
+func (r *OpenCodeRuntime) Capabilities() core.Capabilities {
+	return core.Capabilities{
+		InteractiveChats: false,
+		QuotaSelection:   false,
+		EmbeddedBrowser:  false,
+		NativeResume:     true,
+		HeadlessDispatch: true,
+		ManagedWorktrees: false,
+	}
+}
+
+func (r *OpenCodeRuntime) FindPlannerSession(_ context.Context, _, _ string) (string, error) {
+	return "opencode-local", nil
+}
+
+func (r *OpenCodeRuntime) NotifyPlanner(ctx context.Context, root, slug, _, message string) error {
+	return appendLocalEvent(ctx, r.git, root, slug, message, os.Stderr)
+}
+
+func (r *OpenCodeRuntime) DispatchRole(
+	ctx context.Context,
+	hctx *core.Context,
+	req core.DispatchRequest,
+	buildPrompt func(reuse bool) (string, error),
+) (core.DispatchResult, error) {
+	bin := r.Bin
+	if _, err := exec.LookPath(bin); err != nil && r.Exec == nil {
+		return core.DispatchResult{}, fmt.Errorf("OpenCode CLI (%s) не найден в PATH.", bin)
+	}
+	execFn := r.Exec
+	if execFn == nil {
+		execFn = defaultCommandExec
+	}
+
+	sessionKey := fmt.Sprintf("opencode:%s:%s", req.Role, req.Slug)
+	prevSession := loadCLISession(ctx, r.git, req.Worktree.Path, sessionKey)
+	reuse := prevSession != "" && !req.Fresh && !req.Fallback
+
+	prompt, err := buildPrompt(reuse)
+	if err != nil {
+		return core.DispatchResult{}, err
+	}
+	promptFile, err := writePromptArtifact(ctx, r.git, req.Worktree.Path, req.Slug, req.Role, prompt)
+	if err != nil {
+		return core.DispatchResult{}, err
+	}
+
+	args := []string{"run", "--format", "json", "--title", req.Title, "--file", promptFile}
+	if reuse {
+		args = append(args, "--session", prevSession)
+	}
+	if model := resolveRuntimeModel(hctx.Config, req.Role, "ORCA_FLOW_OPENCODE_MODEL"); model != "" {
+		args = append(args, "--model", model)
+	}
+	if req.Dispatched && os.Getenv("ORCA_FLOW_OPENCODE_AUTO") != "0" {
+		args = append(args, "--auto")
+	}
+	args = append(args, fmt.Sprintf("Выполни инструкции роли %s из прикреплённого файла %s.", req.Role, promptFile))
+
+	stdout, stderr, err := execFn(ctx, req.Worktree.Path, bin, args, "")
+	if err != nil {
+		detail := strings.TrimSpace(stderr)
+		if detail == "" {
+			detail = strings.TrimSpace(stdout)
+		}
+		return core.DispatchResult{}, fmt.Errorf("opencode run (%s) завершился с ошибкой: %w\n%s", req.Role, err, detail)
+	}
+
+	sid := extractJSONSessionID(stdout)
+	if sid == "" {
+		sid = prevSession
+	}
+	if sid != "" {
+		saveCLISession(ctx, r.git, req.Worktree.Path, sessionKey, sid)
+	}
+
+	res := core.DispatchResult{
+		SessionID:      sid,
+		Reused:         reuse,
+		RequestedModel: resolveRuntimeModel(hctx.Config, req.Role, "ORCA_FLOW_OPENCODE_MODEL"),
+		Delivery:       "completed",
+		PromptFile:     promptFile,
+		FreshContext:   prevSession != "" && !reuse && req.Fresh,
+		Output:         trimOutputTail(stdout, 2000),
+	}
+	if prevSession != "" && !reuse {
+		res.ArchivedID = prevSession
+	}
+	return res, nil
+}
+
+func (r *OpenCodeRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {
+	return openSystemBrowser(url)
+}
+
+func resolveRuntimeModel(cfg core.GateConfig, roleName, envVar string) string {
+	if v := strings.TrimSpace(os.Getenv(envVar)); v != "" {
+		return v
+	}
+	if cfg.RuntimeModels != nil {
+		if v := strings.TrimSpace(cfg.RuntimeModels[roleName]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func trimOutputTail(s string, maxChars int) string {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) <= maxChars {
+		return trimmed
+	}
+	return trimmed[len(trimmed)-maxChars:]
+}

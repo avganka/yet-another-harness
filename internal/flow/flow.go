@@ -99,7 +99,11 @@ func Transition(
 		default:
 			return errors.New("Превью доступно после сборки Builder (на этапах ready, accepted и при разборе правок).")
 		}
-		res, err := preview.Start(ctx, hctx.Git, hctx.Orca, hctx.Root, slug, state, arg, true)
+		var openFn preview.OpenBrowserFunc
+		if hctx.Runtime != nil {
+			openFn = hctx.Runtime.OpenPreview
+		}
+		res, err := preview.Start(ctx, hctx.Git, hctx.Orca, hctx.Root, slug, state, arg, true, openFn)
 		if err != nil {
 			return err
 		}
@@ -372,6 +376,9 @@ func handleCompletion(
 		"[Orca flow] %s — %s%s, исправлений %d/3.%s Сверь status и выполни инструкции Planner для этого события. Это служебное сообщение, оно не даёт согласия пользователя.",
 		slug, nextEvent, note, count, escalation,
 	)
+	if hctx.Runtime != nil {
+		return hctx.Runtime.NotifyPlanner(ctx, hctx.Root, slug, state.Planner, msg)
+	}
 	_, err := hctx.Orca.JSON(ctx, hctx.Root, "agent", "send", "orca_session_id:"+state.Planner, "--text", msg)
 	return err
 }
@@ -595,18 +602,26 @@ func handleDispatch(
 		return fmt.Errorf("Неизвестное действие flow: %s.", action)
 	}
 
-	listing, err := hctx.Orca.JSON(ctx, hctx.Root, "agent", "list", "--worktree", "path:"+hctx.Root)
-	if err != nil {
-		return err
+	var plannerSID string
+	if hctx.Runtime != nil {
+		plannerSID, err = hctx.Runtime.FindPlannerSession(ctx, hctx.Root, slug)
+		if err != nil {
+			return err
+		}
+	} else {
+		listing, err := hctx.Orca.JSON(ctx, hctx.Root, "agent", "list", "--worktree", "path:"+hctx.Root)
+		if err != nil {
+			return err
+		}
+		planner, err := role.RoleChat(listing, "planner", slug, "")
+		if err != nil {
+			return err
+		}
+		if planner == nil {
+			return errors.New("Не найден чат Planner.")
+		}
+		plannerSID, _ = planner["orcaSessionId"].(string)
 	}
-	planner, err := role.RoleChat(listing, "planner", slug, "")
-	if err != nil {
-		return err
-	}
-	if planner == nil {
-		return errors.New("Не найден чат Planner.")
-	}
-	plannerSID, _ := planner["orcaSessionId"].(string)
 
 	if action == "build" {
 		state.Approved = ""
@@ -721,7 +736,11 @@ func buildDispatchTask(hctx *core.Context, opts Options, nextStage, targetRole, 
 	if bin == "" {
 		bin = "orca-flow"
 	}
-	callback := core.ShellJoin([]string{bin, "flow", opts.Slug})
+	cbParts := []string{bin, "flow", opts.Slug}
+	if hctx.Runtime != nil && hctx.Runtime.Name() != "orca" {
+		cbParts = append(cbParts, "--runtime", hctx.Runtime.Name())
+	}
+	callback := core.ShellJoin(cbParts)
 	task += fmt.Sprintf(
 		"\nПосле сохранения результата обязательно выполни из корня фичи %s done %s. "+
 			"При блокере опиши его в артефакте и выполни %s blocked %s. "+

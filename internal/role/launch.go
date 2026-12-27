@@ -112,7 +112,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	researchText := ""
 	if opts.ResearchSlug != "" {
 		var err error
-		researchText, err = LoadResearchContext(ctx, hctx.Git, hctx.Orca, hctx.Root, opts.ResearchSlug)
+		researchText, err = LoadResearchContext(ctx, hctx.Git, hctx.Orca, hctx.Runtime, hctx.Root, opts.ResearchSlug)
 		if err != nil {
 			return nil, err
 		}
@@ -121,7 +121,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	info := opts.WorktreeInfo
 	if info == nil {
 		var err error
-		info, err = resolveRoleWorktree(ctx, hctx.Git, hctx.Orca, hctx.Root, opts)
+		info, err = resolveRoleWorktree(ctx, hctx.Git, hctx.Orca, hctx.Runtime, hctx.Root, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -185,6 +185,115 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	}
 
 	title := RoleTitle(roleName, slug)
+	defaultTask := "Выполни этап по текущей спецификации."
+	if opts.Fallback && !dispatched {
+		defaultTask = "Продолжи текущую задачу роли с учётом уже сохранённых артефактов в worktree."
+	}
+	task := strings.TrimSpace(opts.Task)
+	if task == "" {
+		task = defaultTask
+	}
+
+	buildPrompt := func(reuseChat bool) (string, error) {
+		scopedNote := scopeNote
+		if roleName == "reviewer" && state != nil {
+			if state.PrevEnd != "" && !workCtx.Scope.IsWorkspace() {
+				scopedNote += fmt.Sprintf(" Дельта исправлений с прошлого ревью %s..%s.", state.PrevEnd, state.End)
+			}
+			includeBody := !(reuseChat && state.ReviewedSpec == state.Spec)
+			revSpec, err := ReviewSpec(wtRoot, slug, state.Spec, includeBody)
+			if err != nil {
+				return "", err
+			}
+			scopedNote += revSpec
+		}
+		pev := &core.PromptEvent{
+			Role:       roleName,
+			Slug:       slug,
+			Branch:     branch,
+			Root:       wtRoot,
+			State:      state,
+			Quick:      opts.Quick,
+			NoWorktree: opts.NoWorktree,
+			Fallback:   opts.Fallback,
+			Fresh:      opts.Fresh && !reuseChat,
+			Task:       task,
+		}
+		dynamicHeader := fmt.Sprintf("Ты %s. Работай только в %s, ветка %s. HEAD на момент запроса %s. %s",
+			title, wtRoot, branch, head, strings.TrimSpace(scopedNote))
+		if reuseChat {
+			dynamicHeader += "\nПродолжаем в существующем чате роли — базовые инструкции и шаблоны уже выше в истории. Не запускай повторно скиллы ролей. Перед работой сверь актуальность файлов."
+		}
+		pev.AddDynamic("session-header", 10, dynamicHeader)
+		if researchText != "" {
+			pev.AddDynamic("research-context", 70, researchText)
+		}
+		_, _, prompt, err := AssemblePrompt(ctx, &workCtx, pev, reuseChat)
+		return prompt, err
+	}
+
+	// Delegate to injected core.Runtime whenever configured (Orca, OpenCode, Codex, Claude, Manual).
+	if workCtx.Runtime != nil {
+		wtInfo := core.WorktreeInfo{
+			ID:      wtID,
+			Path:    wtRoot,
+			Branch:  branch,
+			Head:    head,
+			Runtime: workCtx.Runtime.Name(),
+		}
+		res, err := workCtx.Runtime.DispatchRole(ctx, &workCtx, core.DispatchRequest{
+			Role:       roleName,
+			Slug:       slug,
+			Worktree:   wtInfo,
+			Title:      title,
+			Dispatched: dispatched,
+			Fallback:   opts.Fallback,
+			Fresh:      opts.Fresh,
+			Reuse:      opts.Reuse,
+			State:      state,
+			NowMs:      opts.NowMs,
+		}, buildPrompt)
+		if err != nil {
+			return nil, err
+		}
+		payload := map[string]any{}
+		for k, v := range info {
+			payload[k] = v
+		}
+		payload["runtime"] = workCtx.Runtime.Name()
+		payload["title"] = title
+		payload["session"] = res.SessionID
+		payload["reused"] = res.Reused
+		payload["requested_model"] = res.RequestedModel
+		payload["delivery"] = res.Delivery
+		if res.ArchivedID != "" {
+			payload["archived_session"] = res.ArchivedID
+		}
+		if res.FallbackFrom != "" {
+			payload["fallback_from"] = res.FallbackFrom
+		}
+		if res.FreshContext {
+			payload["fresh_context"] = true
+		}
+		if res.PromptFile != "" {
+			payload["prompt_file"] = res.PromptFile
+		}
+		if res.Output != "" {
+			payload["output"] = res.Output
+		}
+		if workCtx.Stdout != nil {
+			if encoded, err := json.Marshal(payload); err == nil {
+				fmt.Fprintln(workCtx.Stdout, string(encoded))
+			}
+		}
+		switch res.Delivery {
+		case "sent", "submitted", "delivered", "queued", "completed", "printed":
+			return payload, nil
+		default:
+			return nil, errors.New("Проверь первое сообщение в чате. Не отправляй повторно автоматически.")
+		}
+	}
+
 	selector := "id:" + wtID
 	listing, err := workCtx.Orca.JSON(ctx, wtRoot, "agent", "list", "--worktree", selector)
 	if err != nil {
@@ -266,52 +375,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	}
 
 	reuseChat := chat != nil
-	if roleName == "reviewer" && state != nil {
-		if state.PrevEnd != "" && !workCtx.Scope.IsWorkspace() {
-			scopeNote += fmt.Sprintf(" Дельта исправлений с прошлого ревью %s..%s.", state.PrevEnd, state.End)
-		}
-		includeBody := !(reuseChat && state.ReviewedSpec == state.Spec)
-		revSpec, err := ReviewSpec(wtRoot, slug, state.Spec, includeBody)
-		if err != nil {
-			return nil, err
-		}
-		scopeNote += revSpec
-	}
-
-	defaultTask := "Выполни этап по текущей спецификации."
-	if opts.Fallback && !dispatched {
-		defaultTask = "Продолжи текущую задачу роли с учётом уже сохранённых артефактов в worktree."
-	}
-	task := strings.TrimSpace(opts.Task)
-	if task == "" {
-		task = defaultTask
-	}
-
-	pev := &core.PromptEvent{
-		Role:       roleName,
-		Slug:       slug,
-		Branch:     branch,
-		Root:       wtRoot,
-		State:      state,
-		Quick:      opts.Quick,
-		NoWorktree: opts.NoWorktree,
-		Fallback:   opts.Fallback,
-		Fresh:      opts.Fresh && !reuseChat,
-		Task:       task,
-	}
-
-	// Dynamic context header goes in PromptDynamic (priority 10) — NEVER in StaticPrefix!
-	dynamicHeader := fmt.Sprintf("Ты %s. Работай только в %s, ветка %s. HEAD на момент запроса %s. %s",
-		title, wtRoot, branch, head, strings.TrimSpace(scopeNote))
-	if reuseChat {
-		dynamicHeader += "\nПродолжаем в существующем чате роли — базовые инструкции и шаблоны уже выше в истории. Не запускай повторно скиллы ролей Orca. Перед работой сверь актуальность файлов."
-	}
-	pev.AddDynamic("session-header", 10, dynamicHeader)
-	if researchText != "" {
-		pev.AddDynamic("research-context", 70, researchText)
-	}
-
-	_, _, prompt, err := AssemblePrompt(ctx, &workCtx, pev, reuseChat)
+	prompt, err := buildPrompt(reuseChat)
 	if err != nil {
 		return nil, err
 	}
@@ -420,31 +484,52 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 }
 
 // CleanupResearchWorktree removes the research/<slug> worktree and mounted child worktrees.
-func CleanupResearchWorktree(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, slug string) (map[string]any, error) {
+func CleanupResearchWorktree(ctx context.Context, git core.GitRunner, orca core.OrcaClient, rt core.Runtime, root, slug string) (map[string]any, error) {
 	if !core.ValidSlug(slug) {
 		return nil, errors.New("Проверь имя исследования.")
 	}
-	info, err := worktree.Prepare(ctx, git, orca, worktree.PrepareOptions{
-		Repository: root,
-		Slug:       "research-" + slug,
-		Branch:     "research/" + slug,
-		Existing:   true,
-	})
-	if err != nil {
-		return nil, err
+	var wtRoot, wtID, wtBranch string
+	var wtInfo core.WorktreeInfo
+	if rt != nil {
+		info, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{
+			Repository: root,
+			Slug:       "research-" + slug,
+			Branch:     "research/" + slug,
+			Existing:   true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		wtInfo = info
+		wtRoot, wtID, wtBranch = info.Path, info.ID, info.Branch
+	} else {
+		info, err := worktree.Prepare(ctx, git, orca, worktree.PrepareOptions{
+			Repository: root,
+			Slug:       "research-" + slug,
+			Branch:     "research/" + slug,
+			Existing:   true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		wtRoot, _ = info["worktree"].(string)
+		wtID, _ = info["worktree_id"].(string)
+		wtBranch, _ = info["branch"].(string)
+		wtInfo = core.WorktreeInfo{ID: wtID, Path: wtRoot, Branch: wtBranch}
 	}
-	wtRoot, _ := info["worktree"].(string)
-	wtID, _ := info["worktree_id"].(string)
 	if workspace.IsWorkspace(wtRoot) {
 		if _, err := workspace.RemoveMountedWorktrees(ctx, git, wtRoot, nil, false); err != nil {
 			return nil, err
 		}
 	}
+	if rt != nil {
+		return rt.RemoveWorktree(ctx, wtRoot, wtInfo, true)
+	}
 	return orca.JSON(ctx, wtRoot, "worktree", "rm", "--worktree", "id:"+wtID, "--delete-branch")
 }
 
 // LoadResearchContext reads docs/research/<slug>.md from current repo or research/<slug> worktree.
-func LoadResearchContext(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, slug string) (string, error) {
+func LoadResearchContext(ctx context.Context, git core.GitRunner, orca core.OrcaClient, rt core.Runtime, root, slug string) (string, error) {
 	if !core.ValidSlug(slug) {
 		return "", errors.New("Проверь имя исследования.")
 	}
@@ -460,16 +545,30 @@ func LoadResearchContext(ctx context.Context, git core.GitRunner, orca core.Orca
 	if data, err := os.ReadFile(localReport); err == nil && strings.TrimSpace(string(data)) != "" {
 		reportPath = localReport
 	} else {
-		info, err := worktree.Prepare(ctx, git, orca, worktree.PrepareOptions{
-			Repository: root,
-			Slug:       "research-" + slug,
-			Branch:     "research/" + slug,
-			Existing:   true,
-		})
-		if err != nil {
-			return "", err
+		var wtRoot string
+		if rt != nil {
+			info, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{
+				Repository: root,
+				Slug:       "research-" + slug,
+				Branch:     "research/" + slug,
+				Existing:   true,
+			})
+			if err != nil {
+				return "", err
+			}
+			wtRoot = info.Path
+		} else {
+			info, err := worktree.Prepare(ctx, git, orca, worktree.PrepareOptions{
+				Repository: root,
+				Slug:       "research-" + slug,
+				Branch:     "research/" + slug,
+				Existing:   true,
+			})
+			if err != nil {
+				return "", err
+			}
+			wtRoot, _ = info["worktree"].(string)
 		}
-		wtRoot, _ := info["worktree"].(string)
 		cand := filepath.Join(wtRoot, "docs", "research", slug+".md")
 		if _, err := os.Stat(cand); err != nil {
 			return "", fmt.Errorf("Нет готового отчёта %s.", cand)
@@ -490,7 +589,73 @@ func LoadResearchContext(ctx context.Context, git core.GitRunner, orca core.Orca
 	), nil
 }
 
-func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root string, opts LaunchOptions) (map[string]any, error) {
+func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.OrcaClient, rt core.Runtime, root string, opts LaunchOptions) (map[string]any, error) {
+	defaultBranchFn := func(r string) (string, error) {
+		if workspace.IsWorkspace(r) {
+			cfg, err := workspace.LoadConfig(ctx, git, r)
+			if err == nil {
+				return cfg.DefaultBranch, nil
+			}
+		}
+		return "main", nil
+	}
+	if rt != nil {
+		if opts.Role == "researcher" {
+			if opts.Branch != "" || !core.ValidSlug(opts.Slug) {
+				return nil, errors.New("Укажи slug исследования без --branch.")
+			}
+			if opts.NoWorktree {
+				info, err := rt.ShowWorktree(ctx, root)
+				if err != nil {
+					return nil, err
+				}
+				return info.ToMap(), nil
+			}
+			info, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{
+				Repository:      root,
+				Slug:            "research-" + opts.Slug,
+				Branch:          "research/" + opts.Slug,
+				Base:            opts.Base,
+				DefaultBranchFn: defaultBranchFn,
+			})
+			if err != nil {
+				return nil, err
+			}
+			m := info.ToMap()
+			if workspace.IsWorkspace(info.Path) {
+				mounted, err := workspace.PrepareReadonly(ctx, git, info.Path, nil)
+				if err != nil {
+					return nil, err
+				}
+				m["workspace"] = true
+				m["repos"] = mounted
+			}
+			return m, nil
+		}
+		dispatched := opts.Role == "builder" || opts.Role == "reviewer"
+		info, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{
+			Repository:      root,
+			Slug:            opts.Slug,
+			Branch:          opts.Branch,
+			Base:            opts.Base,
+			Existing:        dispatched,
+			DefaultBranchFn: defaultBranchFn,
+		})
+		if err != nil {
+			return nil, err
+		}
+		m := info.ToMap()
+		if workspace.IsWorkspace(info.Path) {
+			mounted, err := workspace.PrepareReadonly(ctx, git, info.Path, nil)
+			if err != nil {
+				return nil, err
+			}
+			m["workspace"] = true
+			m["repos"] = mounted
+		}
+		return m, nil
+	}
+
 	if opts.Role == "researcher" {
 		if opts.Branch != "" || !core.ValidSlug(opts.Slug) {
 			return nil, errors.New("Укажи slug исследования без --branch.")

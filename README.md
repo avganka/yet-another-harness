@@ -35,15 +35,37 @@ orca-flow install /путь/к/репозиторию [--profile minimal|standar
 
 | Подкоманда | Назначение |
 |---|---|
-| `orca-flow flow <slug> <action> [arg] [--fresh\|--reuse]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
-| `orca-flow role <role> <slug> [флаги]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`), выбор моделей/квот и резерв |
-| `orca-flow worktree <repo> <slug> [флаги]` | Создание или поиск общего Git worktree фичи в Orca |
+| `orca-flow flow <slug> <action> [arg] [--fresh\|--reuse] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
+| `orca-flow role <role> <slug> [флаги] [--runtime ...]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`) в активном рантайме |
+| `orca-flow worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`) |
+| `orca-flow runtime [--runtime ...]` | Показывает активный рантайм, установленные адаптеры и матрицу `Capabilities` |
 | `orca-flow gates install-hooks [--only-current] \| check <base> [end]` | Установка bash git-гардрейлов и ручной прогон гейтов |
 | `orca-flow workspace init \| register \| unregister \| sync \| list \| status \| migrate ...` | Управление multi-repo контейнером (`workspace.json`) |
 | `orca-flow preview start \| stop \| status \| serve ...` | Локальный dev-сервер (плюс встроенный HTTP-сервер статики) и вкладка Orca Browser |
 | `orca-flow ask [--confirm spec\|review\|sync\|finish] ...` | Системный диалог macOS при отсутствии встроенной формы |
 | `orca-flow slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
 | `orca-flow install [target] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям и управление workspace |
+
+## Рантаймы (`--runtime`): Orca, OpenCode CLI, Codex CLI, Claude Code CLI и Manual
+
+Базовое ядро (`flow`, `RepoScope`, все 11 DI-плагинов, Prompt Cache, `fresh-context`, `fs-observation`, гейты и `finish`) **не зависит от Orca**. Уникальные возможности каждой среды изолированы в её адаптере [internal/agentrt](internal/agentrt/resolve.go) через декларацию `Capabilities`:
+
+| Рантайм | Worktree | Запуск ролей (`Builder`/`Reviewer`) | Превью | Уникальные плюсы (только в этом рантайме) |
+|---|---|---|---|---|
+| `orca` | `orca worktree` (UI-сайдбар) | Живые чаты (`agent launch`/`send`), авто-пуш Planner | Встроенный Orca Browser | Мультипровайдерные квоты (`orca account list`), авто-фолбэк моделей, живые вкладки чатов |
+| `opencode` | Чистый `git worktree` | `opencode run --format json --title ... --file ... [--session] [--auto]` | Системный браузер / URL | Нативные сессии OpenCode (`--session`), `--auto`, `--model provider/model` |
+| `codex` | Чистый `git worktree` | `codex exec --json -` / `codex exec resume <id> -` | Системный браузер / URL | Нативный headless sandbox Codex и `exec resume` |
+| `claude` | Чистый `git worktree` | `claude -p --output-format json [--resume] [--permission-mode acceptEdits]` | Системный браузер / URL | Нативный `-p` headless и `--resume` Claude Code |
+| `manual` | Чистый `git worktree` | Сохраняет готовый промпт в `.git/orca-<slug>-<role>-prompt.md` и отдаёт JSON | Системный браузер / URL | 0 внешних зависимостей — работает в любой IDE, субагенте (Cursor, Windsurf, OpenCode TUI) или CI |
+
+Выбор рантайма (по приоритету): `--runtime <name>` → переменная `ORCA_FLOW_RUNTIME` → `"runtime"` в `.orca-gates.json` → автоопределение (`ORCA_TERMINAL_HANDLE` → `orca`, `OPENCODE` → `opencode`, `CLAUDECODE` → `claude`, `CODEX_THREAD_ID`/`CODEX_SANDBOX` → `codex`, иначе первый доступный CLI или `manual`). Для CLI-рантаймов можно задать модели ролей через `"runtime_models": {"builder": "...", "reviewer": "..."}` в `.orca-gates.json`.
+
+Проверить активный рантайм и доступные возможности:
+
+```bash
+orca-flow runtime
+orca-flow runtime --runtime opencode
+```
 
 ## Оркестратор основной ветки (`main`)
 
@@ -128,7 +150,8 @@ orca-flow install ./agent-harness --migrate-from ./movie-api --with-hooks
 ```text
 cmd/orca-flow/          # CLI-роутер и Composition Root
 internal/
-├── core/               # DI-контейнер (Context), HookBus, Plugin, RepoScope, GitRunner, OrcaClient, StateStore, GateConfig
+├── core/               # DI-контейнер (Context), Runtime/Capabilities, HookBus, Plugin, RepoScope, GitRunner, OrcaClient, StateStore, GateConfig
+├── agentrt/            # Адаптеры рантаймов (orca, opencode, codex, claude, manual) и автодетектор Resolve
 ├── flow/               # Тонкая стейт-машина переходов (только через RepoScope и HookBus)
 ├── role/               # Выбор моделей/квот/фолбэка, snapshot, 2-фазная сборка промпта и запуск чатов
 ├── workspace/          # workspace.json, WorkspaceRepoScope, автоопределение фронта, register/sync/unregister/migrate

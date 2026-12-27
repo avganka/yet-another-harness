@@ -1,0 +1,339 @@
+package agentrt_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/alexkalmuk/ai-harness/internal/agentrt"
+	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/flow"
+	"github.com/alexkalmuk/ai-harness/internal/plugins"
+	"github.com/alexkalmuk/ai-harness/internal/role"
+	"github.com/alexkalmuk/ai-harness/internal/templates"
+)
+
+func initTestRepo(t *testing.T, dir string) (string, string, core.GitRunner) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := git.Run(ctx, dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(dir, "app.go"), []byte("package app\n"), 0o644)
+	_, _ = git.Run(ctx, dir, "add", ".")
+	_, _ = git.Run(ctx, dir, "commit", "-m", "init")
+	sha, _ := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = r
+	}
+	return dir, sha, git
+}
+
+func TestResolveAutoDetectionByEnvironment(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+
+	t.Setenv("ORCA_FLOW_RUNTIME", "")
+	t.Setenv("ORCA_TERMINAL_HANDLE", "")
+	t.Setenv("ORCA_CLI_COMMAND", "")
+	t.Setenv("OPENCODE", "")
+	t.Setenv("OPENCODE_CLIENT", "")
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CODEX_SANDBOX", "")
+
+	t.Run("explicit override wins", func(t *testing.T) {
+		t.Setenv("ORCA_TERMINAL_HANDLE", "term-1")
+		rt, err := agentrt.Resolve(ctx, git, nil, "", "opencode", "auto")
+		if err != nil || rt.Name() != "opencode" {
+			t.Fatalf("got %v (err=%v), want opencode", rt, err)
+		}
+	})
+
+	t.Run("OPENCODE env selects opencode", func(t *testing.T) {
+		t.Setenv("OPENCODE", "1")
+		rt, err := agentrt.Resolve(ctx, git, nil, "", "", "auto")
+		if err != nil || rt.Name() != "opencode" {
+			t.Fatalf("got %v (err=%v), want opencode", rt, err)
+		}
+		caps := rt.Capabilities()
+		if caps.QuotaSelection || caps.EmbeddedBrowser || !caps.HeadlessDispatch || !caps.NativeResume {
+			t.Fatalf("unexpected opencode capabilities: %+v", caps)
+		}
+	})
+
+	t.Run("CLAUDECODE env selects claude", func(t *testing.T) {
+		t.Setenv("CLAUDECODE", "1")
+		rt, err := agentrt.Resolve(ctx, git, nil, "", "", "auto")
+		if err != nil || rt.Name() != "claude" {
+			t.Fatalf("got %v (err=%v), want claude", rt, err)
+		}
+	})
+
+	t.Run("ORCA_TERMINAL_HANDLE selects orca with exclusive capabilities", func(t *testing.T) {
+		t.Setenv("ORCA_TERMINAL_HANDLE", "t-1")
+		rt, err := agentrt.Resolve(ctx, git, nil, "", "", "auto")
+		if err != nil || rt.Name() != "orca" {
+			t.Fatalf("got %v (err=%v), want orca", rt, err)
+		}
+		caps := rt.Capabilities()
+		if !caps.InteractiveChats || !caps.QuotaSelection || !caps.EmbeddedBrowser || !caps.ManagedWorktrees {
+			t.Fatalf("expected Orca exclusive capabilities enabled, got %+v", caps)
+		}
+	})
+}
+
+func TestOpenCodeCodexClaudeDispatchAndSessionResume(t *testing.T) {
+	base := t.TempDir()
+	mainDir, _, git := initTestRepo(t, filepath.Join(base, "repo"))
+	ctx := context.Background()
+
+	// 1. OpenCode: create worktree via pure git worktree, dispatch fresh -> reuse -> fresh!
+	oc := agentrt.NewOpenCodeRuntime(git)
+	wt, err := oc.PrepareWorktree(ctx, core.WorktreeRequest{
+		Repository: mainDir,
+		Slug:       "csv-export",
+	})
+	if err != nil {
+		t.Fatalf("OpenCode PrepareWorktree: %v", err)
+	}
+	if !wt.Created || wt.Branch != "feature/csv-export" {
+		t.Fatalf("unexpected worktree: %+v", wt)
+	}
+
+	var calls [][]string
+	oc.Exec = func(_ context.Context, _ string, _ string, args []string, _ string) (string, string, error) {
+		calls = append(calls, append([]string(nil), args...))
+		return `{"type":"step","sessionID":"oc-sess-1"}` + "\n", "", nil
+	}
+
+	cfg := core.DefaultGateConfig()
+	cfg.RuntimeModels = map[string]string{"builder": "opencode-go/glm-5.4"}
+	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, cfg)
+	hctx.Runtime = oc
+
+	// First run: no --session, includes --auto, --model, --file
+	res1, err := oc.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "csv-export", Worktree: wt, Title: "Builder · csv-export", Dispatched: true,
+	}, func(reuse bool) (string, error) {
+		if reuse {
+			t.Fatalf("first run should not reuse")
+		}
+		return "FULL PROMPT", nil
+	})
+	if err != nil {
+		t.Fatalf("opencode dispatch 1: %v", err)
+	}
+	if res1.SessionID != "oc-sess-1" || res1.Reused || res1.Delivery != "completed" {
+		t.Fatalf("unexpected res1: %+v", res1)
+	}
+	joined1 := strings.Join(calls[0], " ")
+	if !strings.Contains(joined1, "--auto") || !strings.Contains(joined1, "--model opencode-go/glm-5.4") || strings.Contains(joined1, "--session") {
+		t.Fatalf("unexpected opencode args 1: %s", joined1)
+	}
+
+	// Second run: reuses --session oc-sess-1!
+	res2, err := oc.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "csv-export", Worktree: wt, Title: "Builder · csv-export", Dispatched: true,
+	}, func(reuse bool) (string, error) {
+		if !reuse {
+			t.Fatalf("second run should reuse session")
+		}
+		return "DELTA PROMPT", nil
+	})
+	if err != nil {
+		t.Fatalf("opencode dispatch 2: %v", err)
+	}
+	if !res2.Reused || !strings.Contains(strings.Join(calls[1], " "), "--session oc-sess-1") {
+		t.Fatalf("expected --session oc-sess-1 on reuse, got %v", calls[1])
+	}
+
+	// Third run with Fresh=true: drops --session and starts clean!
+	res3, err := oc.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "csv-export", Worktree: wt, Title: "Builder · csv-export", Dispatched: true, Fresh: true,
+	}, func(reuse bool) (string, error) {
+		if reuse {
+			t.Fatalf("fresh run must not reuse")
+		}
+		return "FRESH PROMPT", nil
+	})
+	if err != nil {
+		t.Fatalf("opencode dispatch 3: %v", err)
+	}
+	if res3.Reused || !res3.FreshContext || strings.Contains(strings.Join(calls[2], " "), "--session") {
+		t.Fatalf("expected fresh opencode run without --session, got res=%+v args=%v", res3, calls[2])
+	}
+
+	// 2. Codex CLI adapter check (stdin prompt + resume).
+	cx := agentrt.NewCodexRuntime(git)
+	var cxArgs [][]string
+	var cxStdins []string
+	cx.Exec = func(_ context.Context, _ string, _ string, args []string, stdin string) (string, string, error) {
+		cxArgs = append(cxArgs, args)
+		cxStdins = append(cxStdins, stdin)
+		return `{"thread_id":"cx-thread-9"}` + "\n", "", nil
+	}
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "reviewer", Slug: "csv-export", Worktree: wt, Title: "Reviewer · csv-export", Dispatched: true,
+	}, func(bool) (string, error) { return "REVIEW PROMPT", nil }); err != nil {
+		t.Fatalf("codex dispatch 1: %v", err)
+	}
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "reviewer", Slug: "csv-export", Worktree: wt, Title: "Reviewer · csv-export", Dispatched: true,
+	}, func(bool) (string, error) { return "RECHECK PROMPT", nil }); err != nil {
+		t.Fatalf("codex dispatch 2: %v", err)
+	}
+	if cxStdins[0] != "REVIEW PROMPT" || !strings.Contains(strings.Join(cxArgs[1], " "), "exec resume --json cx-thread-9 -") {
+		t.Fatalf("unexpected codex invocation: args=%v", cxArgs)
+	}
+
+	// 3. Claude Code CLI adapter check (--permission-mode acceptEdits + --resume).
+	cl := agentrt.NewClaudeRuntime(git)
+	var clArgs [][]string
+	cl.Exec = func(_ context.Context, _ string, _ string, args []string, _ string) (string, string, error) {
+		clArgs = append(clArgs, args)
+		return `{"session_id":"cl-42"}`, "", nil
+	}
+	if _, err := cl.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "csv-export", Worktree: wt, Title: "Builder · csv-export", Dispatched: true,
+	}, func(bool) (string, error) { return "BUILD", nil }); err != nil {
+		t.Fatalf("claude dispatch 1: %v", err)
+	}
+	if _, err := cl.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "csv-export", Worktree: wt, Title: "Builder · csv-export", Dispatched: true,
+	}, func(bool) (string, error) { return "FIX", nil }); err != nil {
+		t.Fatalf("claude dispatch 2: %v", err)
+	}
+	if !strings.Contains(strings.Join(clArgs[0], " "), "--permission-mode acceptEdits") ||
+		!strings.Contains(strings.Join(clArgs[1], " "), "--resume cl-42") {
+		t.Fatalf("unexpected claude args: %v", clArgs)
+	}
+}
+
+func TestFullFlowEndToEndWithoutOrcaUsingManualRuntime(t *testing.T) {
+	base := t.TempDir()
+	mainDir, baseSHA, git := initTestRepo(t, filepath.Join(base, "standalone"))
+	ctx := context.Background()
+
+	// Create feature worktree purely via ManualRuntime (ZERO Orca!).
+	rt := agentrt.NewManualRuntime(git)
+	wt, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{
+		Repository: mainDir,
+		Slug:       "no-orca",
+	})
+	if err != nil {
+		t.Fatalf("PrepareWorktree: %v", err)
+	}
+
+	var out bytes.Buffer
+	// Notice OrcaClient is explicitly nil — proving ZERO Orca calls anywhere!
+	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, core.DefaultGateConfig())
+	hctx.Orca = nil
+	hctx.Runtime = rt
+	hctx.Stdout = &out
+	if err := plugins.RegisterAll(hctx, templates.ReadDoc); err != nil {
+		t.Fatal(err)
+	}
+
+	featDir := filepath.Join(wt.Path, "docs/features/no-orca")
+	_ = os.MkdirAll(featDir, 0o755)
+	_ = os.WriteFile(filepath.Join(featDir, "analysis.md"), []byte("# Analysis\n- Базовый SHA всей фичи — "+baseSHA+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(featDir, "spec.md"), []byte("# Spec\n- Ревизия — 1\n- Состояние — черновик\n\n## Критерии приёмки\n- работает без Orca\n"), 0o644)
+
+	// 1. proposal
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "no-orca", Action: "proposal"}); err != nil {
+		t.Fatalf("proposal: %v", err)
+	}
+	var prop map[string]any
+	_ = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &prop)
+
+	// 2. build (uses real role.Launch -> ManualRuntime -> writes prompt file, no Orca!)
+	out.Reset()
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "no-orca", Action: "build", Arg: prop["draft"].(string)}); err != nil {
+		t.Fatalf("build without Orca: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	var launchPayload map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &launchPayload); err != nil {
+		t.Fatalf("parse manual launch output: %v (%s)", err, out.String())
+	}
+	promptFile, _ := launchPayload["prompt_file"].(string)
+	if promptFile == "" || launchPayload["runtime"] != "manual" || launchPayload["delivery"] != "printed" {
+		t.Fatalf("unexpected manual launch payload: %v", launchPayload)
+	}
+	promptBytes, err := os.ReadFile(promptFile)
+	if err != nil || !strings.Contains(string(promptBytes), "--runtime manual") {
+		t.Fatalf("expected prompt file with --runtime manual callback, err=%v", err)
+	}
+
+	// Read token from state store and complete builder step.
+	stPath, _ := hctx.Store.StatePath(ctx, wt.Path, "no-orca")
+	st, _ := hctx.Store.Load(stPath)
+	_ = os.WriteFile(filepath.Join(wt.Path, "app.go"), []byte("package app\nfunc Standalone() bool { return true }\n"), 0o644)
+	_, _ = git.Run(ctx, wt.Path, "add", "app.go")
+	_, _ = git.Run(ctx, wt.Path, "commit", "-m", "feat: standalone")
+	endSHA, _ := git.Run(ctx, wt.Path, "rev-parse", "HEAD")
+	_ = os.WriteFile(filepath.Join(featDir, "implementation.md"), []byte(
+		"# Impl\n- Ревизия spec.md — 1\n- Состояние — готова к ревью\n- Базовый SHA всей фичи — "+baseSHA+"\n- Итоговый SHA кода — "+endSHA+"\n",
+	), 0o644)
+
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "no-orca", Action: "done", Arg: st.Token}); err != nil {
+		t.Fatalf("builder done without Orca: %v", err)
+	}
+
+	// 3. approve -> reviewer done(accepted) -> finish-plan -> finish -> cleanup (pure git worktree remove!)
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "no-orca", Action: "approve", Arg: endSHA}); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	st, _ = hctx.Store.Load(stPath)
+	_ = os.WriteFile(filepath.Join(featDir, "review.md"), []byte(
+		"# Review\n- Ревизия spec.md — 1\n- Базовый SHA всей фичи — "+baseSHA+"\n- Итоговый SHA кода — "+endSHA+
+			"\n- Вердикт — принято\n\n## Spec\n- spec.md:6 — проверено → выполнено\n- Итог Spec — принято\n\n## Standards\n- Итог Standards — замечаний нет\n",
+	), 0o644)
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "no-orca", Action: "done", Arg: st.Token}); err != nil {
+		t.Fatalf("reviewer done: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(featDir, "summary.md"), []byte("# Summary\nWorks without Orca!\n"), 0o644)
+
+	out.Reset()
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "no-orca", Action: "finish-plan"}); err != nil {
+		t.Fatalf("finish-plan: %v", err)
+	}
+	var planOut map[string]any
+	_ = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &planOut)
+
+	out.Reset()
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "no-orca", Action: "finish", Arg: planOut["fingerprint"].(string)}); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	finishLines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	var mergedOut map[string]any
+	_ = json.Unmarshal([]byte(finishLines[len(finishLines)-1]), &mergedOut)
+	mergedCommit := mergedOut["commit"].(string)
+
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "no-orca", Action: "cleanup", Arg: mergedCommit}); err != nil {
+		t.Fatalf("cleanup without Orca: %v", err)
+	}
+	if _, err := os.Stat(wt.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected git worktree %s to be deleted on cleanup", wt.Path)
+	}
+	appBytes, _ := os.ReadFile(filepath.Join(mainDir, "app.go"))
+	if !strings.Contains(string(appBytes), "Standalone") {
+		t.Fatalf("expected merged code in mainDir, got %s", string(appBytes))
+	}
+	_ = role.RoleTitle("builder", "no-orca")
+}

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/alexkalmuk/ai-harness/internal/agentrt"
 	"github.com/alexkalmuk/ai-harness/internal/ask"
 	"github.com/alexkalmuk/ai-harness/internal/core"
 	"github.com/alexkalmuk/ai-harness/internal/flow"
@@ -22,7 +23,6 @@ import (
 	"github.com/alexkalmuk/ai-harness/internal/slop"
 	"github.com/alexkalmuk/ai-harness/internal/templates"
 	"github.com/alexkalmuk/ai-harness/internal/workspace"
-	"github.com/alexkalmuk/ai-harness/internal/worktree"
 )
 
 const version = "2.0.0-go"
@@ -63,6 +63,8 @@ func run(args []string) int {
 		return cmdSlopCheck(rest)
 	case "install":
 		err = cmdInstall(ctx, rest)
+	case "runtime":
+		err = cmdRuntime(ctx, rest)
 	default:
 		fmt.Fprintf(os.Stderr, "Неизвестная подкоманда: %s\n", sub)
 		printUsage()
@@ -83,24 +85,29 @@ func printUsage() {
 	fmt.Print(`orca-flow — единый Go-движок ai-harness (DI + HookBus + встроенные шаблоны)
 
 Подкоманды:
-  orca-flow flow <slug> <action> [arg] [--fresh|--reuse]
-  orca-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse]
-  orca-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--existing] [--activate]
+  orca-flow flow <slug> <action> [arg] [--fresh|--reuse] [--runtime auto|orca|opencode|codex|claude|manual]
+  orca-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
+  orca-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--existing] [--activate] [--runtime ...]
   orca-flow gates install-hooks [--only-current] | check <base> [end]
   orca-flow workspace init|register|unregister|sync|list|status|migrate ...
-  orca-flow preview start|stop|status|serve ...
+  orca-flow preview start|stop|status|serve [--runtime ...] ...
   orca-flow ask [--confirm spec|review|sync|finish] ...
   orca-flow slop-check <files...>
   orca-flow install [target] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
+  orca-flow runtime [--runtime auto|orca|opencode|codex|claude|manual]
   orca-flow version
 `)
 }
 
-// buildHarnessContext is the Composition Root wiring Git, Orca, RepoScope, Config, StateStore, and all DI plugins.
-func buildHarnessContext(ctx context.Context, root string) (*core.Context, error) {
+// buildHarnessContext is the Composition Root wiring Git, Orca, Runtime, RepoScope, Config, StateStore, and all DI plugins.
+func buildHarnessContext(ctx context.Context, root, runtimeFlag string) (*core.Context, error) {
 	git := core.NewExecGitRunner()
 	orca := core.NewExecOrcaClient()
 	cfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := agentrt.Resolve(ctx, git, orca, root, runtimeFlag, cfg.Runtime)
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +123,7 @@ func buildHarnessContext(ctx context.Context, root string) (*core.Context, error
 	}
 	store := core.NewFileStateStore(git)
 	hctx := core.NewContext(root, git, orca, scope, store, cfg)
+	hctx.Runtime = rt
 	if err := plugins.RegisterAll(hctx, templates.ReadDoc); err != nil {
 		return nil, err
 	}
@@ -139,21 +147,28 @@ func gitTopLevel(ctx context.Context) (string, error) {
 }
 
 func cmdFlow(ctx context.Context, args []string) error {
-	// Parse flexible order: flags like --fresh / --reuse may appear before or after positional args.
+	// Parse flexible order: flags like --fresh / --reuse / --runtime may appear anywhere.
 	var positional []string
 	freshMode := ""
+	runtimeFlag := ""
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--fresh":
 			freshMode = "fresh"
 		case "--reuse":
 			freshMode = "reuse"
+		case "--runtime":
+			if i+1 >= len(args) {
+				return errors.New("--runtime требует значение.")
+			}
+			runtimeFlag = args[i+1]
+			i++
 		default:
 			positional = append(positional, args[i])
 		}
 	}
 	if len(positional) < 2 || len(positional) > 3 {
-		return errors.New("Использование: orca-flow flow <slug> <action> [arg] [--fresh|--reuse]")
+		return errors.New("Использование: orca-flow flow <slug> <action> [arg] [--fresh|--reuse] [--runtime ...]")
 	}
 	slug := positional[0]
 	action := positional[1]
@@ -165,7 +180,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	hctx, err := buildHarnessContext(ctx, root)
+	hctx, err := buildHarnessContext(ctx, root, runtimeFlag)
 	if err != nil {
 		return err
 	}
@@ -184,6 +199,7 @@ func cmdRole(ctx context.Context, args []string) error {
 		baseRef       string
 		branchName    string
 		researchSlug  string
+		runtimeFlag   string
 		quick         bool
 		noWorktree    bool
 		cleanup       bool
@@ -218,6 +234,12 @@ func cmdRole(ctx context.Context, args []string) error {
 			}
 			researchSlug = args[i+1]
 			i++
+		case "--runtime":
+			if i+1 >= len(args) {
+				return errors.New("--runtime требует значение.")
+			}
+			runtimeFlag = args[i+1]
+			i++
 		case "--quick":
 			quick = true
 		case "--no-worktree":
@@ -242,11 +264,15 @@ func cmdRole(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	hctx, err := buildHarnessContext(ctx, root, runtimeFlag)
+	if err != nil {
+		return err
+	}
 	if cleanup {
 		if roleName != "researcher" {
 			return errors.New("--cleanup доступен только Researcher.")
 		}
-		res, err := role.CleanupResearchWorktree(ctx, core.NewExecGitRunner(), core.NewExecOrcaClient(), root, slug)
+		res, err := role.CleanupResearchWorktree(ctx, hctx.Git, hctx.Orca, hctx.Runtime, root, slug)
 		if err != nil {
 			return err
 		}
@@ -260,10 +286,6 @@ func cmdRole(ctx context.Context, args []string) error {
 		if raw, err := io.ReadAll(os.Stdin); err == nil {
 			task = strings.TrimSpace(string(raw))
 		}
-	}
-	hctx, err := buildHarnessContext(ctx, root)
-	if err != nil {
-		return err
 	}
 	_, err = role.Launch(ctx, hctx, role.LaunchOptions{
 		Role:          roleName,
@@ -284,11 +306,12 @@ func cmdRole(ctx context.Context, args []string) error {
 
 func cmdWorktree(ctx context.Context, args []string) error {
 	var (
-		baseRef    string
-		branchName string
-		existing   bool
-		activate   bool
-		positional []string
+		baseRef     string
+		branchName  string
+		runtimeFlag string
+		existing    bool
+		activate    bool
+		positional  []string
 	)
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -304,6 +327,12 @@ func cmdWorktree(ctx context.Context, args []string) error {
 			}
 			branchName = args[i+1]
 			i++
+		case "--runtime":
+			if i+1 >= len(args) {
+				return errors.New("--runtime требует значение.")
+			}
+			runtimeFlag = args[i+1]
+			i++
 		case "--existing":
 			existing = true
 		case "--activate":
@@ -313,11 +342,16 @@ func cmdWorktree(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) != 2 {
-		return errors.New("Использование: orca-flow worktree <repository> <slug> [--base REF] [--branch NAME] [--existing] [--activate]")
+		return errors.New("Использование: orca-flow worktree <repository> <slug> [--base REF] [--branch NAME] [--existing] [--activate] [--runtime ...]")
 	}
 	git := core.NewExecGitRunner()
 	orca := core.NewExecOrcaClient()
-	payload, err := worktree.Prepare(ctx, git, orca, worktree.PrepareOptions{
+	cfg, _ := core.LoadGateConfig(positional[0])
+	rt, err := agentrt.Resolve(ctx, git, orca, positional[0], runtimeFlag, cfg.Runtime)
+	if err != nil {
+		return err
+	}
+	wtInfo, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{
 		Repository: positional[0],
 		Slug:       positional[1],
 		Base:       baseRef,
@@ -333,12 +367,18 @@ func cmdWorktree(ctx context.Context, args []string) error {
 			}
 			return "main", nil
 		},
-		PrepareReadonly: func(wsPath string) (map[string]any, error) {
-			return workspace.PrepareReadonly(ctx, git, wsPath, os.Stderr)
-		},
 	})
 	if err != nil {
 		return fmt.Errorf("Не удалось подготовить worktree — %w", err)
+	}
+	payload := wtInfo.ToMap()
+	if workspace.IsWorkspace(wtInfo.Path) {
+		mounted, err := workspace.PrepareReadonly(ctx, git, wtInfo.Path, os.Stderr)
+		if err != nil {
+			return fmt.Errorf("Не удалось подготовить worktree — %w", err)
+		}
+		payload["workspace"] = true
+		payload["repos"] = mounted
 	}
 	encoded, _ := json.Marshal(payload)
 	fmt.Println(string(encoded))
@@ -606,10 +646,18 @@ func cmdPreview(ctx context.Context, args []string) error {
 	}
 	slug := ""
 	service := ""
+	runtimeFlag := ""
 	noBrowser := false
-	for _, a := range rest {
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
 		if a == "--no-browser" {
 			noBrowser = true
+		} else if a == "--runtime" {
+			if i+1 >= len(rest) {
+				return errors.New("--runtime требует значение.")
+			}
+			runtimeFlag = rest[i+1]
+			i++
 		} else if slug == "" {
 			slug = a
 		} else if service == "" {
@@ -622,10 +670,16 @@ func cmdPreview(ctx context.Context, args []string) error {
 	switch sub {
 	case "start":
 		git := core.NewExecGitRunner()
+		orca := core.NewExecOrcaClient()
+		cfg, _ := core.LoadGateConfig(root)
+		rt, err := agentrt.Resolve(ctx, git, orca, root, runtimeFlag, cfg.Runtime)
+		if err != nil {
+			return err
+		}
 		store := core.NewFileStateStore(git)
 		stPath, _ := store.StatePath(ctx, root, slug)
 		st, _ := store.Load(stPath)
-		res, err := preview.Start(ctx, git, core.NewExecOrcaClient(), root, slug, &st, service, !noBrowser)
+		res, err := preview.Start(ctx, git, orca, root, slug, &st, service, !noBrowser, rt.OpenPreview)
 		if err != nil {
 			return err
 		}
@@ -814,4 +868,26 @@ func cmdInstall(ctx context.Context, args []string) error {
 		}
 	}
 	return installer.Run(ctx, core.NewExecGitRunner(), opts)
+}
+
+func cmdRuntime(ctx context.Context, args []string) error {
+	runtimeFlag := ""
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--runtime" && i+1 < len(args) {
+			runtimeFlag = args[i+1]
+			i++
+		}
+	}
+	root, _ := gitTopLevel(ctx)
+	cfg, _ := core.LoadGateConfig(root)
+	rows, active, err := agentrt.InspectRuntimes(ctx, core.NewExecGitRunner(), core.NewExecOrcaClient(), root, runtimeFlag, cfg.Runtime)
+	if err != nil {
+		return err
+	}
+	encoded, _ := json.MarshalIndent(map[string]any{
+		"active":   active,
+		"runtimes": rows,
+	}, "", "  ")
+	fmt.Println(string(encoded))
+	return nil
 }

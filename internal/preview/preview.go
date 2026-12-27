@@ -465,12 +465,23 @@ func stopEntry(entry *serviceEntry) map[string]any {
 	}
 }
 
-// Start launches or reuses local preview server(s) and opens them in Orca's browser.
-func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, slug string, state *core.FlowState, service string, openBrowser bool) (map[string]any, error) {
+// OpenBrowserFunc opens or focuses a preview URL in the host runtime's browser.
+type OpenBrowserFunc func(ctx context.Context, root, url, existingPageID string) (opened bool, pageID string, errMsg string)
+
+// Start launches or reuses local preview server(s) and opens them in the host browser.
+func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, slug string, state *core.FlowState, service string, openBrowser bool, openFn ...OpenBrowserFunc) (map[string]any, error) {
 	resolvedRoot := resolveClean(root)
 	targets, err := resolveTargets(ctx, git, resolvedRoot, state, service)
 	if err != nil {
 		return nil, err
+	}
+	var opener OpenBrowserFunc
+	if len(openFn) > 0 && openFn[0] != nil {
+		opener = openFn[0]
+	} else {
+		opener = func(c context.Context, r, u, pid string) (bool, string, string) {
+			return openInOrcaBrowser(c, orca, r, u, pid)
+		}
 	}
 	st := loadState(resolvedRoot, slug)
 	results := map[string]any{}
@@ -481,7 +492,7 @@ func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, 
 			if pidAlive(existing.PID) && existing.URL != "" && urlResponds(existing.URL) {
 				opened, pageID, browserErr := false, existing.BrowserPageID, ""
 				if openBrowser {
-					opened, pageID, browserErr = openInOrcaBrowser(ctx, orca, resolvedRoot, existing.URL, existing.BrowserPageID)
+					opened, pageID, browserErr = opener(ctx, resolvedRoot, existing.URL, existing.BrowserPageID)
 				}
 				if pageID != "" {
 					existing.BrowserPageID = pageID
@@ -599,7 +610,7 @@ func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, 
 
 		opened, pageID, browserErr := false, "", ""
 		if openBrowser {
-			opened, pageID, browserErr = openInOrcaBrowser(ctx, orca, resolvedRoot, detectedURL, "")
+			opened, pageID, browserErr = opener(ctx, resolvedRoot, detectedURL, "")
 		}
 		st.Services[target.name] = &serviceEntry{
 			PID:                  pid,
