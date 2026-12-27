@@ -149,6 +149,9 @@ func transitionLocked(
 		if active := preview.Status(hctx.Root, slug); len(active) > 0 {
 			payload["preview"] = active
 		}
+		if guidance := plannerStageGuidance(slug, stage, false, state.RepeatedRejection); guidance != "" {
+			payload["next_guidance"] = guidance
+		}
 		printJSON(payload)
 		return nil, nil
 
@@ -443,19 +446,66 @@ func handleCompletion(
 	if syncDone {
 		note = " (после синхронизации с main)"
 	}
-	escalation := ""
-	if nextEvent == "changes" && state.RepeatedRejection {
-		escalation = " Повторный отказ по тем же замечаниям — не запускай FLOW fix автоматически, подними уровень и согласуй с пользователем."
-	}
+	guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
 	msg := fmt.Sprintf(
-		"[agent-flow] %s — %s%s, исправлений %d/3.%s Сверь status и выполни инструкции Planner для этого события. Это служебное сообщение, оно не даёт согласия пользователя.",
-		slug, nextEvent, note, count, escalation,
+		"[agent-flow] %s — %s%s, исправлений %d/3. Это служебное сообщение, оно не даёт согласия пользователя.\n%s",
+		slug, nextEvent, note, count, guidance,
 	)
 	if hctx.Runtime != nil {
 		return hctx.Runtime.NotifyPlanner(ctx, hctx.Root, slug, state.Planner, msg)
 	}
 	_, err := hctx.Orca.JSON(ctx, hctx.Root, "agent", "send", "orca_session_id:"+state.Planner, "--text", msg)
 	return err
+}
+
+// plannerStageGuidance returns the exact stage-specific protocol for Planner via progressive
+// disclosure (sent in FLOW event notifications and exposed as next_guidance in FLOW status).
+func plannerStageGuidance(slug, stage string, syncDone, repeatedRejection bool) string {
+	switch stage {
+	case "ready":
+		return fmt.Sprintf(
+			"Инструкция этапа ready: покажи реализацию, результаты проверок и end из FLOW status. "+
+				"Открой форму с вопросом «Передать %s на ревью для SHA с максимум тремя раундами исправлений?» "+
+				"(варианты: «Позже», «Нужны правки», «Передать на ревью»; для UI-фич добавь «Открыть превью в браузере» — FLOW preview, "+
+				"после проверки снова открой форму, ручная остановка FLOW preview-stop). Запасной диалог: CONFIRM review %s SHA. "+
+				"После подтверждения выполни FLOW approve SHA (подставляй именно показанный end; при смене снимка согласуй заново).",
+			slug, slug,
+		)
+	case "changes":
+		if repeatedRejection {
+			return "Инструкция этапа changes: прочитай review.md и покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md. " +
+				"Повторный отказ по тем же замечаниям (repeated_rejection: true) — не запускай FLOW fix автоматически, " +
+				"разбери с пользователем корневую причину (спека/интерфейс/дизайн) и только после решения продолжай."
+		}
+		return "Инструкция этапа changes: прочитай review.md и покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md. " +
+			"Запусти FLOW fix (на 2-м и 3-м раунде agent-flow по умолчанию открывает чистую сессию Builder с компактным handoff; " +
+			"для ручного управления используй FLOW fix --fresh или FLOW fix --reuse). Максимум 3 цикла, не запускай FLOW build для обхода лимита."
+	case "fixed":
+		return "Инструкция этапа fixed: запусти FLOW recheck (согласие охватывает до трёх циклов исправлений; не запускай FLOW build для обхода лимита)."
+	case "accepted":
+		prefix := "Инструкция этапа accepted: покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md, " +
+			"сохрани summary.md рядом со спекой (что, где и почему изменено, SHA, проверки и вердикт) и дай итог пользователю. "
+		if syncDone {
+			prefix = "Инструкция этапа accepted (после синхронизации с main): при необходимости обнови SHA в summary.md. "
+		}
+		return prefix + fmt.Sprintf(
+			"Завершение фичи: "+
+				"(1) Выполни FLOW finish-plan. Покажи ветку, путь worktree, проверенный end, текущую main, состав изменений, 5 файлов фичи и main_commits (если не пуст — эти коммиты не проходили ревью вместе с фичей). "+
+				"Если конфликт с main — не меняй spec.md, не повышай ревизию и не запускай повторное ревью: покажи конфликтные файлы и SHA main, запроси согласие формой «Подтянуть актуальную main в ветку %s, разрешить конфликты и прогнать проверки без повторного ревью?» («Позже», «Нужны правки», «Подтянуть main»; запасной CONFIRM sync %s MAIN_SHA), выполни FLOW sync и после события accepted повтори FLOW finish-plan. При других ошибках сообщи причину и сохрани worktree; не обходи проверку ручным слиянием. "+
+				"(2) Запроси отдельное согласие формой «Влить %s в локальную main и удалить worktree вместе с его чатами и веткой?» (объясни про merge-коммит, удаление локальной ветки и worktree, без push; если main_commits не пуст — предупреди, что совместная работа не проверялась; варианты «Позже», «Нужны правки», «Влить и удалить worktree», для UI добавь «Открыть превью в браузере» через FLOW preview; запасной CONFIRM finish %s END). При отмене оставь accepted. "+
+				"(3) После подтверждения выполни FLOW finish FINGERPRINT с исходным fingerprint (при изменении плана получи новое согласие), покажи commit, предупреди о закрытии чата и последней командой запусти FLOW cleanup COMMIT (не объявляй удаление завершённым по ответу removing). "+
+				"(4) В состоянии merged не повторяй слияние; при отказе cleanup сохрани файлы, сообщи причину и после устранения блокера повтори только FLOW cleanup COMMIT. Без force и без push.",
+			slug, slug, slug, slug,
+		)
+	case "limit":
+		return "Инструкция этапа limit: покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md, остановись и сообщи оставшиеся замечания. Не запускай FLOW build для обхода лимита."
+	case "blocked":
+		return "Инструкция этапа blocked: остановись, прочитай implementation.md/review.md и сообщи пользователю блокер."
+	case "merged":
+		return "Инструкция этапа merged: фича уже в main, не повторяй слияние. Если worktree ещё не удалён, после устранения блокера выполни только FLOW cleanup COMMIT (без force и push)."
+	default:
+		return ""
+	}
 }
 
 func handleDispatch(

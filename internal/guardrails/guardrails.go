@@ -12,7 +12,7 @@ import (
 
 const ManagedHookMarker = "# agent-flow-git-guardrail"
 
-// PreCommitHook returns a pure-bash (~5ms) pre-commit hook that blocks:
+// PreCommitHook returns a pure-bash (~5ms, 0 external forks on fast path) pre-commit hook that blocks:
 // 1. Direct commits to protected branches (main, master, default_branch) unless AGENT_FLOW_ALLOW_MAIN_COMMIT=1.
 // 2. Commits during active "reviewing" stage in .git/agent-flow-*.json unless AGENT_FLOW_ALLOW_REVIEW_COMMIT=1.
 func PreCommitHook(protectedBranches []string) string {
@@ -32,35 +32,84 @@ func PreCommitHook(protectedBranches []string) string {
 	return fmt.Sprintf(`#!/usr/bin/env bash
 %s
 set -euo pipefail
+
+RESOLVED_GD=""
+resolve_git_dir() {
+    RESOLVED_GD=""
+    local base="$1"
+    if [[ -d "$base/.git" ]]; then
+        RESOLVED_GD="$base/.git"
+    elif [[ -f "$base/.git" ]]; then
+        local line=""
+        IFS= read -r line < "$base/.git" || true
+        if [[ "$line" == "gitdir: "* ]]; then
+            local p="${line#gitdir: }"
+            if [[ "$p" == /* ]]; then
+                RESOLVED_GD="$p"
+            else
+                RESOLVED_GD="$base/$p"
+            fi
+        fi
+    fi
+}
+
+git_dir="${GIT_DIR:-}"
+top_dir="${GIT_WORK_TREE:-$PWD}"
+if [[ -z "$git_dir" ]]; then
+    resolve_git_dir "$PWD"
+    if [[ -n "$RESOLVED_GD" ]]; then
+        git_dir="$RESOLVED_GD"
+        top_dir="$PWD"
+    else
+        rev_out=$(git rev-parse --git-dir --show-toplevel 2>/dev/null || true)
+        git_dir="${rev_out%%$'\n'*}"
+        top_dir="${rev_out#*$'\n'}"
+        [[ "$top_dir" != "$rev_out" ]] || top_dir="$PWD"
+    fi
+fi
+
 if [[ "${AGENT_FLOW_ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
-    branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+    branch=""
+    if [[ -n "$git_dir" && -f "$git_dir/HEAD" ]]; then
+        head_line=""
+        IFS= read -r head_line < "$git_dir/HEAD" || true
+        if [[ "$head_line" == "ref: refs/heads/.invalid" ]]; then
+            branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+        elif [[ "$head_line" == "ref: refs/heads/"* ]]; then
+            branch="${head_line#ref: refs/heads/}"
+        fi
+    else
+        branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+    fi
     if %s; then
         echo "agent-flow guardrail: прямые коммиты в $branch заблокированы. Используй ветку фичи или AGENT_FLOW_ALLOW_MAIN_COMMIT=1." >&2
         exit 1
     fi
 fi
+
 if [[ "${AGENT_FLOW_ALLOW_REVIEW_COMMIT:-0}" != "1" ]]; then
+    review_re='"stage"[[:space:]]*:[[:space:]]*"reviewing"'
     check_review_dir() {
         local gd="$1"
         [[ -n "$gd" && -d "$gd" ]] || return 0
-        local st
+        local st content
         shopt -s nullglob
         for st in "$gd"/agent-flow-*.json; do
-            if grep -qE '"stage"[[:space:]]*:[[:space:]]*"reviewing"' "$st" 2>/dev/null; then
+            [[ -r "$st" ]] || continue
+            content=""
+            IFS= read -r -d '' content < "$st" || true
+            if [[ "$content" =~ $review_re ]]; then
                 echo "agent-flow guardrail: коммиты заблокированы на этапе reviewing ($st). Сначала заверши ревью через FLOW done или задай AGENT_FLOW_ALLOW_REVIEW_COMMIT=1." >&2
                 exit 1
             fi
         done
         shopt -u nullglob
     }
-    git_dir=$(git rev-parse --git-dir 2>/dev/null || true)
     check_review_dir "$git_dir"
-    top_dir=$(git rev-parse --show-toplevel 2>/dev/null || true)
     if [[ -n "$top_dir" && -f "$top_dir/../../workspace.json" ]]; then
-        ws_git_dir=$(git -C "$top_dir/../.." rev-parse --git-dir 2>/dev/null || true)
-        if [[ -n "$ws_git_dir" ]]; then
-            [[ "$ws_git_dir" = /* ]] || ws_git_dir="$top_dir/../../$ws_git_dir"
-            check_review_dir "$ws_git_dir"
+        resolve_git_dir "$top_dir/../.."
+        if [[ -n "$RESOLVED_GD" ]]; then
+            check_review_dir "$RESOLVED_GD"
         fi
     fi
 fi

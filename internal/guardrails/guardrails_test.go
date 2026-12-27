@@ -121,3 +121,67 @@ func TestGuardrailsBlockMainAndReviewingAndPreserveCustom(t *testing.T) {
 		t.Fatalf("unexpected uninstall result: %v", unres)
 	}
 }
+
+func TestGuardrailsWorktreeDetachedHeadAndMultiRepoReviewing(t *testing.T) {
+	ctx := context.Background()
+	wsMain, git := initTestRepo(t, "main")
+	if err := os.WriteFile(filepath.Join(wsMain, "workspace.json"), []byte(`{"repos_dir":"repos","repos":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = git.Run(ctx, wsMain, "add", "workspace.json")
+	_, _ = git.Run(ctx, wsMain, "commit", "-m", "add workspace.json")
+
+	// Create a workspace feature worktree (where .git is a gitdir file, not a directory).
+	wsWT := filepath.Join(t.TempDir(), "ws-wt")
+	if _, err := git.Run(ctx, wsMain, "worktree", "add", "-b", "feature/ws", wsWT); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a child repo worktree inside <wsWT>/repos/api.
+	childMain, _ := initTestRepo(t, "main")
+	if _, err := Install(ctx, git, childMain, nil); err != nil {
+		t.Fatal(err)
+	}
+	childWT := filepath.Join(wsWT, "repos", "api")
+	if err := os.MkdirAll(filepath.Dir(childWT), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, childMain, "worktree", "add", "-b", "feature/ws", childWT); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal commit inside child worktree succeeds.
+	_ = os.WriteFile(filepath.Join(childWT, "ok.txt"), []byte("ok\n"), 0o644)
+	_, _ = git.Run(ctx, childWT, "add", "ok.txt")
+	if _, stderr, code, _ := git.RunWithEnv(ctx, childWT, nil, "", "commit", "-m", "child feature commit"); code != 0 {
+		t.Fatalf("expected child feature commit to pass, stderr=%s", stderr)
+	}
+
+	// Put workspace worktree into "reviewing" stage -> child commit must be blocked!
+	wsWTGitDir, err := git.Run(ctx, wsWT, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsWTGitDir, "agent-flow-ws.json"), []byte("{\n  \"stage\": \"reviewing\"\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(childWT, "blocked.txt"), []byte("no\n"), 0o644)
+	_, _ = git.Run(ctx, childWT, "add", "blocked.txt")
+	if _, stderr, code, _ := git.RunWithEnv(ctx, childWT, nil, "", "commit", "-m", "blocked in review"); code == 0 {
+		t.Fatalf("expected child commit during workspace reviewing stage to be blocked")
+	} else if !strings.Contains(stderr, "reviewing") {
+		t.Fatalf("expected reviewing error message, got: %s", stderr)
+	}
+
+	// Detached HEAD in a standalone repo should NOT be falsely blocked as main.
+	detRepo, _ := initTestRepo(t, "main")
+	if _, err := Install(ctx, git, detRepo, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = git.Run(ctx, detRepo, "checkout", "--detach", "HEAD")
+	_ = os.WriteFile(filepath.Join(detRepo, "det.txt"), []byte("detached\n"), 0o644)
+	_, _ = git.Run(ctx, detRepo, "add", "det.txt")
+	if _, stderr, code, _ := git.RunWithEnv(ctx, detRepo, nil, "", "commit", "-m", "detached commit"); code != 0 {
+		t.Fatalf("expected detached HEAD commit to succeed, stderr=%s", stderr)
+	}
+}

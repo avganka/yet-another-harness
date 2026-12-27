@@ -1,29 +1,29 @@
 {
-  "generated_at": "2026-12-28T00:05:37+03:00",
+  "generated_at": "2026-12-28T00:15:41+03:00",
   "platform": "darwin/arm64 (12 CPUs)",
   "go_version": "go1.26.5",
   "python_ref": "main (8285df7)",
-  "go_ref": "HEAD (8c4bf26)",
-  "binary_mb": 10.64,
+  "go_ref": "HEAD (0863eda)",
+  "binary_mb": 10.66,
   "timings": [
     {
       "name": "CLI cold start: slop-check (80 lines)",
       "category": "CLI Latency",
       "python": {
         "runs": 10,
-        "min_ms": 27.18,
-        "median_ms": 27.97,
-        "p95_ms": 29.43,
-        "mean_ms": 28.05
+        "min_ms": 28.56,
+        "median_ms": 30.4,
+        "p95_ms": 32.86,
+        "mean_ms": 30.42
       },
       "go": {
         "runs": 10,
-        "min_ms": 6.16,
-        "median_ms": 6.79,
-        "p95_ms": 8.6,
-        "mean_ms": 7
+        "min_ms": 7.47,
+        "median_ms": 8.17,
+        "p95_ms": 14.75,
+        "mean_ms": 8.79
       },
-      "speedup": 4.12,
+      "speedup": 3.72,
       "note": "Process startup + regex scan"
     },
     {
@@ -31,19 +31,19 @@
       "category": "CLI Latency",
       "python": {
         "runs": 10,
-        "min_ms": 76.27,
-        "median_ms": 78.12,
-        "p95_ms": 81.96,
-        "mean_ms": 78.5
+        "min_ms": 81.27,
+        "median_ms": 84.53,
+        "p95_ms": 104.08,
+        "mean_ms": 88.92
       },
       "go": {
         "runs": 10,
-        "min_ms": 20.51,
-        "median_ms": 21.01,
-        "p95_ms": 23.71,
-        "mean_ms": 21.31
+        "min_ms": 22.65,
+        "median_ms": 23.27,
+        "p95_ms": 24.88,
+        "mean_ms": 23.39
       },
-      "speedup": 3.72,
+      "speedup": 3.63,
       "note": "Locked state read"
     },
     {
@@ -51,19 +51,19 @@
       "category": "Gates",
       "python": {
         "runs": 10,
-        "min_ms": 69.36,
-        "median_ms": 70.95,
-        "p95_ms": 73.28,
-        "mean_ms": 71.07
+        "min_ms": 71.84,
+        "median_ms": 75.1,
+        "p95_ms": 79.59,
+        "mean_ms": 75.08
       },
       "go": {
         "runs": 10,
-        "min_ms": 33.75,
-        "median_ms": 39.44,
-        "p95_ms": 43.44,
-        "mean_ms": 39.51
+        "min_ms": 36.27,
+        "median_ms": 37.29,
+        "p95_ms": 39.63,
+        "mean_ms": 37.48
       },
-      "speedup": 1.8,
+      "speedup": 2.01,
       "note": "Secrets scan + routine check"
     },
     {
@@ -71,19 +71,19 @@
       "category": "Multi-repo Parallelism",
       "python": {
         "runs": 5,
-        "min_ms": 1207.39,
-        "median_ms": 1224.82,
-        "p95_ms": 1258.11,
-        "mean_ms": 1229.52
+        "min_ms": 1220.76,
+        "median_ms": 1342.94,
+        "p95_ms": 1503.85,
+        "mean_ms": 1357.31
       },
       "go": {
         "runs": 5,
-        "min_ms": 312.64,
-        "median_ms": 331.05,
-        "p95_ms": 345.99,
-        "mean_ms": 329.94
+        "min_ms": 311.61,
+        "median_ms": 319.31,
+        "p95_ms": 327.99,
+        "mean_ms": 320.85
       },
-      "speedup": 3.7,
+      "speedup": 4.21,
       "note": "Both cold CLI: sequential Python vs parallel Go goroutines"
     },
     {
@@ -91,19 +91,19 @@
       "category": "Multi-repo Parallelism",
       "python": {
         "runs": 5,
-        "min_ms": 863.3,
-        "median_ms": 1084.05,
-        "p95_ms": 1410.66,
-        "mean_ms": 1081.43
+        "min_ms": 1094.77,
+        "median_ms": 1360.07,
+        "p95_ms": 2199.09,
+        "mean_ms": 1481.89
       },
       "go": {
         "runs": 5,
-        "min_ms": 385.28,
-        "median_ms": 397.53,
-        "p95_ms": 475.3,
-        "mean_ms": 409.67
+        "min_ms": 448.48,
+        "median_ms": 481.16,
+        "p95_ms": 636.8,
+        "mean_ms": 511.32
       },
-      "speedup": 2.73,
+      "speedup": 2.83,
       "note": "Both cold CLI: sequential Python vs parallel Go"
     },
     {
@@ -111,19 +111,19 @@
       "category": "Git Guardrails",
       "python": {
         "runs": 6,
-        "min_ms": 26.62,
-        "median_ms": 28,
-        "p95_ms": 233.82,
-        "mean_ms": 62.04
+        "min_ms": 35.63,
+        "median_ms": 38.19,
+        "p95_ms": 233.61,
+        "mean_ms": 70.57
       },
       "go": {
         "runs": 6,
-        "min_ms": 34.67,
-        "median_ms": 38.54,
-        "p95_ms": 112.41,
-        "mean_ms": 49.97
+        "min_ms": 24.53,
+        "median_ms": 27.25,
+        "p95_ms": 101.07,
+        "mean_ms": 39.97
       },
-      "speedup": 0.73,
+      "speedup": 1.4,
       "note": "Go adds reviewing-stage check in pure bash"
     },
     {
@@ -131,19 +131,19 @@
       "category": "Install",
       "python": {
         "runs": 5,
-        "min_ms": 790.67,
-        "median_ms": 829.46,
-        "p95_ms": 1060.33,
-        "mean_ms": 899.3
+        "min_ms": 804.62,
+        "median_ms": 908.89,
+        "p95_ms": 989.95,
+        "mean_ms": 894.81
       },
       "go": {
         "runs": 5,
-        "min_ms": 22.07,
-        "median_ms": 22.87,
-        "p95_ms": 24.33,
-        "mean_ms": 23.14
+        "min_ms": 22.22,
+        "median_ms": 23.25,
+        "p95_ms": 28.79,
+        "mean_ms": 24.58
       },
-      "speedup": 36.27,
+      "speedup": 39.09,
       "note": "Bash+Python copy vs Go //go:embed"
     }
   ],
@@ -153,9 +153,9 @@
       "python_prompt_bytes": 33856,
       "python_common_bytes": 16,
       "python_cache_hit_pct": 0.05,
-      "go_prompt_bytes": 34073,
-      "go_common_bytes": 32912,
-      "go_cache_hit_pct": 96.59
+      "go_prompt_bytes": 26877,
+      "go_common_bytes": 25716,
+      "go_cache_hit_pct": 95.68
     },
     {
       "role": "builder",
@@ -184,11 +184,11 @@
         "python_chars": 21800,
         "python_est_tokens": 6229,
         "python_uncached_tokens": 6225,
-        "go_chars": 21821,
-        "go_est_tokens": 6235,
-        "go_cached_tokens": 6003,
-        "go_uncached_tokens": 232,
-        "uncached_reduction_x": 26.83
+        "go_chars": 17554,
+        "go_est_tokens": 5015,
+        "go_cached_tokens": 4784,
+        "go_uncached_tokens": 231,
+        "uncached_reduction_x": 26.95
       },
       {
         "role": "builder",
@@ -255,8 +255,8 @@
       }
     ],
     "five_feature_python_effective_tokens": 64987,
-    "five_feature_go_effective_tokens": 20542,
-    "five_feature_savings_pct": 68.39,
+    "five_feature_go_effective_tokens": 18830,
+    "five_feature_savings_pct": 71.02,
     "fix_peak_python_tokens": 24248,
     "fix_peak_go_tokens": 8511,
     "fix_peak_reduction_x": 2.85
@@ -267,35 +267,35 @@
       "files": 52,
       "py_files": 10,
       "total_kb": 308.98,
-      "install_ms": 829.46
+      "install_ms": 908.89
     },
     {
       "label": "Go agent-flow (standard)",
       "files": 41,
       "py_files": 0,
-      "total_kb": 108.96,
-      "install_ms": 22.87
+      "total_kb": 101.93,
+      "install_ms": 23.25
     },
     {
       "label": "Go agent-flow (minimal)",
       "files": 33,
       "py_files": 0,
-      "total_kb": 83.83,
-      "install_ms": 21.4
+      "total_kb": 76.8,
+      "install_ms": 23.95
     }
   ],
   "memory_rss": [
     {
       "command": "slop-check",
-      "python_rss_mb": 11.89,
-      "go_rss_mb": 11.81,
+      "python_rss_mb": 11.81,
+      "go_rss_mb": 11.67,
       "ratio": 1.01
     },
     {
       "command": "flow status",
-      "python_rss_mb": 21.66,
-      "go_rss_mb": 12.69,
-      "ratio": 1.71
+      "python_rss_mb": 21.59,
+      "go_rss_mb": 12.7,
+      "ratio": 1.7
     }
   ]
 }

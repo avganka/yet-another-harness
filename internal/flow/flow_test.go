@@ -163,6 +163,21 @@ func TestFullSingleRepoLifecycleWithFreshContextAndFinish(t *testing.T) {
 	if !strings.Contains(out.String(), "ready fixes 0") {
 		t.Fatalf("expected ready, got %s", out.String())
 	}
+	if len(orca.sentMessages) == 0 || !strings.Contains(orca.sentMessages[len(orca.sentMessages)-1], "FLOW approve SHA") {
+		t.Fatalf("expected ready progressive disclosure guidance in planner notification, got: %v", orca.sentMessages)
+	}
+	// Verify FLOW status exposes next_guidance for resumed sessions.
+	out.Reset()
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "status"}); err != nil {
+		t.Fatalf("status ready: %v", err)
+	}
+	var stReady map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &stReady); err != nil {
+		t.Fatalf("parse status ready: %v", err)
+	}
+	if ng, _ := stReady["next_guidance"].(string); !strings.Contains(ng, "FLOW approve SHA") {
+		t.Fatalf("expected next_guidance in ready status, got: %v", stReady)
+	}
 
 	// 4. approve -> reviewing
 	out.Reset()
@@ -246,6 +261,12 @@ func TestFullSingleRepoLifecycleWithFreshContextAndFinish(t *testing.T) {
 	writeReview(end3, "принято", "проверено → выполнено")
 	if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "done", Arg: tokRev3}); err != nil {
 		t.Fatalf("reviewer done 3: %v", err)
+	}
+	accMsg := orca.sentMessages[len(orca.sentMessages)-1]
+	for _, want := range []string{"FLOW finish-plan", "FLOW sync", "FLOW finish FINGERPRINT", "FLOW cleanup COMMIT"} {
+		if !strings.Contains(accMsg, want) {
+			t.Fatalf("expected accepted progressive disclosure guidance to contain %q, got: %s", want, accMsg)
+		}
 	}
 
 	// 9. summary + finish-plan -> finish -> cleanup
