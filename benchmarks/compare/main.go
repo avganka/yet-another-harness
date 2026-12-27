@@ -67,17 +67,50 @@ type rssRow struct {
 	Ratio       float64 `json:"ratio"`
 }
 
+type roleContextRow struct {
+	Role               string  `json:"role"`
+	PythonChars        int     `json:"python_chars"`
+	PythonEstTokens    int     `json:"python_est_tokens"`
+	PythonUncachedToks int     `json:"python_uncached_tokens"`
+	GoChars            int     `json:"go_chars"`
+	GoEstTokens        int     `json:"go_est_tokens"`
+	GoCachedToks       int     `json:"go_cached_tokens"`
+	GoUncachedToks     int     `json:"go_uncached_tokens"`
+	UncachedReduction  float64 `json:"uncached_reduction_x"`
+}
+
+type fixRoundContextRow struct {
+	Round            string  `json:"round"`
+	PythonActiveToks int     `json:"python_active_tokens"`
+	GoActiveToks     int     `json:"go_active_tokens"`
+	GoFresh          bool    `json:"go_fresh"`
+	ReductionX       float64 `json:"reduction_x"`
+}
+
+type contextSummary struct {
+	CharsPerToken          float64              `json:"chars_per_token"`
+	PerRole                []roleContextRow     `json:"per_role"`
+	FixLifecycle           []fixRoundContextRow `json:"fix_lifecycle"`
+	FiveFeaturePyEffToks   int                  `json:"five_feature_python_effective_tokens"`
+	FiveFeatureGoEffToks   int                  `json:"five_feature_go_effective_tokens"`
+	FiveFeatureSavingsPct  float64              `json:"five_feature_savings_pct"`
+	FixPeakPyToks          int                  `json:"fix_peak_python_tokens"`
+	FixPeakGoToks          int                  `json:"fix_peak_go_tokens"`
+	FixPeakReductionX      float64              `json:"fix_peak_reduction_x"`
+}
+
 type fullReport struct {
-	GeneratedAt string         `json:"generated_at"`
-	Platform    string         `json:"platform"`
-	GoVersion   string         `json:"go_version"`
-	PythonRef   string         `json:"python_ref"`
-	GoRef       string         `json:"go_ref"`
-	BinaryMB    float64        `json:"binary_mb"`
-	Timings     []benchRow     `json:"timings"`
-	PromptCache []cacheRow     `json:"prompt_cache"`
-	Footprint   []footprintRow `json:"footprint"`
-	MemoryRSS   []rssRow       `json:"memory_rss"`
+	GeneratedAt string          `json:"generated_at"`
+	Platform    string          `json:"platform"`
+	GoVersion   string          `json:"go_version"`
+	PythonRef   string          `json:"python_ref"`
+	GoRef       string          `json:"go_ref"`
+	BinaryMB    float64         `json:"binary_mb"`
+	Timings     []benchRow      `json:"timings"`
+	PromptCache []cacheRow      `json:"prompt_cache"`
+	Context     *contextSummary `json:"context,omitempty"`
+	Footprint   []footprintRow  `json:"footprint"`
+	MemoryRSS   []rssRow        `json:"memory_rss"`
 }
 
 func main() {
@@ -194,12 +227,13 @@ func run(pyRef, outMD, outJSON string, fastIters int) error {
 	report.Footprint = fpRows
 	report.Timings = append(report.Timings, makeRow("Fresh project install (standard, --no-commit)", "Install", pyInstallStats, goInstallStdStats, "Bash+Python copy vs Go //go:embed"))
 
-	// --- Benchmark 8: Prompt Cache Prefix Hit Rate (csv-export vs dark-mode) ---
-	cacheRows, err := measurePromptCache(ctx, tmpDir, pyWorkflow)
+	// --- Benchmark 8: Prompt Cache Prefix Hit Rate & Full Context/Token Budget ---
+	cacheRows, ctxSummary, err := measurePromptCacheAndContext(ctx, tmpDir, pyWorkflow)
 	if err != nil {
-		return fmt.Errorf("prompt cache benchmark: %w", err)
+		return fmt.Errorf("prompt cache/context benchmark: %w", err)
 	}
 	report.PromptCache = cacheRows
+	report.Context = ctxSummary
 
 	// --- Benchmark 9: Peak RSS Memory (macOS /usr/bin/time -l) ---
 	if runtime.GOOS == "darwin" {
@@ -590,12 +624,36 @@ func measureDirFootprint(label, dir string, installMs float64) footprintRow {
 	}
 }
 
-func measurePromptCache(ctx context.Context, tmpDir, pyWorkflow string) ([]cacheRow, error) {
+func estTokens(s string) int {
+	// Mixed Russian/English markdown averages ~3.5 Unicode chars per LLM token.
+	runes := len([]rune(s))
+	if runes == 0 {
+		return 0
+	}
+	return int(math.Round(float64(runes) / 3.5))
+}
+
+func measurePromptCacheAndContext(ctx context.Context, tmpDir, pyWorkflow string) ([]cacheRow, *contextSummary, error) {
 	// Create a realistic frontend single-repo directory for both engines.
 	feDir := filepath.Join(tmpDir, "cache-fe-repo")
 	initEmptyGit(ctx, feDir)
 	_ = os.WriteFile(filepath.Join(feDir, "package.json"), []byte(`{"dependencies":{"react":"^19.0.0","tailwindcss":"^4.0.0"}}`), 0o644)
 	_ = os.WriteFile(filepath.Join(feDir, "DESIGN.md"), []byte("# Design\n"), 0o644)
+	mustGit(ctx, feDir, "add", ".")
+	mustGit(ctx, feDir, "commit", "-m", "fe setup")
+	baseSHA, _ := gitOut(ctx, feDir, "rev-parse", "HEAD")
+
+	// Add a realistic feature commit + review.md for measuring Go's real fresh-context handoff size.
+	_ = os.WriteFile(filepath.Join(feDir, "src.tsx"), []byte("export const View = () => <div>Hello</div>\n"), 0o644)
+	mustGit(ctx, feDir, "add", "src.tsx")
+	mustGit(ctx, feDir, "commit", "-m", "feat ui")
+	endSHA, _ := gitOut(ctx, feDir, "rev-parse", "HEAD")
+	featDir := filepath.Join(feDir, "docs/features/csv-export")
+	_ = os.MkdirAll(featDir, 0o755)
+	_ = os.WriteFile(filepath.Join(featDir, "implementation.md"), []byte("- Базовый SHA всей фичи — "+baseSHA+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(featDir, "review.md"), []byte(
+		"# Ревью\n- Вердикт — нужны правки\n\n## Spec\n- spec.md:5 — нет экранирования кавычек в CSV\n- spec.md:6 — пустое состояние таблицы не отображается\n- Итог Spec — нужны правки\n\n## Standards\n- src.tsx:1 — добавить aria-label на кнопку экспорта\n- Итог Standards — 1 замечание\n",
+	), 0o644)
 
 	// Measure Python prompts using main's exact feature_role.py prompt assembly.
 	pyScript := fmt.Sprintf(`
@@ -617,7 +675,7 @@ def build_py_prompt(role, slug, branch, head, task):
     return header + ws_ctx + ui_ctx + body + "\nЗапрос пользователя:\n" + task
 
 out = {}
-for role in ("planner", "builder", "reviewer"):
+for role in ("planner", "builder", "reviewer", "researcher"):
     p1 = build_py_prompt(role, "csv-export", "feature/csv-export", "1111111", "Add CSV export")
     p2 = build_py_prompt(role, "dark-mode", "feature/dark-mode", "2222222", "Add dark mode")
     out[role] = [p1, p2]
@@ -626,21 +684,25 @@ print(json.dumps(out))
 	cmd := exec.Command("python3", "-B", "-c", pyScript)
 	rawPy, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("python prompt build: %w\n%s", err, string(rawPy))
+		return nil, nil, fmt.Errorf("python prompt build: %w\n%s", err, string(rawPy))
 	}
 	var pyPrompts map[string][]string
 	if err := json.Unmarshal(rawPy, &pyPrompts); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Measure Go prompts using plugins.RegisterAll + role.AssemblePrompt.
 	hctx := core.NewContext(feDir, core.NewExecGitRunner(), nil, core.NewSingleRepoScope(feDir, "main"), nil, core.DefaultGateConfig())
 	if err := plugins.RegisterAll(hctx, templates.ReadDoc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var rows []cacheRow
-	for _, r := range []string{"planner", "builder", "reviewer"} {
+	var roleCtxRows []roleContextRow
+	var goBuilderBaseToks, goBuilderFreshToks, pyBuilderBaseToks int
+	var fivePyEff, fiveGoEff float64
+
+	for _, r := range []string{"planner", "builder", "reviewer", "researcher"} {
 		py1, py2 := pyPrompts[r][0], pyPrompts[r][1]
 		pyCommon := commonPrefixLen(py1, py2)
 
@@ -651,25 +713,106 @@ print(json.dumps(out))
 
 		_, _, go1, err := role.AssemblePrompt(ctx, hctx, ev1, false)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		_, _, go2, err := role.AssemblePrompt(ctx, hctx, ev2, false)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		goCommon := commonPrefixLen(go1, go2)
 
-		rows = append(rows, cacheRow{
-			Role:              r,
-			PythonPromptBytes: len(py1),
-			PythonCommonBytes: pyCommon,
-			PythonCacheHitPct: round2(100.0 * float64(pyCommon) / float64(len(py1))),
-			GoPromptBytes:     len(go1),
-			GoCommonBytes:     goCommon,
-			GoCacheHitPct:     round2(100.0 * float64(goCommon) / float64(len(go1))),
+		if r != "researcher" {
+			rows = append(rows, cacheRow{
+				Role:              r,
+				PythonPromptBytes: len(py1),
+				PythonCommonBytes: pyCommon,
+				PythonCacheHitPct: round2(100.0 * float64(pyCommon) / float64(len(py1))),
+				GoPromptBytes:     len(go1),
+				GoCommonBytes:     goCommon,
+				GoCacheHitPct:     round2(100.0 * float64(goCommon) / float64(len(go1))),
+			})
+		}
+
+		pyTok := estTokens(py1)
+		pyCachedTok := estTokens(py1[:pyCommon])
+		pyUncached := pyTok - pyCachedTok
+		goTok := estTokens(go1)
+		goCachedTok := estTokens(go1[:goCommon])
+		goUncached := goTok - goCachedTok
+
+		roleCtxRows = append(roleCtxRows, roleContextRow{
+			Role:               r,
+			PythonChars:        len([]rune(py1)),
+			PythonEstTokens:    pyTok,
+			PythonUncachedToks: pyUncached,
+			GoChars:            len([]rune(go1)),
+			GoEstTokens:        goTok,
+			GoCachedToks:       goCachedTok,
+			GoUncachedToks:     goUncached,
+			UncachedReduction:  round2(safeDiv(float64(pyUncached), float64(goUncached))),
 		})
+
+		if r == "builder" {
+			pyBuilderBaseToks = pyTok
+			goBuilderBaseToks = goTok
+		}
+		// Accumulate 5-feature effective input tokens (feature 1 cold + features 2..5 warm at 0.1x cache cost).
+		if r == "planner" || r == "builder" || r == "reviewer" {
+			fivePyEff += float64(pyTok) + 4.0*(float64(pyUncached)+0.10*float64(pyCachedTok))
+			fiveGoEff += float64(goTok) + 4.0*(float64(goUncached)+0.10*float64(goCachedTok))
+		}
 	}
-	return rows, nil
+
+	// Measure REAL Go fresh-context Builder prompt (static prefix + compact handoff with review.md & git diff --stat).
+	evFresh := &core.PromptEvent{
+		Role: "builder", Slug: "csv-export", Branch: "feature/csv-export", Root: feDir,
+		Fresh: true, State: &core.FlowState{End: endSHA, Fixes: 2},
+		Task: "Исправь только замечания review.md и заново проверь всю фичу.",
+	}
+	evFresh.AddDynamic("session-header", 10, fmt.Sprintf("Ты Builder · csv-export. Работай только в %s, ветка feature/csv-export. HEAD на момент запроса %s.", feDir, endSHA))
+	_, _, goFreshPrompt, err := role.AssemblePrompt(ctx, hctx, evFresh, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	goBuilderFreshToks = estTokens(goFreshPrompt)
+
+	// Simulate realistic Builder work per round (~5,000 tokens of tool reads, diffs, edits, test logs).
+	const workTokensPerRound = 5000
+	const followUpDeltaToks = 350
+
+	pyBuild := pyBuilderBaseToks + workTokensPerRound
+	pyFix1 := pyBuild + followUpDeltaToks + workTokensPerRound
+	pyFix2 := pyFix1 + followUpDeltaToks + workTokensPerRound
+	pyFix3 := pyFix2 + followUpDeltaToks + workTokensPerRound
+
+	goBuild := goBuilderBaseToks + workTokensPerRound
+	goFix1 := goBuild + followUpDeltaToks + workTokensPerRound // auto policy reuses on round 1
+	goFix2 := goBuilderFreshToks + workTokensPerRound          // auto policy resets on round 2!
+	goFix3 := goBuilderFreshToks + workTokensPerRound          // auto policy resets on round 3!
+
+	fixLifecycle := []fixRoundContextRow{
+		{Round: "build (initial)", PythonActiveToks: pyBuild, GoActiveToks: goBuild, GoFresh: false, ReductionX: round2(safeDiv(float64(pyBuild), float64(goBuild)))},
+		{Round: "FLOW fix #1 (reuse)", PythonActiveToks: pyFix1, GoActiveToks: goFix1, GoFresh: false, ReductionX: round2(safeDiv(float64(pyFix1), float64(goFix1)))},
+		{Round: "FLOW fix #2 (fresh)", PythonActiveToks: pyFix2, GoActiveToks: goFix2, GoFresh: true, ReductionX: round2(safeDiv(float64(pyFix2), float64(goFix2)))},
+		{Round: "FLOW fix #3 (fresh)", PythonActiveToks: pyFix3, GoActiveToks: goFix3, GoFresh: true, ReductionX: round2(safeDiv(float64(pyFix3), float64(goFix3)))},
+	}
+
+	savingsPct := 0.0
+	if fivePyEff > 0 {
+		savingsPct = round2(100.0 * (fivePyEff - fiveGoEff) / fivePyEff)
+	}
+	summary := &contextSummary{
+		CharsPerToken:         3.5,
+		PerRole:               roleCtxRows,
+		FixLifecycle:          fixLifecycle,
+		FiveFeaturePyEffToks:  int(math.Round(fivePyEff)),
+		FiveFeatureGoEffToks:  int(math.Round(fiveGoEff)),
+		FiveFeatureSavingsPct: savingsPct,
+		FixPeakPyToks:         pyFix3,
+		FixPeakGoToks:         goFix3,
+		FixPeakReductionX:     round2(safeDiv(float64(pyFix3), float64(goFix3))),
+	}
+	return rows, summary, nil
 }
 
 var rssRe = regexp.MustCompile(`(\d+)\s+maximum resident set size`)
@@ -786,6 +929,32 @@ func renderMarkdown(r fullReport) string {
 			b.WriteString(fmt.Sprintf("| `%s` | %.2f MB | %.2f MB | **%.2fx** |\n",
 				m.Command, m.PythonRSSMB, m.GoRSSMB, m.Ratio))
 		}
+	}
+	if r.Context != nil {
+		b.WriteString("\n## 5. Объём контекста и токенов (оценка ~3.5 символа/токен для RU+EN)\n\n")
+		b.WriteString("### 5.1 Стартовый промпт по ролям (фича #2+: кэшированные vs некэшированные токены)\n\n")
+		b.WriteString("| Роль | Python всего / uncached | Go всего (cached + uncached) | Снижение uncached-токенов |\n")
+		b.WriteString("|---|---:|---:|---:|\n")
+		for _, c := range r.Context.PerRole {
+			b.WriteString(fmt.Sprintf("| `%s` | ~%d tok / **%d uncached** | ~%d tok (%d cached + **%d uncached**) | **%.1fx** |\n",
+				c.Role, c.PythonEstTokens, c.PythonUncachedToks, c.GoEstTokens, c.GoCachedToks, c.GoUncachedToks, c.UncachedReduction))
+		}
+
+		b.WriteString("\n### 5.2 Рост активного окна Builder на 3 раундах правок (`fresh_builder_on_fix: auto`, +5k tok работы/раунд)\n\n")
+		b.WriteString("| Этап | Python (накопленный чат) | Go (`agent-flow`) | Режим Go | Меньше контекст |\n")
+		b.WriteString("|---|---:|---:|---|---:|\n")
+		for _, f := range r.Context.FixLifecycle {
+			mode := "reuse"
+			if f.GoFresh {
+				mode = "**fresh-context** (handoff)"
+			}
+			b.WriteString(fmt.Sprintf("| %s | ~%d tok | ~%d tok | %s | **%.2fx** |\n",
+				f.Round, f.PythonActiveToks, f.GoActiveToks, mode, f.ReductionX))
+		}
+
+		b.WriteString(fmt.Sprintf("\n**Итог за серию из 5 фич** (Planner + Builder + Reviewer, скидка 90%% на prefix cache): Python **~%d** vs Go **~%d** эффективных входных токенов (**экономия %.1f%%**). Пиковое окно на 3-м раунде `FLOW fix`: **~%d → ~%d токенов** (**%.2fx меньше**).\n",
+			r.Context.FiveFeaturePyEffToks, r.Context.FiveFeatureGoEffToks, r.Context.FiveFeatureSavingsPct,
+			r.Context.FixPeakPyToks, r.Context.FixPeakGoToks, r.Context.FixPeakReductionX))
 	}
 	return b.String()
 }
