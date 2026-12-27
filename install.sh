@@ -3,6 +3,7 @@ set -euo pipefail
 
 usage() {
     printf 'Использование:\n'
+    printf '  bash install.sh [путь-к-проекту] -i | --interactive   # интерактивный мастер настройки\n'
     printf '  bash install.sh [путь-к-проекту] [--profile minimal|standard|full] [--dry-run] [--with-hooks] [--workspace] [--no-commit]\n'
     printf '  bash install.sh [путь-к-workspace] --register <путь-к-сервису> [--name NAME] [--default-branch BRANCH] [--kind frontend|backend|auto] [--with-hooks] [--no-commit]\n'
     printf '  bash install.sh [путь-к-workspace] --migrate-from <single-repo> [--name NAME] [--default-branch BRANCH] [--kind frontend|backend|auto] [--with-hooks] [--keep-artifacts] [--dry-run]\n'
@@ -19,6 +20,7 @@ fail() {
 }
 
 build_only=0
+interactive=0
 forward_args=()
 for arg in "$@"; do
     case "$arg" in
@@ -28,6 +30,9 @@ for arg in "$@"; do
             ;;
         --build-only)
             build_only=1
+            ;;
+        -i|--interactive)
+            interactive=1
             ;;
         *)
             forward_args+=("$arg")
@@ -58,6 +63,10 @@ esac
 if (( build_only == 1 )); then
     printf 'Собран бинарник: %s (%s)\n' "$bin_path" "$("$bin_path" version)"
     exit 0
+fi
+
+if (( interactive == 1 )); then
+    exec "$bin_path" setup "${forward_args[@]}"
 fi
 
 exec "$bin_path" install "${forward_args[@]}"

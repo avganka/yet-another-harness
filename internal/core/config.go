@@ -16,6 +16,14 @@ type ShellHookConfig struct {
 	OnError string `json:"on_error,omitempty"` // "fail" (default) or "warn"
 }
 
+// RoleModelConfig specifies a preferred (agent, model, effort) entry for a role
+// in Orca runtime (stored in .orca-gates.json under "role_models").
+type RoleModelConfig struct {
+	Agent  string `json:"agent"`
+	Model  string `json:"model"`
+	Effort string `json:"effort,omitempty"`
+}
+
 // GateConfig represents project-level harness configuration loaded from
 // .orca-gates.json or docs/agent-workflow/gates.json.
 type GateConfig struct {
@@ -25,6 +33,7 @@ type GateConfig struct {
 	FSObservation     string                       `json:"fs_observation,omitempty"`       // "workspace" | "always" | "off"
 	Runtime           string                       `json:"runtime,omitempty"`              // "auto" | "orca" | "opencode" | "codex" | "claude" | "manual"
 	RuntimeModels     map[string]string            `json:"runtime_models,omitempty"`       // optional per-role model override for CLI runtimes
+	RoleModels        map[string][]RoleModelConfig `json:"role_models,omitempty"`          // optional per-role model priority override for Orca
 	Hooks             map[string][]ShellHookConfig `json:"hooks,omitempty"`
 	HasRoutineChecks  bool                         `json:"-"`
 	HasTimeoutSeconds bool                         `json:"-"`

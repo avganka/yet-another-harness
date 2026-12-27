@@ -22,6 +22,7 @@ import (
 	"github.com/alexkalmuk/ai-harness/internal/role"
 	"github.com/alexkalmuk/ai-harness/internal/slop"
 	"github.com/alexkalmuk/ai-harness/internal/templates"
+	"github.com/alexkalmuk/ai-harness/internal/wizard"
 	"github.com/alexkalmuk/ai-harness/internal/workspace"
 )
 
@@ -63,6 +64,10 @@ func run(args []string) int {
 		return cmdSlopCheck(rest)
 	case "install":
 		err = cmdInstall(ctx, rest)
+	case "setup":
+		err = cmdSetup(ctx, rest)
+	case "models":
+		err = cmdModels(ctx, rest)
 	case "runtime":
 		err = cmdRuntime(ctx, rest)
 	default:
@@ -93,7 +98,9 @@ func printUsage() {
   orca-flow preview start|stop|status|serve [--runtime ...] ...
   orca-flow ask [--confirm spec|review|sync|finish] ...
   orca-flow slop-check <files...>
-  orca-flow install [target] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
+  orca-flow install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
+  orca-flow setup [target]
+  orca-flow models [--runtime auto|orca|opencode|codex|claude]
   orca-flow runtime [--runtime auto|orca|opencode|codex|claude|manual]
   orca-flow version
 `)
@@ -782,6 +789,16 @@ func cmdInstall(ctx context.Context, args []string) error {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
+		case "-i", "--interactive":
+			var targetArg string
+			for _, a := range args {
+				if !strings.HasPrefix(a, "-") {
+					targetArg = a
+					break
+				}
+			}
+			_, err := wizard.Run(ctx, wizard.Options{Target: targetArg})
+			return err
 		case "--dry-run":
 			opts.DryRun = true
 		case "--with-hooks":
@@ -887,6 +904,42 @@ func cmdRuntime(ctx context.Context, args []string) error {
 	encoded, _ := json.MarshalIndent(map[string]any{
 		"active":   active,
 		"runtimes": rows,
+	}, "", "  ")
+	fmt.Println(string(encoded))
+	return nil
+}
+
+func cmdSetup(ctx context.Context, args []string) error {
+	target := ""
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") && target == "" {
+			target = a
+		}
+	}
+	_, err := wizard.Run(ctx, wizard.Options{Target: target})
+	return err
+}
+
+func cmdModels(ctx context.Context, args []string) error {
+	runtimeFlag := ""
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--runtime" && i+1 < len(args) {
+			runtimeFlag = args[i+1]
+			i++
+		}
+	}
+	root, _ := gitTopLevel(ctx)
+	cfg, _ := core.LoadGateConfig(root)
+	rt, err := agentrt.Resolve(ctx, core.NewExecGitRunner(), core.NewExecOrcaClient(), root, runtimeFlag, cfg.Runtime)
+	if err != nil {
+		return err
+	}
+	models, source := agentrt.DiscoverModels(ctx, core.NewExecOrcaClient(), rt.Name())
+	encoded, _ := json.MarshalIndent(map[string]any{
+		"runtime": rt.Name(),
+		"source":  source,
+		"count":   len(models),
+		"models":  models,
 	}, "", "  ")
 	fmt.Println(string(encoded))
 	return nil

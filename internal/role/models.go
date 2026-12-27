@@ -305,6 +305,37 @@ func ResolveChatModel(chat map[string]any, sessions map[string][]string, role st
 	return ""
 }
 
+// CandidatesForRole merges any user-configured RoleModels from GateConfig ahead of DefaultModels
+// so project preferences always take priority while preserving automatic quota fallback.
+func CandidatesForRole(role string, cfg core.GateConfig) []ModelCandidate {
+	var out []ModelCandidate
+	seen := map[ModelPair]bool{}
+	if cfg.RoleModels != nil {
+		for _, custom := range cfg.RoleModels[role] {
+			if custom.Agent == "" || custom.Model == "" {
+				continue
+			}
+			pair := ModelPair{Agent: custom.Agent, Model: custom.Model}
+			if !seen[pair] {
+				seen[pair] = true
+				out = append(out, ModelCandidate{
+					Agent:  custom.Agent,
+					Model:  custom.Model,
+					Effort: custom.Effort,
+				})
+			}
+		}
+	}
+	for _, def := range DefaultModels[role] {
+		pair := ModelPair{Agent: def.Agent, Model: def.Model}
+		if !seen[pair] {
+			seen[pair] = true
+			out = append(out, def)
+		}
+	}
+	return out
+}
+
 // SelectCandidates orders available (agent, model, effort) candidates respecting installed agents,
 // quota limits, excluded models, and previously tried models.
 func SelectCandidates(
@@ -314,11 +345,28 @@ func SelectCandidates(
 	exclude map[ModelPair]bool,
 	tried map[ModelPair]bool,
 	nowMs int64,
+	cfgOverride ...core.GateConfig,
+) ([]ModelCandidate, error) {
+	var cfg core.GateConfig
+	if len(cfgOverride) > 0 {
+		cfg = cfgOverride[0]
+	}
+	return selectCandidatesFromList(role, CandidatesForRole(role, cfg), installed, limits, exclude, tried, nowMs)
+}
+
+func selectCandidatesFromList(
+	role string,
+	list []ModelCandidate,
+	installed map[string]bool,
+	limits map[string]any,
+	exclude map[ModelPair]bool,
+	tried map[ModelPair]bool,
+	nowMs int64,
 ) ([]ModelCandidate, error) {
 	var fresh, reused, nearLimit []ModelCandidate
 	var reasons []string
 
-	for _, cand := range DefaultModels[role] {
+	for _, cand := range list {
 		pair := ModelPair{Agent: cand.Agent, Model: cand.Model}
 		if exclude[pair] {
 			reasons = append(reasons, fmt.Sprintf("%s/%s — исключена для переключения", cand.Agent, cand.Model))

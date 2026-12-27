@@ -15,18 +15,17 @@
 Открой Git-проект в Orca и вызови установщик. Для сборки бинарника `orca-flow` в `~/.local/bin/orca-flow` нужен Go 1.24+.
 
 ```bash
-# Собрать/обновить бинарник orca-flow и установить шаблоны в проект:
-bash /путь/к/ai-harness/install.sh /путь/к/репозиторию
+# Интерактивный мастер настройки (single/multi-repo, рантайм, живой список моделей с поиском, политики, git-хуки):
+bash /путь/к/ai-harness/install.sh -i
+# или после установки бинарника:
+orca-flow setup [путь-к-проекту]
+orca-flow install [путь-к-проекту] -i
 
-# Профили установки (--profile minimal | standard | full; по умолчанию standard, для --workspace — full):
-bash /путь/к/ai-harness/install.sh /путь/к/репозиторию --profile minimal
-bash /путь/к/ai-harness/install.sh /путь/к/репозиторию --profile standard --with-hooks
+# Неинтерактивная установка (для скриптов/CI):
+bash /путь/к/ai-harness/install.sh /путь/к/репозиторию [--profile minimal|standard|full] [--with-hooks] [--workspace] [--no-commit]
 
 # Только собрать/обновить глобальный бинарник ~/.local/bin/orca-flow:
 bash /путь/к/ai-harness/install.sh --build-only
-
-# После установки бинарника (если ~/.local/bin в PATH) можно вызывать напрямую:
-orca-flow install /путь/к/репозиторию [--profile minimal|standard|full] [--with-hooks] [--workspace] [--dry-run] [--no-commit]
 ```
 
 Установщик добавит только `.agents/skills/` и `.md`-инструкции в `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`, при обновлении со старой Python-версии аккуратно удалит нетронутые устаревшие `.py`-файлы (не трогая изменённые вручную) и автоматически закоммитит только управляемые файлы харнесса (`--no-commit` отключает автокоммит).
@@ -44,7 +43,9 @@ orca-flow install /путь/к/репозиторию [--profile minimal|standar
 | `orca-flow preview start \| stop \| status \| serve ...` | Локальный dev-сервер (плюс встроенный HTTP-сервер статики) и вкладка Orca Browser |
 | `orca-flow ask [--confirm spec\|review\|sync\|finish] ...` | Системный диалог macOS при отсутствии встроенной формы |
 | `orca-flow slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
-| `orca-flow install [target] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям и управление workspace |
+| `orca-flow install [target] [-i] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям (или интерактивный мастер с `-i`) |
+| `orca-flow setup [target]` | Интерактивный мастер: single/multi-repo, профиль, рантайм, живой выбор моделей и `effort` по ролям, политики, `.orca-gates.json` |
+| `orca-flow models [--runtime ...]` | Живой список доступных моделей на машине (`orca agent models` / `opencode models`) |
 
 ## Рантаймы (`--runtime`): Orca, OpenCode CLI, Codex CLI, Claude Code CLI и Manual
 
