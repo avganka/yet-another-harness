@@ -128,7 +128,7 @@ func TestWorkspaceRegisterSyncWorktreesScopeAndUnregister(t *testing.T) {
 
 	// Commit workspace config so feature worktree sees workspace.json.
 	_, _ = git.Run(ctx, wsDir, "add", ".")
-	_, _, _, _ = git.RunWithEnv(ctx, wsDir, []string{"ORCA_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", "ws setup")
+	_, _, _, _ = git.RunWithEnv(ctx, wsDir, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", "ws setup")
 
 	// Mount read-only worktrees, then promote api onto feature/demo while web stays read-only.
 	mounted, err := PrepareReadonly(ctx, git, wsDir, nil)

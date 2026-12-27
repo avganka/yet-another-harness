@@ -122,8 +122,8 @@ func run(pyRef, outMD, outJSON string, fastIters int) error {
 	pyWorkflow := filepath.Join(pyBase, "project", "docs", "agent-workflow")
 
 	// 2. Build Go binary from current checkout.
-	goBin := filepath.Join(tmpDir, "orca-flow")
-	buildCmd := exec.CommandContext(ctx, "go", "build", "-o", goBin, "./cmd/orca-flow")
+	goBin := filepath.Join(tmpDir, "agent-flow")
+	buildCmd := exec.CommandContext(ctx, "go", "build", "-o", goBin, "./cmd/agent-flow")
 	buildCmd.Dir = repoRoot
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("go build failed: %w\n%s", err, string(out))
@@ -155,13 +155,17 @@ func run(pyRef, outMD, outJSON string, fastIters int) error {
 	// --- Benchmark 2: flow status (locked state read) ---
 	singleRepo, singleBase, singleEnd := makeSingleFixture(ctx, filepath.Join(tmpDir, "single-repo"))
 	gitDir, _ := gitOut(ctx, singleRepo, "rev-parse", "--absolute-git-dir")
-	_ = os.WriteFile(filepath.Join(gitDir, "orca-demo.json"), []byte(`{"stage":"ready","fixes":1,"rev":"1","end":"`+singleEnd+`"}`), 0o644)
+	statusJSON := []byte(`{"stage":"ready","fixes":1,"rev":"1","end":"` + singleEnd + `"}`)
+	_ = os.WriteFile(filepath.Join(gitDir, "orca-demo.json"), statusJSON, 0o600)
+	_ = os.WriteFile(filepath.Join(gitDir, "agent-flow-demo.json"), statusJSON, 0o600)
 	pyStatus := measureCmd(fastIters, singleRepo, "python3", "-B", filepath.Join(pyWorkflow, "flow.py"), "demo", "status")
 	goStatus := measureCmd(fastIters, singleRepo, goBin, "flow", "demo", "status")
 	report.Timings = append(report.Timings, makeRow("CLI: flow status (flock + git + JSON)", "CLI Latency", pyStatus, goStatus, "Locked state read"))
 
 	// --- Benchmark 3: single-repo gates check (secrets diff across 15 commits + routine check) ---
-	_ = os.WriteFile(filepath.Join(singleRepo, ".orca-gates.json"), []byte(`{"routine_checks":["true"],"timeout_seconds":30}`), 0o644)
+	gateCfg := []byte(`{"routine_checks":["true"],"timeout_seconds":30}`)
+	_ = os.WriteFile(filepath.Join(singleRepo, ".orca-gates.json"), gateCfg, 0o644)
+	_ = os.WriteFile(filepath.Join(singleRepo, ".agent-flow.json"), gateCfg, 0o644)
 	pyGateSingle := measureCmd(fastIters, singleRepo, "python3", "-B", filepath.Join(pyWorkflow, "gates.py"), "check", singleBase, singleEnd)
 	goGateSingle := measureCmd(fastIters, singleRepo, goBin, "gates", "check", singleBase, singleEnd)
 	report.Timings = append(report.Timings, makeRow("Single-repo gates check (15 commits diff + check)", "Gates", pyGateSingle, goGateSingle, "Secrets scan + routine check"))
@@ -176,6 +180,7 @@ func run(pyRef, outMD, outJSON string, fastIters int) error {
 	wsGitDir, _ := gitOut(ctx, wsRoot, "rev-parse", "--absolute-git-dir")
 	wsStateBytes, _ := json.Marshal(wsState)
 	_ = os.WriteFile(filepath.Join(wsGitDir, "orca-bench.json"), wsStateBytes, 0o600)
+	_ = os.WriteFile(filepath.Join(wsGitDir, "agent-flow-bench.json"), wsStateBytes, 0o600)
 	pyFinishPlan := measureCmd(5, wsRoot, "python3", "-B", filepath.Join(pyWorkflow, "flow.py"), "bench", "finish-plan")
 	goFinishPlan := measureCmd(5, wsRoot, goBin, "flow", "bench", "finish-plan")
 	report.Timings = append(report.Timings, makeRow("Multi-repo finish-plan (git merge-tree × 4, cold CLI)", "Multi-repo Parallelism", pyFinishPlan, goFinishPlan, "Both cold CLI: sequential Python vs parallel Go"))
@@ -341,7 +346,9 @@ func makeMultiRepoFixture(ctx context.Context, baseDir string, numRepos int) (st
 		mustGit(ctx, svcDir, "config", "user.email", "bench@example.com")
 		_ = os.WriteFile(filepath.Join(svcDir, "app.go"), []byte("package app\n"), 0o644)
 		// Each service has a realistic fast check (~250ms, e.g. typecheck/unit test).
-		_ = os.WriteFile(filepath.Join(svcDir, ".orca-gates.json"), []byte(`{"routine_checks":["sleep 0.25"],"timeout_seconds":30}`), 0o644)
+		svcGate := []byte(`{"routine_checks":["sleep 0.25"],"timeout_seconds":30}`)
+		_ = os.WriteFile(filepath.Join(svcDir, ".orca-gates.json"), svcGate, 0o644)
+		_ = os.WriteFile(filepath.Join(svcDir, ".agent-flow.json"), svcGate, 0o644)
 		mustGit(ctx, svcDir, "add", ".")
 		mustGit(ctx, svcDir, "commit", "-m", "init "+name)
 		if _, err := workspace.AddRepo(ctx, git, wsMain, svcDir, workspace.AddRepoOptions{Name: name}); err != nil {
@@ -549,8 +556,8 @@ func measureInstallAndFootprint(ctx context.Context, iters int, tmpDir, pyBase, 
 
 	rows := []footprintRow{
 		measureDirFootprint("Python (main)", pyLastDir, pySt.MedianMs),
-		measureDirFootprint("Go orca-flow (standard)", goStdLastDir, goStdSt.MedianMs),
-		measureDirFootprint("Go orca-flow (minimal)", goMinLastDir, goMinSt.MedianMs),
+		measureDirFootprint("Go agent-flow (standard)", goStdLastDir, goStdSt.MedianMs),
+		measureDirFootprint("Go agent-flow (minimal)", goMinLastDir, goMinSt.MedianMs),
 	}
 	return rows, pySt, goStdSt
 }
@@ -742,7 +749,7 @@ func round2(v float64) float64 {
 
 func renderMarkdown(r fullReport) string {
 	var b strings.Builder
-	b.WriteString("# Бенчмарк: Python (`main`) vs Go (`orca-flow`)\n\n")
+	b.WriteString("# Бенчмарк: Python (`main`) vs Go (`agent-flow`)\n\n")
 	b.WriteString(fmt.Sprintf("- **Платформа:** %s, %s\n", r.Platform, r.GoVersion))
 	b.WriteString(fmt.Sprintf("- **Сравнение:** Python `%s` vs Go `%s` (бинарник `%.1f MB`, 0 внешних зависимостей)\n\n", r.PythonRef, r.GoRef, r.BinaryMB))
 

@@ -10,8 +10,8 @@ import (
 	"github.com/alexkalmuk/ai-harness/internal/core"
 )
 
-// Resolve selects a core.Runtime using explicit flag -> ORCA_FLOW_RUNTIME env ->
-// .orca-gates.json runtime -> automatic host detection.
+// Resolve selects a core.Runtime using explicit flag -> AGENT_FLOW_RUNTIME env ->
+// .agent-flow.json runtime -> automatic host detection.
 func Resolve(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, requested, configRuntime string) (core.Runtime, error) {
 	if git == nil {
 		git = core.NewExecGitRunner()
@@ -22,7 +22,7 @@ func Resolve(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root
 
 	choice := strings.ToLower(strings.TrimSpace(requested))
 	if choice == "" {
-		choice = strings.ToLower(strings.TrimSpace(os.Getenv("ORCA_FLOW_RUNTIME")))
+		choice = strings.ToLower(strings.TrimSpace(os.Getenv("AGENT_FLOW_RUNTIME")))
 	}
 	if choice == "" {
 		choice = strings.ToLower(strings.TrimSpace(configRuntime))

@@ -9,12 +9,12 @@ description: "Открыть исследование или обсуждени�
 
 - **Обсудить / решить без отдельного worktree (быстро, по умолчанию для вопросов):** добавь `--no-worktree`.
 - **Изолированный worktree (`research/<slug>`):** запусти без `--no-worktree` (добавляй `--base` только по явной просьбе).
-- **Удалить ненужный worktree исследования:** `orca-flow role researcher SLUG --cleanup`.
+- **Удалить ненужный worktree исследования:** `agent-flow role researcher SLUG --cleanup`.
 
 ```bash
-orca-flow role researcher SLUG --no-worktree <<'ORCA_RESEARCH_END'
+agent-flow role researcher SLUG --no-worktree <<'AGENT_FLOW_RESEARCH_END'
 Вопрос пользователя
-ORCA_RESEARCH_END
+AGENT_FLOW_RESEARCH_END
 ```
 
 Сообщи имя чата и slug. Не запускай Planner автоматически. Для продолжения пиши в Researcher. При ошибке не повторяй отправку вслепую.

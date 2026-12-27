@@ -100,7 +100,7 @@ func (s *FileStateStore) StatePath(ctx context.Context, root, slug string) (stri
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(gitDir, fmt.Sprintf("orca-%s.json", slug)), nil
+	return filepath.Join(gitDir, fmt.Sprintf("agent-flow-%s.json", slug)), nil
 }
 
 func (s *FileStateStore) Load(path string) (FlowState, error) {

@@ -651,7 +651,7 @@ func syncWorkspaceAfterMerge(ctx context.Context, git core.GitRunner, mainPath, 
 		return "", false, err
 	}
 	commitArgs := append([]string{"commit", "-m", fmt.Sprintf("Sync workspace services after %s", slug), "--"}, syncPaths...)
-	stdout, stderr, code, err := git.RunWithEnv(ctx, mainPath, []string{"ORCA_ALLOW_MAIN_COMMIT=1"}, "", commitArgs...)
+	stdout, stderr, code, err := git.RunWithEnv(ctx, mainPath, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "", commitArgs...)
 	if err != nil || code != 0 {
 		detail := strings.TrimSpace(stderr)
 		if detail == "" {

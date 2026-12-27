@@ -10,11 +10,11 @@ import (
 	"github.com/alexkalmuk/ai-harness/internal/core"
 )
 
-const ManagedHookMarker = "# orca-git-guardrail"
+const ManagedHookMarker = "# agent-flow-git-guardrail"
 
 // PreCommitHook returns a pure-bash (~5ms) pre-commit hook that blocks:
-// 1. Direct commits to protected branches (main, master, default_branch) unless ORCA_ALLOW_MAIN_COMMIT=1.
-// 2. Commits during active "reviewing" stage in .git/orca-*.json unless ORCA_ALLOW_REVIEW_COMMIT=1.
+// 1. Direct commits to protected branches (main, master, default_branch) unless AGENT_FLOW_ALLOW_MAIN_COMMIT=1.
+// 2. Commits during active "reviewing" stage in .git/agent-flow-*.json unless AGENT_FLOW_ALLOW_REVIEW_COMMIT=1.
 func PreCommitHook(protectedBranches []string) string {
 	seen := map[string]bool{}
 	var branches []string
@@ -32,22 +32,22 @@ func PreCommitHook(protectedBranches []string) string {
 	return fmt.Sprintf(`#!/usr/bin/env bash
 %s
 set -euo pipefail
-if [[ "${ORCA_ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
+if [[ "${AGENT_FLOW_ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
     branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
     if %s; then
-        echo "Orca guardrail: прямые коммиты в $branch заблокированы. Используй ветку фичи или ORCA_ALLOW_MAIN_COMMIT=1." >&2
+        echo "agent-flow guardrail: прямые коммиты в $branch заблокированы. Используй ветку фичи или AGENT_FLOW_ALLOW_MAIN_COMMIT=1." >&2
         exit 1
     fi
 fi
-if [[ "${ORCA_ALLOW_REVIEW_COMMIT:-0}" != "1" ]]; then
+if [[ "${AGENT_FLOW_ALLOW_REVIEW_COMMIT:-0}" != "1" ]]; then
     check_review_dir() {
         local gd="$1"
         [[ -n "$gd" && -d "$gd" ]] || return 0
         local st
         shopt -s nullglob
-        for st in "$gd"/orca-*.json; do
+        for st in "$gd"/agent-flow-*.json; do
             if grep -qE '"stage"[[:space:]]*:[[:space:]]*"reviewing"' "$st" 2>/dev/null; then
-                echo "Orca guardrail: коммиты заблокированы на этапе reviewing ($st). Сначала заверши ревью через FLOW done или задай ORCA_ALLOW_REVIEW_COMMIT=1." >&2
+                echo "agent-flow guardrail: коммиты заблокированы на этапе reviewing ($st). Сначала заверши ревью через FLOW done или задай AGENT_FLOW_ALLOW_REVIEW_COMMIT=1." >&2
                 exit 1
             fi
         done
@@ -67,14 +67,14 @@ fi
 `, ManagedHookMarker, strings.Join(checks, " || "))
 }
 
-// PrePushHook blocks accidental git push unless ORCA_ALLOW_PUSH=1.
+// PrePushHook blocks accidental git push unless AGENT_FLOW_ALLOW_PUSH=1.
 const PrePushHook = `#!/usr/bin/env bash
 ` + ManagedHookMarker + `
 set -euo pipefail
-if [[ "${ORCA_ALLOW_PUSH:-0}" == "1" ]]; then
+if [[ "${AGENT_FLOW_ALLOW_PUSH:-0}" == "1" ]]; then
     exit 0
 fi
-echo "Orca guardrail: git push заблокирован. Для явного пуша пользователем задай ORCA_ALLOW_PUSH=1." >&2
+echo "agent-flow guardrail: git push заблокирован. Для явного пуша пользователем задай AGENT_FLOW_ALLOW_PUSH=1." >&2
 exit 1
 `
 

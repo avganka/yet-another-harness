@@ -23,7 +23,7 @@ func NewOpenCodeRuntime(git core.GitRunner) *OpenCodeRuntime {
 	if git == nil {
 		git = core.NewExecGitRunner()
 	}
-	bin := strings.TrimSpace(os.Getenv("ORCA_FLOW_OPENCODE_BIN"))
+	bin := strings.TrimSpace(os.Getenv("AGENT_FLOW_OPENCODE_BIN"))
 	if bin == "" {
 		bin = "opencode"
 	}
@@ -86,10 +86,10 @@ func (r *OpenCodeRuntime) DispatchRole(
 	if reuse {
 		args = append(args, "--session", prevSession)
 	}
-	if model := resolveRuntimeModel(hctx.Config, req.Role, "ORCA_FLOW_OPENCODE_MODEL"); model != "" {
+	if model := resolveRuntimeModel(hctx.Config, req.Role, "AGENT_FLOW_OPENCODE_MODEL"); model != "" {
 		args = append(args, "--model", model)
 	}
-	if req.Dispatched && os.Getenv("ORCA_FLOW_OPENCODE_AUTO") != "0" {
+	if req.Dispatched && os.Getenv("AGENT_FLOW_OPENCODE_AUTO") != "0" {
 		args = append(args, "--auto")
 	}
 	args = append(args, fmt.Sprintf("Выполни инструкции роли %s из прикреплённого файла %s.", req.Role, promptFile))
@@ -114,7 +114,7 @@ func (r *OpenCodeRuntime) DispatchRole(
 	res := core.DispatchResult{
 		SessionID:      sid,
 		Reused:         reuse,
-		RequestedModel: resolveRuntimeModel(hctx.Config, req.Role, "ORCA_FLOW_OPENCODE_MODEL"),
+		RequestedModel: resolveRuntimeModel(hctx.Config, req.Role, "AGENT_FLOW_OPENCODE_MODEL"),
 		Delivery:       "completed",
 		PromptFile:     promptFile,
 		FreshContext:   prevSession != "" && !reuse && req.Fresh,

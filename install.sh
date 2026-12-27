@@ -10,8 +10,8 @@ usage() {
     printf '  bash install.sh [путь-к-workspace] --unregister <имя> [--remove-hooks] [--no-commit]\n'
     printf '  bash install.sh [путь-к-workspace] --sync [--no-commit] | --list | --status\n'
     printf '  bash install.sh --build-only\n'
-    printf '\nСобирает/обновляет единый бинарник orca-flow в %s и запускает orca-flow install.\n' "${ORCA_FLOW_BIN:-$HOME/.local/bin/orca-flow}"
-    printf 'После установки бинарника команду можно вызывать напрямую: orca-flow install ...\n'
+    printf '\nСобирает/обновляет единый бинарник agent-flow в %s и запускает agent-flow install.\n' "${AGENT_FLOW_BIN:-$HOME/.local/bin/agent-flow}"
+    printf 'После установки бинарника команду можно вызывать напрямую: agent-flow install ...\n'
 }
 
 fail() {
@@ -41,22 +41,22 @@ for arg in "$@"; do
 done
 
 repo_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-bin_path="${ORCA_FLOW_BIN:-$HOME/.local/bin/orca-flow}"
+bin_path="${AGENT_FLOW_BIN:-$HOME/.local/bin/agent-flow}"
 bin_dir=$(dirname -- "$bin_path")
 
-command -v go >/dev/null 2>&1 || fail "Не найден Go (нужен для сборки orca-flow). Установи Go: https://go.dev/dl/"
+command -v go >/dev/null 2>&1 || fail "Не найден Go (нужен для сборки agent-flow). Установи Go: https://go.dev/dl/"
 mkdir -p -- "$bin_dir" || fail "Не удалось создать папку для бинарника: $bin_dir"
 
 tmp_bin="${bin_path}.tmp.$$"
 trap 'rm -f -- "$tmp_bin"' EXIT
-(cd -- "$repo_root" && go build -o "$tmp_bin" ./cmd/orca-flow) || fail "Не удалось собрать orca-flow."
+(cd -- "$repo_root" && go build -o "$tmp_bin" ./cmd/agent-flow) || fail "Не удалось собрать agent-flow."
 mv -f "$tmp_bin" "$bin_path"
 chmod 755 "$bin_path"
 
 case ":${PATH}:" in
     *":${bin_dir}:"*) ;;
     *)
-        printf 'Подсказка: добавь %s в PATH, чтобы вызывать orca-flow из любого проекта:\n  export PATH="%s:$PATH"\n' "$bin_dir" "$bin_dir" >&2
+        printf 'Подсказка: добавь %s в PATH, чтобы вызывать agent-flow из любого проекта:\n  export PATH="%s:$PATH"\n' "$bin_dir" "$bin_dir" >&2
         ;;
 esac
 

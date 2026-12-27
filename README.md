@@ -1,51 +1,51 @@
-# Orca Project Starter (`orca-flow`)
+# agent-flow (AI Harness)
 
-Четыре роли Orca поверх практик [Мэтта Покока](https://github.com/mattpocock/skills) с единым нативным Go-движком **`orca-flow`** (чистая стандартная библиотека Go, 0 внешних зависимостей, встроенные `.md`-шаблоны через `//go:embed`). В целевых проектах больше **нет ни одного `.py`-файла** и не требуется установленный Python.
+Мультирантаймовый харнесс для четырёх ролей поверх практик [Мэтта Покока](https://github.com/mattpocock/skills) с единым нативным Go-движком **`agent-flow`** (чистая стандартная библиотека Go, 0 внешних зависимостей, встроенные `.md`-шаблоны через `//go:embed`). В целевых проектах **нет ни одного `.py`-файла** и не требуется установленный Python.
 
 - **Тонкое ядро + DI + плагины (`internal/core`, `internal/plugins`):** стейт-машина `internal/flow` работает поверх унифицированного `RepoScope` (single-repo и multi-repo без дублирования) и типизированной шины `HookBus` (`BeforeTransition`, `ValidateDone`, `AfterTransition`, `PrepareDispatch`, `PromptStatic`, `PromptDynamic`, `BeforeFinish`, `AfterFinish`, `AfterCleanup`).
 - **Параллельные multi-repo проверки:** `secrets`, `writezones`, `routine_checks` и `git merge-tree` в `finish-plan` выполняются параллельно по затронутым репозиториям.
 - **Prefix Prompt Cache:** сборка промптов разделена на неизменный `Static Prefix` (скиллы, `role-*.md` без подстановки `<slug>`, шаблоны `feature.md`, `ui-design/SKILL.md`) и `Dynamic Tail` (`slug`, ветка, `HEAD`, команды, multi-repo контекст, задача).
-- **Fresh-context для Builder:** на 2-м и 3-м раунде `FLOW fix` по умолчанию запускается чистая сессия Builder (`Builder · <slug> (round-N)`) с прогретым static prefix и компактным handoff (`review.md` + `git diff --stat`). Переопределяется флагами `--fresh` / `--reuse` или полем `fresh_builder_on_fix` (`auto` | `always` | `never`) в `.orca-gates.json`.
+- **Fresh-context для Builder:** на 2-м и 3-м раунде `FLOW fix` по умолчанию запускается чистая сессия Builder (`Builder · <slug> (round-N)`) с прогретым static prefix и компактным handoff (`review.md` + `git diff --stat`). Переопределяется флагами `--fresh` / `--reuse` или полем `fresh_builder_on_fix` (`auto` | `always` | `never`) в `.agent-flow.json`.
 - **Контроль `fs-observation`:** в multi-repo (или везде при `"fs_observation": "always"`) проверяет наличие и реальность путей в разделе `## Проверенные файлы и контракты` в `implementation.md`.
-- **Language-agnostic проектные shell-хуки:** внешние скрипты на любом языке (bash, Go, Python, Node, Rust) подключаются в `.orca-gates.json` с JSON-событием в `stdin`, exit code и опциональным JSON в `stdout` (`{"warnings": [...], "prompt_append": "..."}`).
-- **Role-aware git-гардрейлы:** чистый `bash` `pre-commit` (~5 мс) блокирует прямые коммиты в защищённые ветки (`main`/`master`/`default_branch`) **и** любые коммиты во время активного этапа `reviewing` (`ORCA_ALLOW_MAIN_COMMIT=1` / `ORCA_ALLOW_REVIEW_COMMIT=1` / `ORCA_ALLOW_PUSH=1`).
+- **Language-agnostic проектные shell-хуки:** внешние скрипты на любом языке (bash, Go, Python, Node, Rust) подключаются в `.agent-flow.json` с JSON-событием в `stdin`, exit code и опциональным JSON в `stdout` (`{"warnings": [...], "prompt_append": "..."}`).
+- **Role-aware git-гардрейлы:** чистый `bash` `pre-commit` (~5 мс) блокирует прямые коммиты в защищённые ветки (`main`/`master`/`default_branch`) **и** любые коммиты во время активного этапа `reviewing` (`AGENT_FLOW_ALLOW_MAIN_COMMIT=1` / `AGENT_FLOW_ALLOW_REVIEW_COMMIT=1` / `AGENT_FLOW_ALLOW_PUSH=1`).
 
 ## Установка
 
-Открой Git-проект в Orca и вызови установщик. Для сборки бинарника `orca-flow` в `~/.local/bin/orca-flow` нужен Go 1.24+.
+Открой Git-проект в Orca и вызови установщик. Для сборки бинарника `agent-flow` в `~/.local/bin/agent-flow` нужен Go 1.24+.
 
 ```bash
 # Интерактивный мастер настройки (single/multi-repo, рантайм, живой список моделей с поиском, политики, git-хуки):
 bash /путь/к/ai-harness/install.sh -i
 # или после установки бинарника:
-orca-flow setup [путь-к-проекту]
-orca-flow install [путь-к-проекту] -i
+agent-flow setup [путь-к-проекту]
+agent-flow install [путь-к-проекту] -i
 
 # Неинтерактивная установка (для скриптов/CI):
 bash /путь/к/ai-harness/install.sh /путь/к/репозиторию [--profile minimal|standard|full] [--with-hooks] [--workspace] [--no-commit]
 
-# Только собрать/обновить глобальный бинарник ~/.local/bin/orca-flow:
+# Только собрать/обновить глобальный бинарник ~/.local/bin/agent-flow:
 bash /путь/к/ai-harness/install.sh --build-only
 ```
 
 Установщик добавит только `.agents/skills/` и `.md`-инструкции в `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`, при обновлении со старой Python-версии аккуратно удалит нетронутые устаревшие `.py`-файлы (не трогая изменённые вручную) и автоматически закоммитит только управляемые файлы харнесса (`--no-commit` отключает автокоммит).
 
-## Единый CLI `orca-flow`
+## Единый CLI `agent-flow`
 
 | Подкоманда | Назначение |
 |---|---|
-| `orca-flow flow <slug> <action> [arg] [--fresh\|--reuse] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
-| `orca-flow role <role> <slug> [флаги] [--runtime ...]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`) в активном рантайме |
-| `orca-flow worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`) |
-| `orca-flow runtime [--runtime ...]` | Показывает активный рантайм, установленные адаптеры и матрицу `Capabilities` |
-| `orca-flow gates install-hooks [--only-current] \| check <base> [end]` | Установка bash git-гардрейлов и ручной прогон гейтов |
-| `orca-flow workspace init \| register \| unregister \| sync \| list \| status \| migrate ...` | Управление multi-repo контейнером (`workspace.json`) |
-| `orca-flow preview start \| stop \| status \| serve ...` | Локальный dev-сервер (плюс встроенный HTTP-сервер статики) и вкладка Orca Browser |
-| `orca-flow ask [--confirm spec\|review\|sync\|finish] ...` | Системный диалог macOS при отсутствии встроенной формы |
-| `orca-flow slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
-| `orca-flow install [target] [-i] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям (или интерактивный мастер с `-i`) |
-| `orca-flow setup [target]` | Интерактивный мастер: single/multi-repo, профиль, рантайм, живой выбор моделей и `effort` по ролям, политики, `.orca-gates.json` |
-| `orca-flow models [--runtime ...]` | Живой список доступных моделей на машине (`orca agent models` / `opencode models`) |
+| `agent-flow flow <slug> <action> [arg] [--fresh\|--reuse] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
+| `agent-flow role <role> <slug> [флаги] [--runtime ...]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`) в активном рантайме |
+| `agent-flow worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`) |
+| `agent-flow runtime [--runtime ...]` | Показывает активный рантайм, установленные адаптеры и матрицу `Capabilities` |
+| `agent-flow gates install-hooks [--only-current] \| check <base> [end]` | Установка bash git-гардрейлов и ручной прогон гейтов |
+| `agent-flow workspace init \| register \| unregister \| sync \| list \| status \| migrate ...` | Управление multi-repo контейнером (`workspace.json`) |
+| `agent-flow preview start \| stop \| status \| serve ...` | Локальный dev-сервер (плюс встроенный HTTP-сервер статики) и вкладка Orca Browser |
+| `agent-flow ask [--confirm spec\|review\|sync\|finish] ...` | Системный диалог macOS при отсутствии встроенной формы |
+| `agent-flow slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
+| `agent-flow install [target] [-i] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям (или интерактивный мастер с `-i`) |
+| `agent-flow setup [target]` | Интерактивный мастер: single/multi-repo, профиль, рантайм, живой выбор моделей и `effort` по ролям, политики, `.agent-flow.json` |
+| `agent-flow models [--runtime ...]` | Живой список доступных моделей на машине (`orca agent models` / `opencode models`) |
 
 ## Рантаймы (`--runtime`): Orca, OpenCode CLI, Codex CLI, Claude Code CLI и Manual
 
@@ -59,13 +59,13 @@ bash /путь/к/ai-harness/install.sh --build-only
 | `claude` | Чистый `git worktree` | `claude -p --output-format json [--resume] [--permission-mode acceptEdits]` | Системный браузер / URL | Нативный `-p` headless и `--resume` Claude Code |
 | `manual` | Чистый `git worktree` | Сохраняет готовый промпт в `.git/orca-<slug>-<role>-prompt.md` и отдаёт JSON | Системный браузер / URL | 0 внешних зависимостей — работает в любой IDE, субагенте (Cursor, Windsurf, OpenCode TUI) или CI |
 
-Выбор рантайма (по приоритету): `--runtime <name>` → переменная `ORCA_FLOW_RUNTIME` → `"runtime"` в `.orca-gates.json` → автоопределение (`ORCA_TERMINAL_HANDLE` → `orca`, `OPENCODE` → `opencode`, `CLAUDECODE` → `claude`, `CODEX_THREAD_ID`/`CODEX_SANDBOX` → `codex`, иначе первый доступный CLI или `manual`). Для CLI-рантаймов можно задать модели ролей через `"runtime_models": {"builder": "...", "reviewer": "..."}` в `.orca-gates.json`.
+Выбор рантайма (по приоритету): `--runtime <name>` → переменная `AGENT_FLOW_RUNTIME` → `"runtime"` в `.agent-flow.json` → автоопределение (`ORCA_TERMINAL_HANDLE` → `orca`, `OPENCODE` → `opencode`, `CLAUDECODE` → `claude`, `CODEX_THREAD_ID`/`CODEX_SANDBOX` → `codex`, иначе первый доступный CLI или `manual`). Для CLI-рантаймов можно задать модели ролей через `"runtime_models": {"builder": "...", "reviewer": "..."}` в `.agent-flow.json`.
 
 Проверить активный рантайм и доступные возможности:
 
 ```bash
-orca-flow runtime
-orca-flow runtime --runtime opencode
+agent-flow runtime
+agent-flow runtime --runtime opencode
 ```
 
 ## Оркестратор основной ветки (`main`)
@@ -85,9 +85,9 @@ orca-flow runtime --runtime opencode
 
 У каждой роли задана цепочка моделей и квотный фолбэк (`orca account list`) — подробнее в [models.md](internal/templates/files/docs/agent-workflow/models.md) и [role-planner.md](internal/templates/files/docs/agent-workflow/role-planner.md).
 
-## Конфигурация `.orca-gates.json` и внешние shell-хуки
+## Конфигурация `.agent-flow.json` и внешние shell-хуки
 
-Создай `.orca-gates.json` в корне проекта (или сервиса в multi-repo):
+Создай `.agent-flow.json` в корне проекта (или сервиса в multi-repo):
 
 ```json
 {
@@ -129,27 +129,27 @@ orca-flow runtime --runtime opencode
 ```bash
 # 1. Инициализировать пустой контейнер workspace (автоматически ставит профиль full):
 mkdir -p agent-harness && git -C agent-harness init -b main
-orca-flow install ./agent-harness --workspace --with-hooks
+agent-flow install ./agent-harness --workspace --with-hooks
 
 # 2. Зарегистрировать сервисы:
-orca-flow install ./agent-harness --register ./movie-api --with-hooks
-orca-flow install ./agent-harness --register ./movie-web --default-branch main --with-hooks
+agent-flow install ./agent-harness --register ./movie-api --with-hooks
+agent-flow install ./agent-harness --register ./movie-web --default-branch main --with-hooks
 
 # 3. Синхронизировать профили/скиллы сервисов и docs/workspace-services.md:
-orca-flow install ./agent-harness --sync
+agent-flow install ./agent-harness --sync
 
 # 4. Отвязать сервис:
-orca-flow install ./agent-harness --unregister movie-api
+agent-flow install ./agent-harness --unregister movie-api
 
 # 5. Миграция из single-repo харнесса:
-orca-flow install ./agent-harness --migrate-from ./movie-api --dry-run
-orca-flow install ./agent-harness --migrate-from ./movie-api --with-hooks
+agent-flow install ./agent-harness --migrate-from ./movie-api --dry-run
+agent-flow install ./agent-harness --migrate-from ./movie-api --with-hooks
 ```
 
 ## Архитектура Go-движка и разработка
 
 ```text
-cmd/orca-flow/          # CLI-роутер и Composition Root
+cmd/agent-flow/          # CLI-роутер и Composition Root
 internal/
 ├── core/               # DI-контейнер (Context), Runtime/Capabilities, HookBus, Plugin, RepoScope, GitRunner, OrcaClient, StateStore, GateConfig
 ├── agentrt/            # Адаптеры рантаймов (orca, opencode, codex, claude, manual) и автодетектор Resolve

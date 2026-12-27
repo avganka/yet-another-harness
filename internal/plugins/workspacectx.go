@@ -36,7 +36,7 @@ func (p *WorkspaceContextPlugin) addWorkspaceContext(ctx context.Context, hctx *
 	lines := []string{"## Multi-repo режим (workspace.json)"}
 
 	if len(cfg.Repos) == 0 {
-		lines = append(lines, "В workspace.json пока нет зарегистрированных репозиториев. Зарегистрируй сервисы через `orca-flow workspace register <путь>`.")
+		lines = append(lines, "В workspace.json пока нет зарегистрированных репозиториев. Зарегистрируй сервисы через `agent-flow workspace register <путь>`.")
 		ev.AddDynamic("workspace-context", 30, strings.Join(lines, "\n"))
 		return nil
 	}

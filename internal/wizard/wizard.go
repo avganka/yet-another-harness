@@ -212,7 +212,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 
 	u := newUI(opts.In, opts.Out)
 	fmt.Fprintf(u.out, "\n%s\n%s\n",
-		u.bold("Интерактивная настройка ai-harness (orca-flow)"),
+		u.bold("Интерактивная настройка ai-harness (agent-flow)"),
 		u.dim("Нажми Enter в любом шаге, чтобы принять рекомендуемое значение."),
 	)
 
@@ -672,7 +672,7 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 		}
 	}
 
-	// Write/merge .orca-gates.json when non-default settings or models were chosen.
+	// Write/merge .agent-flow.json when non-default settings or models were chosen.
 	wroteGates, err := writeMergedGateConfig(plan)
 	if err != nil {
 		return err
@@ -701,11 +701,11 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 		fmt.Fprintf(out, "Зарегистрирован сервис — %v (%v)\n", res["name"], res["path"])
 	}
 
-	// Commit .orca-gates.json (and workspace registry updates) if autoCommit is enabled.
+	// Commit .agent-flow.json (and workspace registry updates) if autoCommit is enabled.
 	if plan.AutoCommit && workspace.IsGitRepo(ctx, git, plan.Target) {
 		var extras []string
 		if wroteGates {
-			extras = append(extras, ".orca-gates.json")
+			extras = append(extras, ".agent-flow.json")
 		}
 		if len(plan.RegisterServices) > 0 {
 			extras = append(extras, workspace.ConfigName, workspace.ServicesDoc, ".agents/skills")
@@ -719,11 +719,11 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 			}
 			if len(dirty) > 0 {
 				_, _ = git.Run(ctx, plan.Target, append([]string{"add", "-A", "--"}, dirty...)...)
-				_, _, code, _ := git.RunWithEnv(ctx, plan.Target, []string{"ORCA_ALLOW_MAIN_COMMIT=1"}, "",
-					append([]string{"commit", "--only", "-m", "chore(harness): configure .orca-gates.json and services", "--"}, dirty...)...)
+				_, _, code, _ := git.RunWithEnv(ctx, plan.Target, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "",
+					append([]string{"commit", "--only", "-m", "chore(harness): configure .agent-flow.json and services", "--"}, dirty...)...)
 				if code == 0 {
 					sha, _ := git.Run(ctx, plan.Target, "rev-parse", "--short", "HEAD")
-					fmt.Fprintf(out, "Автокоммит — %s (chore(harness): configure .orca-gates.json and services)\n", sha)
+					fmt.Fprintf(out, "Автокоммит — %s (chore(harness): configure .agent-flow.json and services)\n", sha)
 				}
 			}
 		}
@@ -742,7 +742,7 @@ func writeMergedGateConfig(plan *Plan) (bool, error) {
 		return false, nil
 	}
 
-	cfgPath := filepath.Join(plan.Target, ".orca-gates.json")
+	cfgPath := filepath.Join(plan.Target, ".agent-flow.json")
 	raw := map[string]any{}
 	if data, err := os.ReadFile(cfgPath); err == nil {
 		_ = json.Unmarshal(data, &raw)

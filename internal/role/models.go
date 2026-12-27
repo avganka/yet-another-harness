@@ -99,10 +99,10 @@ func sessionsFile(ctx context.Context, git core.GitRunner, root string) string {
 	if err != nil || !info.IsDir() {
 		return ""
 	}
-	return filepath.Join(gitDir, "orca-sessions.json")
+	return filepath.Join(gitDir, "agent-flow-sessions.json")
 }
 
-// LoadSessions reads saved session -> [agent, model, effort] metadata from .git/orca-sessions.json.
+// LoadSessions reads saved session -> [agent, model, effort] metadata from .git/agent-flow-sessions.json.
 func LoadSessions(ctx context.Context, git core.GitRunner, root string) map[string][]string {
 	path := sessionsFile(ctx, git, root)
 	if path == "" {
@@ -129,7 +129,7 @@ func LoadSessions(ctx context.Context, git core.GitRunner, root string) map[stri
 	return out
 }
 
-// SaveSession atomically records a session's agent/model/effort in .git/orca-sessions.json.
+// SaveSession atomically records a session's agent/model/effort in .git/agent-flow-sessions.json.
 func SaveSession(ctx context.Context, git core.GitRunner, root, sid, agent, model, effort string) {
 	path := sessionsFile(ctx, git, root)
 	if path == "" || sid == "" {

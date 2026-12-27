@@ -274,7 +274,7 @@ func RenderServicesDoc(ctx context.Context, git core.GitRunner, workspaceRoot st
 	lines := []string{
 		"# Зарегистрированные сервисы workspace",
 		"",
-		"<!-- Автогенерируемый файл: обновляется через orca-flow install --register / --sync / --unregister -->",
+		"<!-- Автогенерируемый файл: обновляется через agent-flow install --register / --sync / --unregister -->",
 		"",
 	}
 	names := make([]string, 0, len(cfg.Repos))
@@ -683,7 +683,7 @@ func ListRepos(ctx context.Context, git core.GitRunner, root string, includeStat
 			"ui_stack":         uiStack,
 			"has_design_doc":   hasDesign,
 			"has_architecture": exists && isFile(filepath.Join(info.MainPath, "ARCHITECTURE.md")),
-			"has_gates": exists && (isFile(filepath.Join(info.MainPath, ".orca-gates.json")) ||
+			"has_gates": exists && (isFile(filepath.Join(info.MainPath, ".agent-flow.json")) ||
 				isFile(filepath.Join(info.MainPath, "docs", "agent-workflow", "gates.json")) ||
 				len(info.RoutineChecks) > 0),
 		}

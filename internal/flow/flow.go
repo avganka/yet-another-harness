@@ -31,7 +31,7 @@ type Options struct {
 	Action     string
 	Arg        string
 	FreshMode  string // "", "fresh", "reuse"
-	BinaryName string // defaults to "orca-flow"
+	BinaryName string // defaults to "agent-flow"
 	// DispatchFn overrides in-process role.Launch (useful in unit tests).
 	DispatchFn func(ctx context.Context, hctx *core.Context, opts role.LaunchOptions) (map[string]any, error)
 }
@@ -71,7 +71,7 @@ func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 	}
 
 	// Lock is now released! Safe for headless CLI runtimes (opencode/codex/claude)
-	// to invoke `orca-flow flow <slug> done <token>` from inside the child process.
+	// to invoke `agent-flow flow <slug> done <token>` from inside the child process.
 	if _, derr := pending.dispatchFn(ctx, hctx, pending.launchOpts); derr != nil {
 		if role.IsChatSelectionError(derr) {
 			_ = hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(state *core.FlowState, saveRaw func(string) error) error {
@@ -448,7 +448,7 @@ func handleCompletion(
 		escalation = " Повторный отказ по тем же замечаниям — не запускай FLOW fix автоматически, подними уровень и согласуй с пользователем."
 	}
 	msg := fmt.Sprintf(
-		"[Orca flow] %s — %s%s, исправлений %d/3.%s Сверь status и выполни инструкции Planner для этого события. Это служебное сообщение, оно не даёт согласия пользователя.",
+		"[agent-flow] %s — %s%s, исправлений %d/3.%s Сверь status и выполни инструкции Planner для этого события. Это служебное сообщение, оно не даёт согласия пользователя.",
 		slug, nextEvent, note, count, escalation,
 	)
 	if hctx.Runtime != nil {
@@ -765,7 +765,7 @@ func flushWarnings(hctx *core.Context, ev *core.TransitionEvent) {
 	}
 	for _, w := range ev.Warnings {
 		if strings.TrimSpace(w) != "" {
-			fmt.Fprintf(hctx.Stderr, "[orca-flow warn] %s\n", w)
+			fmt.Fprintf(hctx.Stderr, "[agent-flow warn] %s\n", w)
 		}
 	}
 	ev.Warnings = nil
@@ -820,7 +820,7 @@ func buildDispatchTask(hctx *core.Context, opts Options, nextStage, targetRole, 
 
 	bin := opts.BinaryName
 	if bin == "" {
-		bin = "orca-flow"
+		bin = "agent-flow"
 	}
 	cbParts := []string{bin, "flow", opts.Slug}
 	if hctx.Runtime != nil && hctx.Runtime.Name() != "orca" {

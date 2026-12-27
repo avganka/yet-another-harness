@@ -21,7 +21,7 @@ func NewClaudeRuntime(git core.GitRunner) *ClaudeRuntime {
 	if git == nil {
 		git = core.NewExecGitRunner()
 	}
-	bin := strings.TrimSpace(os.Getenv("ORCA_FLOW_CLAUDE_BIN"))
+	bin := strings.TrimSpace(os.Getenv("AGENT_FLOW_CLAUDE_BIN"))
 	if bin == "" {
 		bin = "claude"
 	}
@@ -81,12 +81,12 @@ func (r *ClaudeRuntime) DispatchRole(
 	if reuse {
 		args = append(args, "--resume", prevSession)
 	}
-	model := resolveRuntimeModel(hctx.Config, req.Role, "ORCA_FLOW_CLAUDE_MODEL")
+	model := resolveRuntimeModel(hctx.Config, req.Role, "AGENT_FLOW_CLAUDE_MODEL")
 	if model != "" {
 		args = append(args, "--model", model)
 	}
 	if req.Dispatched {
-		permMode := strings.TrimSpace(os.Getenv("ORCA_FLOW_CLAUDE_PERMISSION_MODE"))
+		permMode := strings.TrimSpace(os.Getenv("AGENT_FLOW_CLAUDE_PERMISSION_MODE"))
 		if permMode == "" {
 			permMode = "acceptEdits"
 		}

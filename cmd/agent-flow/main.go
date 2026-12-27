@@ -44,7 +44,7 @@ func run(args []string) int {
 	var err error
 	switch sub {
 	case "version", "--version":
-		fmt.Println("orca-flow " + version)
+		fmt.Println("agent-flow " + version)
 		return 0
 	case "flow":
 		err = cmdFlow(ctx, rest)
@@ -87,22 +87,22 @@ func run(args []string) int {
 }
 
 func printUsage() {
-	fmt.Print(`orca-flow — единый Go-движок ai-harness (DI + HookBus + встроенные шаблоны)
+	fmt.Print(`agent-flow — единый Go-движок ai-harness (DI + HookBus + встроенные шаблоны)
 
 Подкоманды:
-  orca-flow flow <slug> <action> [arg] [--fresh|--reuse] [--runtime auto|orca|opencode|codex|claude|manual]
-  orca-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
-  orca-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--existing] [--activate] [--runtime ...]
-  orca-flow gates install-hooks [--only-current] | check <base> [end]
-  orca-flow workspace init|register|unregister|sync|list|status|migrate ...
-  orca-flow preview start|stop|status|serve [--runtime ...] ...
-  orca-flow ask [--confirm spec|review|sync|finish] ...
-  orca-flow slop-check <files...>
-  orca-flow install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
-  orca-flow setup [target]
-  orca-flow models [--runtime auto|orca|opencode|codex|claude]
-  orca-flow runtime [--runtime auto|orca|opencode|codex|claude|manual]
-  orca-flow version
+  agent-flow flow <slug> <action> [arg] [--fresh|--reuse] [--runtime auto|orca|opencode|codex|claude|manual]
+  agent-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
+  agent-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--existing] [--activate] [--runtime ...]
+  agent-flow gates install-hooks [--only-current] | check <base> [end]
+  agent-flow workspace init|register|unregister|sync|list|status|migrate ...
+  agent-flow preview start|stop|status|serve [--runtime ...] ...
+  agent-flow ask [--confirm spec|review|sync|finish] ...
+  agent-flow slop-check <files...>
+  agent-flow install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
+  agent-flow setup [target]
+  agent-flow models [--runtime auto|orca|opencode|codex|claude]
+  agent-flow runtime [--runtime auto|orca|opencode|codex|claude|manual]
+  agent-flow version
 `)
 }
 
@@ -175,7 +175,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) < 2 || len(positional) > 3 {
-		return errors.New("Использование: orca-flow flow <slug> <action> [arg] [--fresh|--reuse] [--runtime ...]")
+		return errors.New("Использование: agent-flow flow <slug> <action> [arg] [--fresh|--reuse] [--runtime ...]")
 	}
 	slug := positional[0]
 	action := positional[1]
@@ -196,7 +196,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 		Action:     action,
 		Arg:        arg,
 		FreshMode:  freshMode,
-		BinaryName: "orca-flow",
+		BinaryName: "agent-flow",
 	})
 }
 
@@ -264,7 +264,7 @@ func cmdRole(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) != 2 {
-		return errors.New("Использование: orca-flow role <researcher|planner|builder|reviewer> <slug> [флаги]")
+		return errors.New("Использование: agent-flow role <researcher|planner|builder|reviewer> <slug> [флаги]")
 	}
 	roleName, slug := positional[0], positional[1]
 	root, err := gitTopLevel(ctx)
@@ -349,7 +349,7 @@ func cmdWorktree(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) != 2 {
-		return errors.New("Использование: orca-flow worktree <repository> <slug> [--base REF] [--branch NAME] [--existing] [--activate] [--runtime ...]")
+		return errors.New("Использование: agent-flow worktree <repository> <slug> [--base REF] [--branch NAME] [--existing] [--activate] [--runtime ...]")
 	}
 	git := core.NewExecGitRunner()
 	orca := core.NewExecOrcaClient()
@@ -394,7 +394,7 @@ func cmdWorktree(ctx context.Context, args []string) error {
 
 func cmdGates(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("Использование: orca-flow gates install-hooks [--only-current] | check <base> [end]")
+		return errors.New("Использование: agent-flow gates install-hooks [--only-current] | check <base> [end]")
 	}
 	root, err := gitTopLevel(ctx)
 	if err != nil {
@@ -424,7 +424,7 @@ func cmdGates(ctx context.Context, args []string) error {
 
 	case "check":
 		if len(args) < 2 {
-			return errors.New("Использование: orca-flow gates check <base> [end]")
+			return errors.New("Использование: agent-flow gates check <base> [end]")
 		}
 		baseSHA := args[1]
 		endSHA := "HEAD"
@@ -446,7 +446,7 @@ func cmdGates(ctx context.Context, args []string) error {
 
 func cmdWorkspace(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("Использование: orca-flow workspace init|register|unregister|sync|list|status|migrate ...")
+		return errors.New("Использование: agent-flow workspace init|register|unregister|sync|list|status|migrate ...")
 	}
 	git := core.NewExecGitRunner()
 	sub := args[0]
@@ -515,7 +515,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 		}
 		if pathArg == "" {
-			return errors.New("Использование: orca-flow workspace register <path> [--name NAME] [--default-branch BRANCH] [--kind KIND] [--with-hooks]")
+			return errors.New("Использование: agent-flow workspace register <path> [--name NAME] [--default-branch BRANCH] [--kind KIND] [--with-hooks]")
 		}
 		res, err := workspace.AddRepo(ctx, git, root, pathArg, workspace.AddRepoOptions{
 			Name: name, DefaultBranch: branch, Kind: kind, WithHooks: withHooks,
@@ -538,7 +538,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 		}
 		if name == "" {
-			return errors.New("Использование: orca-flow workspace unregister <name> [--remove-hooks]")
+			return errors.New("Использование: agent-flow workspace unregister <name> [--remove-hooks]")
 		}
 		res, err := workspace.RemoveRepo(ctx, git, root, name, removeHooks)
 		if err != nil {
@@ -604,7 +604,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 		}
 		if pathArg == "" {
-			return errors.New("Использование: orca-flow workspace migrate <path> [флаги]")
+			return errors.New("Использование: agent-flow workspace migrate <path> [флаги]")
 		}
 		if wsRoot == "" {
 			wsRoot = root
@@ -632,7 +632,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 
 func cmdPreview(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("Использование: orca-flow preview start|stop|status|serve ...")
+		return errors.New("Использование: agent-flow preview start|stop|status|serve ...")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -755,7 +755,7 @@ func cmdAsk(ctx context.Context, args []string) error {
 
 func cmdSlopCheck(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Использование: orca-flow slop-check <files...>")
+		fmt.Fprintln(os.Stderr, "Использование: agent-flow slop-check <files...>")
 		return 2
 	}
 	total := 0

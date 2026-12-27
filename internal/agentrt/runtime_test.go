@@ -47,7 +47,7 @@ func TestResolveAutoDetectionByEnvironment(t *testing.T) {
 	ctx := context.Background()
 	git := core.NewExecGitRunner()
 
-	t.Setenv("ORCA_FLOW_RUNTIME", "")
+	t.Setenv("AGENT_FLOW_RUNTIME", "")
 	t.Setenv("ORCA_TERMINAL_HANDLE", "")
 	t.Setenv("ORCA_CLI_COMMAND", "")
 	t.Setenv("OPENCODE", "")

@@ -14,5 +14,5 @@
 
 ## Дополнительные скиллы и гейты
 
-- По требованию: `$project-init` (разовый сбор `ARCHITECTURE.md`, `.orca-gates.json` и `DESIGN.md`), `$retro` (ретро и улучшение правил после фичи), `$test-cull` (чистка лишних тестов и быстрый gate), `$ui-design` (UI/UX и аудит без AI-slop), `$de-slop` (очистка текстов/UI-копирайта + `orca-flow slop-check`).
-- Автоматические гейты (`orca-flow` + плагины): зоны записи, секреты, повторные отказы Reviewer, `fs-observation`, внешние shell-хуки и опциональный `.orca-gates.json` (`routine_checks`). Git-хуки ставятся командой `orca-flow gates install-hooks`.
+- По требованию: `$project-init` (разовый сбор `ARCHITECTURE.md`, `.agent-flow.json` и `DESIGN.md`), `$retro` (ретро и улучшение правил после фичи), `$test-cull` (чистка лишних тестов и быстрый gate), `$ui-design` (UI/UX и аудит без AI-slop), `$de-slop` (очистка текстов/UI-копирайта + `agent-flow slop-check`).
+- Автоматические гейты (`agent-flow` + плагины): зоны записи, секреты, повторные отказы Reviewer, `fs-observation`, внешние shell-хуки и опциональный `.agent-flow.json` (`routine_checks`). Git-хуки ставятся командой `agent-flow gates install-hooks`.

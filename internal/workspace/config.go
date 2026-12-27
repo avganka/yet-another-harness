@@ -20,7 +20,7 @@ const (
 	DefaultReposDir   = "repos"
 	WorkspaceRepoName = "workspace"
 	ServicesDoc       = "docs/workspace-services.md"
-	SkillOwnerMarker  = ".orca-workspace-owner"
+	SkillOwnerMarker  = ".agent-flow-workspace-owner"
 )
 
 var (
@@ -30,7 +30,7 @@ var (
 		"CODING_STANDARDS.md",
 		"GLOSSARY.md",
 		"DESIGN.md",
-		".orca-gates.json",
+		".agent-flow.json",
 	}
 	ValidRepoKinds = []string{"frontend", "backend", "service", "auto"}
 	CoreSkillNames = map[string]bool{

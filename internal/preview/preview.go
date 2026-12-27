@@ -82,7 +82,7 @@ func stateFile(root, slug string) (string, error) {
 	if gd == "" {
 		return "", fmt.Errorf("Не удалось определить git-каталог для %s.", root)
 	}
-	return filepath.Join(gd, fmt.Sprintf("orca-preview-%s.json", slug)), nil
+	return filepath.Join(gd, fmt.Sprintf("agent-flow-preview-%s.json", slug)), nil
 }
 
 func logFile(root, slug, label string) (string, error) {
@@ -94,7 +94,7 @@ func logFile(root, slug, label string) (string, error) {
 	if safe == "" {
 		safe = "app"
 	}
-	return filepath.Join(filepath.Dir(sf), fmt.Sprintf("orca-preview-%s-%s.log", slug, safe)), nil
+	return filepath.Join(filepath.Dir(sf), fmt.Sprintf("agent-flow-preview-%s-%s.log", slug, safe)), nil
 }
 
 func loadState(root, slug string) previewState {
@@ -191,7 +191,7 @@ func loadServicePreviewConfig(repoPath string, wsEntry *workspace.RepoEntry) pre
 		cfg.URL = wsEntry.PreviewURL
 		cfg.ReadyTimeout = wsEntry.PreviewReadyTimeout
 	}
-	for _, rel := range []string{".orca-gates.json", filepath.Join("docs", "agent-workflow", "gates.json")} {
+	for _, rel := range []string{".agent-flow.json", filepath.Join("docs", "agent-workflow", "config.json")} {
 		p := filepath.Join(repoPath, rel)
 		if data, err := os.ReadFile(p); err == nil {
 			var loaded map[string]any
@@ -269,7 +269,7 @@ func ResolvePreviewCommand(repoPath string, port int, wsEntry *workspace.RepoEnt
 			serveDir := filepath.Dir(full)
 			exe, err := os.Executable()
 			if err != nil || exe == "" {
-				exe = "orca-flow"
+				exe = "agent-flow"
 			}
 			cmd := fmt.Sprintf("%s preview serve --port %d --dir %s", core.ShellQuote(exe), port, core.ShellQuote(serveDir))
 			return cmd, defaultURL, timeout, nil
@@ -277,7 +277,7 @@ func ResolvePreviewCommand(repoPath string, port int, wsEntry *workspace.RepoEnt
 	}
 
 	return "", "", 0, fmt.Errorf(
-		"Не удалось автоматически определить команду запуска превью в %s. Укажи preview_command в .orca-gates.json (например, {\"preview_command\": \"npm run dev -- --port {port}\"}).",
+		"Не удалось автоматически определить команду запуска превью в %s. Укажи preview_command в .agent-flow.json (например, {\"preview_command\": \"npm run dev -- --port {port}\"}).",
 		repoPath,
 	)
 }
@@ -692,12 +692,12 @@ func StopAll(root string) map[string]any {
 	if gd == "" {
 		return map[string]any{}
 	}
-	matches, _ := filepath.Glob(filepath.Join(gd, "orca-preview-*.json"))
+	matches, _ := filepath.Glob(filepath.Join(gd, "agent-flow-preview-*.json"))
 	sort.Strings(matches)
 	stopped := map[string]any{}
 	for _, m := range matches {
 		base := filepath.Base(m)
-		slug := strings.TrimSuffix(strings.TrimPrefix(base, "orca-preview-"), ".json")
+		slug := strings.TrimSuffix(strings.TrimPrefix(base, "agent-flow-preview-"), ".json")
 		res := Stop(resolvedRoot, slug, "")
 		if sm, ok := res["stopped"].(map[string]any); ok && len(sm) > 0 {
 			stopped[slug] = sm
