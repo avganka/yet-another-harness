@@ -308,10 +308,7 @@ func saveCLISession(ctx context.Context, git core.GitRunner, root, key, sessionI
 	if err != nil {
 		return
 	}
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, encoded, 0o644) == nil {
-		_ = os.Rename(tmp, p)
-	}
+	_ = core.WriteFileAtomic(p, encoded, 0o600)
 }
 
 // writePromptArtifact saves a role's full assembled prompt under <git-dir>/orca-<slug>-<role>-prompt.md.

@@ -1,0 +1,140 @@
+package finish_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/finish"
+)
+
+func setupAcceptedFeature(t *testing.T) (mainDir, wtDir, baseSHA, endSHA string, state *core.FlowState, hctx *core.Context) {
+	t.Helper()
+	base := t.TempDir()
+	mainDir = filepath.Join(base, "main")
+	wtDir = filepath.Join(base, "wt")
+	_ = os.MkdirAll(mainDir, 0o755)
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := git.Run(ctx, mainDir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(mainDir, "app.go"), []byte("package app\n"), 0o644)
+	_, _ = git.Run(ctx, mainDir, "add", ".")
+	_, _ = git.Run(ctx, mainDir, "commit", "-m", "init")
+	baseSHA, _ = git.Run(ctx, mainDir, "rev-parse", "HEAD")
+
+	_, err := git.Run(ctx, mainDir, "worktree", "add", "-b", "feature/demo", wtDir, baseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainDir = core.ResolveClean(mainDir)
+	wtDir = core.ResolveClean(wtDir)
+
+	_ = os.WriteFile(filepath.Join(wtDir, "feat.go"), []byte("package app\nfunc F() {}\n"), 0o644)
+	_, _ = git.Run(ctx, wtDir, "add", "feat.go")
+	_, _ = git.Run(ctx, wtDir, "commit", "-m", "feat")
+	endSHA, _ = git.Run(ctx, wtDir, "rev-parse", "HEAD")
+
+	featDir := filepath.Join(wtDir, "docs/features/demo")
+	_ = os.MkdirAll(featDir, 0o755)
+	spec := "# Spec\n- Ревизия — 1\n- Состояние — согласована\n\n## Критерии приёмки\n- ok\n"
+	analysis := "# Analysis\n- Базовый SHA всей фичи — " + baseSHA + "\n"
+	impl := "# Impl\n- Ревизия spec.md — 1\n- Состояние — готова к ревью\n- Базовый SHA всей фичи — " + baseSHA + "\n- Итоговый SHA кода — " + endSHA + "\n"
+	review := "# Review\n- Ревизия spec.md — 1\n- Базовый SHA всей фичи — " + baseSHA + "\n- Итоговый SHA кода — " + endSHA + "\n- Вердикт — принято\n"
+	summary := "# Summary\nDone\n"
+
+	_ = os.WriteFile(filepath.Join(featDir, "spec.md"), []byte(spec), 0o644)
+	_ = os.WriteFile(filepath.Join(featDir, "analysis.md"), []byte(analysis), 0o644)
+	_ = os.WriteFile(filepath.Join(featDir, "implementation.md"), []byte(impl), 0o644)
+	_ = os.WriteFile(filepath.Join(featDir, "review.md"), []byte(review), 0o644)
+	_ = os.WriteFile(filepath.Join(featDir, "summary.md"), []byte(summary), 0o644)
+
+	state = &core.FlowState{
+		Stage:          "accepted",
+		Rev:            "1",
+		Spec:           core.BytesDigest([]byte(spec)),
+		Implementation: core.BytesDigest([]byte(impl)),
+		Report:         core.BytesDigest([]byte(review)),
+		End:            endSHA,
+	}
+	hctx = core.NewContext(wtDir, git, nil, core.NewSingleRepoScope(wtDir, "main"), nil, core.DefaultGateConfig())
+	return mainDir, wtDir, baseSHA, endSHA, state, hctx
+}
+
+func TestFinishPlanEdgeCases(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("advanced main without conflict merges cleanly", func(t *testing.T) {
+		mainDir, _, _, _, state, hctx := setupAcceptedFeature(t)
+		_ = os.WriteFile(filepath.Join(mainDir, "other.go"), []byte("package app\n"), 0o644)
+		_, _ = hctx.Git.Run(ctx, mainDir, "add", "other.go")
+		_, _ = hctx.Git.Run(ctx, mainDir, "commit", "-m", "advance main")
+
+		plan, err := finish.Plan(ctx, hctx, "demo", state)
+		if err != nil {
+			t.Fatalf("expected clean plan with advanced main, got %v", err)
+		}
+		if plan["main_commits"] == "" {
+			t.Fatalf("expected main_commits populated")
+		}
+		fp, _ := finish.Fingerprint(plan)
+		if _, err := finish.Merge(ctx, hctx, "demo", state, fp); err != nil {
+			t.Fatalf("merge with advanced main failed: %v", err)
+		}
+	})
+
+	t.Run("dirty checkout and stale fingerprint rejected", func(t *testing.T) {
+		mainDir, _, _, _, state, hctx := setupAcceptedFeature(t)
+		plan, err := finish.Plan(ctx, hctx, "demo", state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, _ := finish.Fingerprint(plan)
+
+		// Dirty main blocks plan & merge.
+		_ = os.WriteFile(filepath.Join(mainDir, "dirty.txt"), []byte("x"), 0o644)
+		if _, err := finish.Plan(ctx, hctx, "demo", state); err == nil || !strings.Contains(err.Error(), "несохранённые изменения") {
+			t.Fatalf("expected dirty main rejection, got %v", err)
+		}
+		_ = os.Remove(filepath.Join(mainDir, "dirty.txt"))
+
+		// Advancing main invalidates old fingerprint!
+		_ = os.WriteFile(filepath.Join(mainDir, "other.go"), []byte("package app\n"), 0o644)
+		_, _ = hctx.Git.Run(ctx, mainDir, "add", "other.go")
+		_, _ = hctx.Git.Run(ctx, mainDir, "commit", "-m", "advance")
+		if _, err := finish.Merge(ctx, hctx, "demo", state, fp); err == nil || !strings.Contains(err.Error(), "План изменился") {
+			t.Fatalf("expected stale fingerprint error, got %v", err)
+		}
+	})
+
+	t.Run("main touching feature folder is rejected", func(t *testing.T) {
+		mainDir, _, _, _, state, hctx := setupAcceptedFeature(t)
+		p := filepath.Join(mainDir, "docs/features/demo/note.md")
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte("conflict\n"), 0o644)
+		_, _ = hctx.Git.Run(ctx, mainDir, "add", ".")
+		_, _ = hctx.Git.Run(ctx, mainDir, "commit", "-m", "touch feature dir")
+
+		if _, err := finish.Plan(ctx, hctx, "demo", state); err == nil || !strings.Contains(err.Error(), "изменила docs/features/demo") {
+			t.Fatalf("expected main-touched-feature-folder error, got %v", err)
+		}
+	})
+
+	t.Run("rewritten main history is rejected", func(t *testing.T) {
+		mainDir, _, _, _, state, hctx := setupAcceptedFeature(t)
+		_, _ = hctx.Git.Run(ctx, mainDir, "commit", "--amend", "-m", "rewritten init")
+		if _, err := finish.Plan(ctx, hctx, "demo", state); err == nil || !strings.Contains(err.Error(), "история переписана") {
+			t.Fatalf("expected rewritten main error, got %v", err)
+		}
+	})
+}

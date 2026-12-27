@@ -36,12 +36,23 @@ type Options struct {
 	DispatchFn func(ctx context.Context, hctx *core.Context, opts role.LaunchOptions) (map[string]any, error)
 }
 
-// Run acquires the per-feature flock and runs one flow transition.
+type pendingDispatch struct {
+	launchOpts role.LaunchOptions
+	previous   core.FlowState
+	prevStage  string
+	afterEv    *core.TransitionEvent
+	dispatchFn func(ctx context.Context, hctx *core.Context, opts role.LaunchOptions) (map[string]any, error)
+}
+
+// Run acquires the per-feature flock, performs the state transition, and releases the lock
+// BEFORE invoking synchronous/headless role dispatch so child agents can call `FLOW done`
+// without deadlocking on the same flock.
 func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 	if !core.ValidSlug(opts.Slug) {
 		return errors.New("Проверь slug.")
 	}
-	return hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(state *core.FlowState, saveRaw func(string) error) error {
+	var pending *pendingDispatch
+	err := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(state *core.FlowState, saveRaw func(string) error) error {
 		save := func(nextStage string) error {
 			if err := saveRaw(nextStage); err != nil {
 				return err
@@ -51,12 +62,40 @@ func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 			}
 			return nil
 		}
-		return Transition(ctx, hctx, opts, state, save)
+		var terr error
+		pending, terr = transitionLocked(ctx, hctx, opts, state, save)
+		return terr
 	})
+	if err != nil || pending == nil {
+		return err
+	}
+
+	// Lock is now released! Safe for headless CLI runtimes (opencode/codex/claude)
+	// to invoke `orca-flow flow <slug> done <token>` from inside the child process.
+	if _, derr := pending.dispatchFn(ctx, hctx, pending.launchOpts); derr != nil {
+		if role.IsChatSelectionError(derr) {
+			_ = hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(state *core.FlowState, saveRaw func(string) error) error {
+				if state.Token == pending.launchOpts.DispatchToken {
+					*state = pending.previous
+					if err := saveRaw(pending.prevStage); err != nil {
+						return err
+					}
+					if hctx.Stdout != nil {
+						fmt.Fprintf(hctx.Stdout, "%s fixes %d\n", pending.prevStage, state.Fixes)
+					}
+				}
+				return nil
+			})
+			return errors.New("Чат не выбран. Отправки не было, предыдущий этап восстановлен.")
+		}
+		return derr
+	}
+	_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, pending.afterEv)
+	flushWarnings(hctx, pending.afterEv)
+	return nil
 }
 
-// Transition executes one state transition purely through core.RepoScope and core.HookBus.
-// It contains zero hardcoded gates, preview stops, or telemetry calls.
+// Transition executes one state transition in-lock (exposed for direct unit tests).
 func Transition(
 	ctx context.Context,
 	hctx *core.Context,
@@ -64,6 +103,30 @@ func Transition(
 	state *core.FlowState,
 	save func(nextStage string) error,
 ) error {
+	pending, err := transitionLocked(ctx, hctx, opts, state, save)
+	if err != nil || pending == nil {
+		return err
+	}
+	if _, derr := pending.dispatchFn(ctx, hctx, pending.launchOpts); derr != nil {
+		if role.IsChatSelectionError(derr) {
+			*state = pending.previous
+			_ = save(pending.prevStage)
+			return errors.New("Чат не выбран. Отправки не было, предыдущий этап восстановлен.")
+		}
+		return derr
+	}
+	_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, pending.afterEv)
+	flushWarnings(hctx, pending.afterEv)
+	return nil
+}
+
+func transitionLocked(
+	ctx context.Context,
+	hctx *core.Context,
+	opts Options,
+	state *core.FlowState,
+	save func(nextStage string) error,
+) (*pendingDispatch, error) {
 	slug, action, arg := opts.Slug, opts.Action, opts.Arg
 	folder := filepath.Join(hctx.Root, "docs", "features", slug)
 	specPath := filepath.Join(folder, "spec.md")
@@ -87,17 +150,17 @@ func Transition(
 			payload["preview"] = active
 		}
 		printJSON(payload)
-		return nil
+		return nil, nil
 
 	case "preview-stop":
 		printJSON(preview.Stop(hctx.Root, slug, arg))
-		return nil
+		return nil, nil
 
 	case "preview":
 		switch stage {
 		case "ready", "reviewing", "accepted", "changes", "fixed", "limit":
 		default:
-			return errors.New("Превью доступно после сборки Builder (на этапах ready, accepted и при разборе правок).")
+			return nil, errors.New("Превью доступно после сборки Builder (на этапах ready, accepted и при разборе правок).")
 		}
 		var openFn preview.OpenBrowserFunc
 		if hctx.Runtime != nil {
@@ -105,19 +168,19 @@ func Transition(
 		}
 		res, err := preview.Start(ctx, hctx.Git, hctx.Orca, hctx.Root, slug, state, arg, true, openFn)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		printJSON(res)
-		return nil
+		return nil, nil
 
 	case "finish-plan":
 		info, err := finish.Plan(ctx, hctx, slug, state)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		fp, err := finish.Fingerprint(info)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		out := make(map[string]any, len(info)+1)
 		for k, v := range info {
@@ -125,86 +188,97 @@ func Transition(
 		}
 		out["fingerprint"] = fp
 		printJSON(out)
-		return nil
+		return nil, nil
 
 	case "finish":
 		merged, err := finish.Merge(ctx, hctx, slug, state, arg)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		state.Merged = merged
 		if err := save("merged"); err != nil {
-			return err
+			return nil, err
 		}
+		// Emit AfterFinish and AfterTransition AFTER state is durably saved as "merged".
+		_ = hctx.Hooks.EmitAfterFinish(ctx, hctx, &core.FinishEvent{
+			Slug: slug, Action: "merge", State: state, Result: merged,
+		})
+		mergedEv := &core.TransitionEvent{
+			Slug: slug, Action: "finish", FromStage: stage, NextStage: "merged", State: state,
+		}
+		_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, mergedEv)
+		flushWarnings(hctx, mergedEv)
 		printJSON(state.Merged)
-		return nil
+		return nil, nil
 
 	case "cleanup":
 		res, err := finish.Cleanup(ctx, hctx, slug, state, arg)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		printJSON(res)
-		return nil
+		return nil, nil
 	}
 
 	if stage == "merged" {
-		return errors.New("Фича уже в main. Доступны status и cleanup.")
+		return nil, errors.New("Фича уже в main. Доступны status и cleanup.")
 	}
 
 	if action == "proposal" {
 		st, err := core.Field(specPath, "Состояние")
 		if err != nil || st != "черновик" {
-			return errors.New("Нужен черновик спецификации.")
+			return nil, errors.New("Нужен черновик спецификации.")
 		}
 		rev, err := core.Field(specPath, "Ревизия")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		specDigest, _, err := core.FileDigest(specPath)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		out := map[string]any{"rev": rev, "draft": specDigest}
 		if hctx.Scope.IsWorkspace() {
 			cfg, err := workspace.LoadConfig(ctx, hctx.Git, hctx.Root)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			rawAff, err := core.Field(specPath, "Затронутые репозитории")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			repos, err := workspace.ParseAffectedRepos(rawAff, &cfg)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			out["repos"] = repos
 		}
 		printJSON(out)
-		return nil
+		return nil, nil
 	}
 
 	if action == "cancel" {
 		state.Token = ""
 		if err := save("cancelled"); err != nil {
-			return err
+			return nil, err
 		}
-		_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, &core.TransitionEvent{
+		ev := &core.TransitionEvent{
 			Slug: slug, Action: action, FromStage: stage, NextStage: "cancelled", State: state,
-		})
-		return nil
+		}
+		_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, ev)
+		flushWarnings(hctx, ev)
+		return nil, nil
 	}
 
 	if action != "build" {
 		specDig, ok, err := core.FileDigest(specPath)
 		if err != nil || !ok || state.Spec != specDig {
-			return errors.New("Спека изменилась. Согласуйте новую ревизию.")
+			return nil, errors.New("Спека изменилась. Согласуйте новую ревизию.")
 		}
 	}
 
 	if action == "done" || action == "blocked" {
-		return handleCompletion(ctx, hctx, slug, action, arg, stage, count, implPath, state, save)
+		return nil, handleCompletion(ctx, hctx, slug, action, arg, stage, count, implPath, state, save)
 	}
 
 	// Outbound dispatch transitions: build | approve | fix | recheck | sync | fallback
@@ -363,6 +437,7 @@ func handleCompletion(
 	if err := hctx.Hooks.EmitAfterTransition(ctx, hctx, ev); err != nil {
 		return err
 	}
+	flushWarnings(hctx, ev)
 
 	note := ""
 	if syncDone {
@@ -392,17 +467,17 @@ func handleDispatch(
 	specPath, implPath, reportPath string,
 	state *core.FlowState,
 	save func(string) error,
-) error {
+) (*pendingDispatch, error) {
 	slug, action, arg := opts.Slug, opts.Action, opts.Arg
 	previous := state.Clone()
 
 	branch, err := hctx.Git.Run(ctx, hctx.Root, "branch", "--show-current")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defaultBranch := hctx.Scope.DefaultBranch()
 	if branch == "" || branch == "main" || branch == defaultBranch {
-		return errors.New("Для работы агентов нужна ветка фичи вне main.")
+		return nil, errors.New("Для работы агентов нужна ветка фичи вне main.")
 	}
 
 	ev := &core.TransitionEvent{
@@ -415,90 +490,91 @@ func handleDispatch(
 		FreshMode: opts.FreshMode,
 	}
 	if err := hctx.Hooks.EmitBeforeTransition(ctx, hctx, ev); err != nil {
-		return err
+		return nil, err
 	}
+	flushWarnings(hctx, ev)
 
 	var nextStage string
 	switch action {
 	case "build":
 		switch stage {
 		case "building", "fixing", "reviewing", "changes", "fixed", "limit":
-			return errors.New("Этап занят или требуется решение пользователя.")
+			return nil, errors.New("Этап занят или требуется решение пользователя.")
 		}
 		if arg != "" {
 			data, err := os.ReadFile(specPath)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if core.BytesDigest(data) != arg {
-				return errors.New("Черновик изменился. Запроси новое согласование.")
+				return nil, errors.New("Черновик изменился. Запроси новое согласование.")
 			}
 			specState, err := core.FieldFromText("spec.md", string(data), "Состояние")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			rev, err := core.FieldFromText("spec.md", string(data), "Ревизия")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if specState != "черновик" || !posIntRe.MatchString(rev) || len(core.CriterionLines(string(data))) == 0 {
-				return errors.New("Проверь ревизию, состояние и критерии черновика.")
+				return nil, errors.New("Проверь ревизию, состояние и критерии черновика.")
 			}
 			if hctx.Scope.IsWorkspace() {
 				cfg, err := workspace.LoadConfig(ctx, hctx.Git, hctx.Root)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				rawAff, err := core.FieldFromText("spec.md", string(data), "Затронутые репозитории")
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if _, err := workspace.ParseAffectedRepos(rawAff, &cfg); err != nil {
-					return err
+					return nil, err
 				}
 			}
 			matches := draftStateRe.FindAllIndex(data, -1)
 			if len(matches) != 1 {
-				return errors.New("Проверь поле состояния черновика.")
+				return nil, errors.New("Проверь поле состояния черновика.")
 			}
 			approved := draftStateRe.ReplaceAll(data, []byte("- Состояние — согласована$1"))
 			if err := os.WriteFile(specPath, approved, 0o644); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if hctx.Scope.IsWorkspace() {
 			cfg, err := workspace.LoadConfig(ctx, hctx.Git, hctx.Root)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			rawAff, err := core.Field(specPath, "Затронутые репозитории")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			affected, err := workspace.ParseAffectedRepos(rawAff, &cfg)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			reposState, roHeads, err := workspace.EnsureFeatureWorktrees(ctx, hctx.Git, hctx.Root, slug, affected, branch, state.Repos)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			state.Repos = reposState
 			state.ReadonlyHeads = roHeads
 		}
 		if _, err := role.Snapshot(ctx, hctx.Git, hctx.Scope, slug, "builder", state); err != nil {
-			return err
+			return nil, err
 		}
 		specDig, _, err := core.FileDigest(specPath)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if stage == "ready" && state.Spec == specDig {
-			return errors.New("Реализация уже готова.")
+			return nil, errors.New("Реализация уже готова.")
 		}
 		rev, err := core.Field(specPath, "Ревизия")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		state.Spec = specDig
 		state.Rev = rev
@@ -506,14 +582,14 @@ func handleDispatch(
 
 	case "sync":
 		if !(stage == "accepted" || ((stage == "blocked" || stage == "cancelled") && state.SyncBaseEnd != "")) {
-			return errors.New("Синхронизация с main доступна только после приёмки Reviewer.")
+			return nil, errors.New("Синхронизация с main доступна только после приёмки Reviewer.")
 		}
 		repDig, ok, err := core.FileDigest(reportPath)
 		if err != nil || !ok || state.Report == "" || repDig != state.Report {
-			return errors.New("Нет принятого ревью.")
+			return nil, errors.New("Нет принятого ревью.")
 		}
 		if _, err := role.Snapshot(ctx, hctx.Git, hctx.Scope, slug, "builder", state); err != nil {
-			return err
+			return nil, err
 		}
 		if stage == "accepted" {
 			state.SyncBaseEnd = state.End
@@ -527,33 +603,33 @@ func handleDispatch(
 		switch stage {
 		case "building", "fixing", "reviewing", "syncing":
 		default:
-			return errors.New("Переключение модели доступно только для активного этапа building, fixing, syncing или reviewing.")
+			return nil, errors.New("Переключение модели доступно только для активного этапа building, fixing, syncing или reviewing.")
 		}
 		if stage == "reviewing" {
 			if state.Approved == "" {
-				return errors.New("Ревью не подтверждено.")
+				return nil, errors.New("Ревью не подтверждено.")
 			}
 			if _, err := role.Snapshot(ctx, hctx.Git, hctx.Scope, slug, "reviewer", state); err != nil {
-				return err
+				return nil, err
 			}
 			implDig, _, err := core.FileDigest(implPath)
 			if err != nil || state.Implementation != implDig {
-				return errors.New("Реализация изменилась.")
+				return nil, errors.New("Реализация изменилась.")
 			}
 		} else {
 			if stage == "fixing" {
 				repDig, _, err := core.FileDigest(reportPath)
 				if err != nil || state.Approved == "" || repDig != state.Report {
-					return errors.New("Ревью или отчёт изменились.")
+					return nil, errors.New("Ревью или отчёт изменились.")
 				}
 			} else if stage == "syncing" {
 				repDig, _, err := core.FileDigest(reportPath)
 				if err != nil || state.Report == "" || repDig != state.Report {
-					return errors.New("Нет принятого ревью.")
+					return nil, errors.New("Нет принятого ревью.")
 				}
 			}
 			if _, err := role.Snapshot(ctx, hctx.Git, hctx.Scope, slug, "builder", state); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		state.Fallbacks++
@@ -561,64 +637,64 @@ func handleDispatch(
 
 	case "approve", "fix", "recheck":
 		if _, err := role.Snapshot(ctx, hctx.Git, hctx.Scope, slug, "reviewer", state); err != nil {
-			return err
+			return nil, err
 		}
 		implDig, _, err := core.FileDigest(implPath)
 		if err != nil || state.Implementation != implDig {
-			return errors.New("Реализация изменилась.")
+			return nil, errors.New("Реализация изменилась.")
 		}
 		if action == "approve" {
 			matched := arg != "" && arg == state.End
-			if !matched && hctx.Scope.IsWorkspace() && arg != "" {
+			if !matched && arg != "" {
 				if _, canonical, err := hctx.Scope.ResolveEnds(ctx, hctx.Git, arg, state); err == nil {
 					matched = canonical == state.End
 				}
 			}
 			if stage != "ready" || !matched {
-				return errors.New("Нужно подтверждение текущего SHA.")
+				return nil, errors.New("Нужно подтверждение текущего SHA.")
 			}
 			state.Approved = state.End
 			nextStage = "reviewing"
 		} else {
 			if state.Approved == "" {
-				return errors.New("Ревью не подтверждено.")
+				return nil, errors.New("Ревью не подтверждено.")
 			}
 			if action == "fix" {
 				repDig, _, err := core.FileDigest(reportPath)
 				if err != nil || stage != "changes" || count >= 3 || repDig != state.Report {
-					return errors.New("Исправления недоступны или достигнут лимит.")
+					return nil, errors.New("Исправления недоступны или достигнут лимит.")
 				}
 				state.Fixes = count + 1
 				nextStage = "fixing"
 			} else { // recheck
 				if stage != "fixed" {
-					return errors.New("Нет готовых исправлений.")
+					return nil, errors.New("Нет готовых исправлений.")
 				}
 				nextStage = "reviewing"
 			}
 		}
 
 	default:
-		return fmt.Errorf("Неизвестное действие flow: %s.", action)
+		return nil, fmt.Errorf("Неизвестное действие flow: %s.", action)
 	}
 
 	var plannerSID string
 	if hctx.Runtime != nil {
 		plannerSID, err = hctx.Runtime.FindPlannerSession(ctx, hctx.Root, slug)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	} else {
 		listing, err := hctx.Orca.JSON(ctx, hctx.Root, "agent", "list", "--worktree", "path:"+hctx.Root)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		planner, err := role.RoleChat(listing, "planner", slug, "")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if planner == nil {
-			return errors.New("Не найден чат Planner.")
+			return nil, errors.New("Не найден чат Planner.")
 		}
 		plannerSID, _ = planner["orcaSessionId"].(string)
 	}
@@ -632,7 +708,7 @@ func handleDispatch(
 	}
 	token, err := randomHex(12)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	state.Planner = plannerSID
 	state.Token = token
@@ -647,20 +723,22 @@ func handleDispatch(
 	ev.Role = targetRole
 	ev.DispatchTask = task
 	if err := hctx.Hooks.EmitPrepareDispatch(ctx, hctx, ev); err != nil {
-		return err
+		return nil, err
 	}
+	flushWarnings(hctx, ev)
 	if len(ev.PromptAppends) > 0 {
 		ev.DispatchTask += "\n" + strings.Join(ev.PromptAppends, "\n")
 	}
 
 	if err := save(nextStage); err != nil {
-		return err
+		return nil, err
 	}
 
 	dispatchFn := opts.DispatchFn
 	if dispatchFn == nil {
 		dispatchFn = role.Launch
 	}
+	stateCopy := state.Clone()
 	launchOpts := role.LaunchOptions{
 		Role:          targetRole,
 		Slug:          slug,
@@ -670,19 +748,27 @@ func handleDispatch(
 		Fresh:         ev.UseFreshChat,
 		Reuse:         strings.EqualFold(opts.FreshMode, "reuse"),
 		Task:          ev.DispatchTask,
-		StateOverride: state,
+		StateOverride: &stateCopy,
 	}
-	if _, err := dispatchFn(ctx, hctx, launchOpts); err != nil {
-		if role.IsChatSelectionError(err) {
-			*state = previous
-			_ = save(stage)
-			return errors.New("Чат не выбран. Отправки не было, предыдущий этап восстановлен.")
-		}
-		return err
-	}
+	return &pendingDispatch{
+		launchOpts: launchOpts,
+		previous:   previous,
+		prevStage:  stage,
+		afterEv:    ev,
+		dispatchFn: dispatchFn,
+	}, nil
+}
 
-	_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, ev)
-	return nil
+func flushWarnings(hctx *core.Context, ev *core.TransitionEvent) {
+	if hctx == nil || hctx.Stderr == nil || ev == nil || len(ev.Warnings) == 0 {
+		return
+	}
+	for _, w := range ev.Warnings {
+		if strings.TrimSpace(w) != "" {
+			fmt.Fprintf(hctx.Stderr, "[orca-flow warn] %s\n", w)
+		}
+	}
+	ev.Warnings = nil
 }
 
 func buildDispatchTask(hctx *core.Context, opts Options, nextStage, targetRole, branch string, state *core.FlowState) string {

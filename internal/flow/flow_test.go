@@ -261,8 +261,18 @@ func TestFullSingleRepoLifecycleWithFreshContextAndFinish(t *testing.T) {
 	fp := planOut["fingerprint"].(string)
 
 	out.Reset()
+	var afterTransitionMergedStage string
+	hctx.Hooks.OnAfterTransition(99, func(_ context.Context, _ *core.Context, ev *core.TransitionEvent) error {
+		if ev.NextStage == "merged" && ev.State != nil {
+			afterTransitionMergedStage = ev.State.Stage
+		}
+		return nil
+	})
 	if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish", Arg: fp}); err != nil {
 		t.Fatalf("finish: %v", err)
+	}
+	if afterTransitionMergedStage != "merged" {
+		t.Fatalf("expected after_transition hook to fire AFTER state.Stage==merged, got %q", afterTransitionMergedStage)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	var mergedOut map[string]any

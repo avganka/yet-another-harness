@@ -27,7 +27,7 @@ func PreCommitHook(protectedBranches []string) string {
 	}
 	checks := make([]string, len(branches))
 	for i, b := range branches {
-		checks[i] = fmt.Sprintf(`[[ "$branch" == %q ]]`, b)
+		checks[i] = fmt.Sprintf(`[[ "$branch" == %s ]]`, core.ShellQuote(b))
 	}
 	return fmt.Sprintf(`#!/usr/bin/env bash
 %s
@@ -40,16 +40,28 @@ if [[ "${ORCA_ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
     fi
 fi
 if [[ "${ORCA_ALLOW_REVIEW_COMMIT:-0}" != "1" ]]; then
-    git_dir=$(git rev-parse --git-dir 2>/dev/null || true)
-    if [[ -n "$git_dir" ]]; then
+    check_review_dir() {
+        local gd="$1"
+        [[ -n "$gd" && -d "$gd" ]] || return 0
+        local st
         shopt -s nullglob
-        for st in "$git_dir"/orca-*.json; do
+        for st in "$gd"/orca-*.json; do
             if grep -qE '"stage"[[:space:]]*:[[:space:]]*"reviewing"' "$st" 2>/dev/null; then
                 echo "Orca guardrail: коммиты заблокированы на этапе reviewing ($st). Сначала заверши ревью через FLOW done или задай ORCA_ALLOW_REVIEW_COMMIT=1." >&2
                 exit 1
             fi
         done
         shopt -u nullglob
+    }
+    git_dir=$(git rev-parse --git-dir 2>/dev/null || true)
+    check_review_dir "$git_dir"
+    top_dir=$(git rev-parse --show-toplevel 2>/dev/null || true)
+    if [[ -n "$top_dir" && -f "$top_dir/../../workspace.json" ]]; then
+        ws_git_dir=$(git -C "$top_dir/../.." rev-parse --git-dir 2>/dev/null || true)
+        if [[ -n "$ws_git_dir" ]]; then
+            [[ "$ws_git_dir" = /* ]] || ws_git_dir="$top_dir/../../$ws_git_dir"
+            check_review_dir "$ws_git_dir"
+        fi
     fi
 fi
 `, ManagedHookMarker, strings.Join(checks, " || "))

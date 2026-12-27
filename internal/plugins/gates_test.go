@@ -131,6 +131,18 @@ func TestWriteZonesBuilderAndReviewer(t *testing.T) {
 	if err := CheckWriteZones(ctx, git, scope, "demo", "reviewer", &core.FlowState{}, nil, base, endBad); err == nil {
 		t.Fatalf("expected reviewer dirty code violation")
 	}
+	// Restore src/app.go, then test Reviewer creating an unauthorized file (summary.md) inside docs/features/demo/.
+	_, _ = git.Run(ctx, dir, "checkout", "--", "src/app.go")
+	_ = os.WriteFile(filepath.Join(dir, "docs/features/demo/summary.md"), []byte("unauthorized\n"), 0o644)
+	if err := CheckWriteZones(ctx, git, scope, "demo", "reviewer", &core.FlowState{}, nil, base, endBad); err == nil {
+		t.Fatalf("expected reviewer creating summary.md to be rejected")
+	}
+	_ = os.Remove(filepath.Join(dir, "docs/features/demo/summary.md"))
+	// Reviewer creating only review.md passes.
+	_ = os.WriteFile(filepath.Join(dir, "docs/features/demo/review.md"), []byte("# Review\n"), 0o644)
+	if err := CheckWriteZones(ctx, git, scope, "demo", "reviewer", &core.FlowState{}, nil, base, endBad); err != nil {
+		t.Fatalf("expected reviewer writing review.md to pass, got %v", err)
+	}
 }
 
 func TestProjectGateAndExternalShellHooks(t *testing.T) {
@@ -298,10 +310,18 @@ func TestFSObservationWorkspaceAndSingle(t *testing.T) {
 		t.Fatalf("expected uncovered repo web error, got %v", err)
 	}
 
-	// Covering both api and web with real files passes!
-	_ = os.WriteFile(implFile, []byte("## Проверенные файлы и контракты\n- `api:internal/handler.go` — контракт\n- `repos/web/src/App.tsx` — UI компонент\n"), 0o644)
+	// Covering both api and web with real files AND secondary inline code backticks passes!
+	_ = os.WriteFile(implFile, []byte("## Проверенные файлы и контракты\n- `api:internal/handler.go` — проверено поле `user.id` и тип `OrderStatus`\n- `repos/web/src/App.tsx` — UI компонент `CheckoutForm`\n"), 0o644)
 	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err != nil {
-		t.Fatalf("expected fs-observation to pass, got %v", err)
+		t.Fatalf("expected fs-observation with inline code backticks to pass, got %v", err)
+	}
+
+	// External absolute paths, directories, and traversal must be rejected.
+	for _, bad := range []string{"/etc/hosts", ".", "api:../../etc/hosts"} {
+		_ = os.WriteFile(implFile, []byte("## Проверенные файлы и контракты\n- `"+bad+"` — bad\n"), 0o644)
+		if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err == nil {
+			t.Fatalf("expected fs-observation to reject %q", bad)
+		}
 	}
 }
 

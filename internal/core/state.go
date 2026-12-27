@@ -123,11 +123,7 @@ func (s *FileStateStore) SaveAtomic(path string, state FlowState) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return WriteFileAtomic(path, data, 0o600)
 }
 
 func (s *FileStateStore) WithLock(ctx context.Context, root, slug string, fn func(state *FlowState, save func(nextStage string) error) error) error {
@@ -136,7 +132,7 @@ func (s *FileStateStore) WithLock(ctx context.Context, root, slug string, fn fun
 		return err
 	}
 	lockPath := path[:len(path)-len(filepath.Ext(path))] + ".lock"
-	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}

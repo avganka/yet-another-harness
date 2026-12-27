@@ -337,3 +337,57 @@ func TestFullFlowEndToEndWithoutOrcaUsingManualRuntime(t *testing.T) {
 	}
 	_ = role.RoleTitle("builder", "no-orca")
 }
+
+func TestHeadlessRuntimeNestedFlowDoneDoesNotDeadlock(t *testing.T) {
+	base := t.TempDir()
+	mainDir, baseSHA, git := initTestRepo(t, filepath.Join(base, "headless"))
+	ctx := context.Background()
+
+	oc := agentrt.NewOpenCodeRuntime(git)
+	wt, err := oc.PrepareWorktree(ctx, core.WorktreeRequest{Repository: mainDir, Slug: "no-deadlock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, core.DefaultGateConfig())
+	hctx.Orca = nil
+	hctx.Runtime = oc
+	hctx.Stdout = &out
+	if err := plugins.RegisterAll(hctx, templates.ReadDoc); err != nil {
+		t.Fatal(err)
+	}
+
+	featDir := filepath.Join(wt.Path, "docs/features/no-deadlock")
+	_ = os.MkdirAll(featDir, 0o755)
+	_ = os.WriteFile(filepath.Join(featDir, "analysis.md"), []byte("# Analysis\n- Базовый SHA всей фичи — "+baseSHA+"\n"), 0o644)
+	specBytes := []byte("# Spec\n- Ревизия — 1\n- Состояние — черновик\n\n## Критерии приёмки\n- без дедлока\n")
+	_ = os.WriteFile(filepath.Join(featDir, "spec.md"), specBytes, 0o644)
+
+	// Simulate a synchronous headless OpenCode agent that commits code and runs `flow.Run(..., "done")`
+	// INSIDE DispatchRole — this would deadlock forever if flow.Run held flock during dispatch!
+	oc.Exec = func(c context.Context, dir string, _ string, _ []string, _ string) (string, string, error) {
+		_ = os.WriteFile(filepath.Join(dir, "app.go"), []byte("package app\nfunc NoDeadlock() {}\n"), 0o644)
+		_, _ = git.Run(c, dir, "add", "app.go")
+		_, _ = git.Run(c, dir, "commit", "-m", "feat")
+		endSHA, _ := git.Run(c, dir, "rev-parse", "HEAD")
+		_ = os.WriteFile(filepath.Join(featDir, "implementation.md"), []byte(
+			"# Impl\n- Ревизия spec.md — 1\n- Состояние — готова к ревью\n- Базовый SHA всей фичи — "+baseSHA+"\n- Итоговый SHA кода — "+endSHA+"\n",
+		), 0o644)
+		stPath, _ := hctx.Store.StatePath(c, dir, "no-deadlock")
+		st, _ := hctx.Store.Load(stPath)
+		if err := flow.Run(c, hctx, flow.Options{Slug: "no-deadlock", Action: "done", Arg: st.Token}); err != nil {
+			return "", err.Error(), err
+		}
+		return `{"sessionID":"oc-nd-1"}` + "\n", "", nil
+	}
+
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "no-deadlock", Action: "build", Arg: core.BytesDigest(specBytes)}); err != nil {
+		t.Fatalf("headless build deadlocked or failed: %v", err)
+	}
+	stPath, _ := hctx.Store.StatePath(ctx, wt.Path, "no-deadlock")
+	st, _ := hctx.Store.Load(stPath)
+	if st.Stage != "ready" {
+		t.Fatalf("expected stage=ready after synchronous headless build, got %q", st.Stage)
+	}
+}

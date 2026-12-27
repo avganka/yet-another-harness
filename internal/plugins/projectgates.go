@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/alexkalmuk/ai-harness/internal/core"
@@ -123,12 +124,7 @@ func CheckProjectGate(ctx context.Context, root string, fallbackChecks []string,
 			continue
 		}
 		runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-		cmd := exec.CommandContext(runCtx, "sh", "-c", cmdStr)
-		cmd.Dir = root
-		var combined bytes.Buffer
-		cmd.Stdout = &combined
-		cmd.Stderr = &combined
-		err := cmd.Run()
+		combined, err := runShellInProcessGroup(runCtx, root, cmdStr, nil, false)
 		cancel()
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
@@ -139,7 +135,7 @@ func CheckProjectGate(ctx context.Context, root string, fallbackChecks []string,
 			if errors.As(err, &exitErr) {
 				code = exitErr.ExitCode()
 			}
-			tail := lastLines(combined.String(), 8)
+			tail := lastLines(combined, 8)
 			detail := ""
 			if tail != "" {
 				detail = "\n" + tail
@@ -188,20 +184,14 @@ func runShellHook(ctx context.Context, root string, hook core.ShellHookConfig, p
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, "sh", "-c", cmdStr)
-	cmd.Dir = root
-	cmd.Stdin = bytes.NewReader(inputJSON)
-	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
-	cmd.Stderr = &stderrBuf
-	err = cmd.Run()
+	stdoutStr, stderrStr, err := runShellSplitInProcessGroup(runCtx, root, cmdStr, inputJSON)
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return hookOutput{}, "", fmt.Errorf("Проектный хук `%s`: таймаут (%ds).", cmdStr, timeout)
 		}
-		tail := lastLines(strings.TrimSpace(stderrBuf.String()), 8)
+		tail := lastLines(strings.TrimSpace(stderrStr), 8)
 		if tail == "" {
-			tail = lastLines(strings.TrimSpace(stdoutBuf.String()), 8)
+			tail = lastLines(strings.TrimSpace(stdoutStr), 8)
 		}
 		detail := ""
 		if tail != "" {
@@ -211,11 +201,65 @@ func runShellHook(ctx context.Context, root string, hook core.ShellHookConfig, p
 	}
 
 	var parsed hookOutput
-	outTrimmed := strings.TrimSpace(stdoutBuf.String())
+	outTrimmed := strings.TrimSpace(stdoutStr)
 	if strings.HasPrefix(outTrimmed, "{") && strings.HasSuffix(outTrimmed, "}") {
 		_ = json.Unmarshal([]byte(outTrimmed), &parsed)
 	}
 	return parsed, "", nil
+}
+
+func runShellInProcessGroup(ctx context.Context, dir, cmdStr string, stdin []byte, _ bool) (string, error) {
+	cmd := exec.Command("sh", "-c", cmdStr)
+	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var combined bytes.Buffer
+	cmd.Stdout = &combined
+	cmd.Stderr = &combined
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return combined.String(), err
+	case <-ctx.Done():
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		<-done
+		return combined.String(), ctx.Err()
+	}
+}
+
+func runShellSplitInProcessGroup(ctx context.Context, dir, cmdStr string, stdin []byte) (string, string, error) {
+	cmd := exec.Command("sh", "-c", cmdStr)
+	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+	if err := cmd.Start(); err != nil {
+		return "", "", err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return stdoutBuf.String(), stderrBuf.String(), err
+	case <-ctx.Done():
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		<-done
+		return stdoutBuf.String(), stderrBuf.String(), ctx.Err()
+	}
 }
 
 func runExternalTransitionHooks(ctx context.Context, hctx *core.Context, eventName string, ev *core.TransitionEvent) error {

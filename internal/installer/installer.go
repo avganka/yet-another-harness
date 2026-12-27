@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -267,9 +268,83 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 			encoded, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(encoded))
 		}
+	} else if !opts.DryRun {
+		hooksInstalled := false
+		isGit := workspace.IsGitRepo(ctx, git, absTarget)
+		if isGit {
+			hooksInstalled = guardrails.HasManagedHooks(ctx, git, absTarget)
+			if !hooksInstalled && isTerminal(os.Stdin) && isTerminal(stdout) {
+				fmt.Fprint(stdout, "\nУстановить git-гардрейлы (запрет прямых коммитов в main, на этапе reviewing и git push)? [y/N]: ")
+				reader := bufio.NewReader(os.Stdin)
+				line, _ := reader.ReadString('\n')
+				ans := strings.ToLower(strings.TrimSpace(line))
+				if ans == "y" || ans == "yes" || ans == "д" || ans == "да" {
+					var res any
+					if workspace.IsWorkspace(absTarget) {
+						res, err = workspace.InstallWorkspaceGuardrails(ctx, git, absTarget)
+					} else {
+						res, err = guardrails.Install(ctx, git, absTarget, nil)
+					}
+					if err == nil {
+						encoded, _ := json.Marshal(res)
+						fmt.Fprintln(stdout, string(encoded))
+						hooksInstalled = true
+					}
+				}
+			}
+		}
+		printOptionalHints(absTarget, opts.WorkspaceMode, wsExisted, isGit, hooksInstalled, stdout)
 	}
 
 	return nil
+}
+
+func isTerminal(v any) bool {
+	f, ok := v.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && (info.Mode()&os.ModeCharDevice) != 0
+}
+
+func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled bool, out io.Writer) {
+	var hints []string
+	if wsMode {
+		hints = append(hints,
+			fmt.Sprintf("Зарегистрировать сервис: orca-flow install %s --register <путь-к-сервису> [--default-branch main] [--with-hooks]", target),
+			fmt.Sprintf("Обновить подтянутые профили и скиллы сервисов: orca-flow install %s --sync", target),
+			fmt.Sprintf("Отвязать сервис: orca-flow install %s --unregister <имя>", target),
+		)
+	}
+	if isGit && !hooksInstalled {
+		hints = append(hints, "Git-гардрейлы: orca-flow gates install-hooks (или перезапусти install с --with-hooks)")
+	}
+	if _, err := os.Stat(filepath.Join(target, "ARCHITECTURE.md")); os.IsNotExist(err) {
+		hints = append(hints, "Профиль проекта (экономит контекст): cp docs/agent-workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
+	}
+	if !wsMode && !wsExisted {
+		_, err1 := os.Stat(filepath.Join(target, ".orca-gates.json"))
+		_, err2 := os.Stat(filepath.Join(target, "docs", "agent-workflow", "gates.json"))
+		if os.IsNotExist(err1) && os.IsNotExist(err2) {
+			hints = append(hints, `Быстрые проверки до Reviewer: создай .orca-gates.json с {"routine_checks": ["..."]}`)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "AGENTS.md")); err == nil {
+		text := string(data)
+		if !strings.Contains(text, "ARCHITECTURE.md") {
+			hints = append(hints, "В AGENTS.md можно добавить строку: «Если в корне есть ARCHITECTURE.md, прочитай его перед разведкой репозитория.»")
+		}
+		if !strings.Contains(text, "role-orchestrator.md") {
+			hints = append(hints, "Для защиты main от прямых правок добавь в AGENTS.md правило Оркестратора: «На основной ветке без роли фичи не правь код — работай как Оркестратор по docs/agent-workflow/role-orchestrator.md.»")
+		}
+	}
+	if len(hints) > 0 {
+		fmt.Fprintln(out, "\nОпциональные настройки для этого проекта:")
+		for _, h := range hints {
+			fmt.Fprintf(out, "  • %s\n", h)
+		}
+	}
 }
 
 func runWorkspaceAction(ctx context.Context, git core.GitRunner, absTarget string, opts Options, stdout, stderr io.Writer) error {

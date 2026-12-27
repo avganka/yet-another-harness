@@ -594,6 +594,10 @@ func excludeLiteralArgs(files map[string]string) []string {
 }
 
 func mergeSingleRepo(ctx context.Context, git core.GitRunner, repoMain, slug, source, expectedTree, defaultBranch string) (string, error) {
+	preMergeHead, err := git.Run(ctx, repoMain, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
 	if _, err := git.Run(ctx, repoMain, "merge", "--no-ff", "--no-overwrite-ignore", "-m", fmt.Sprintf("Merge %s into %s", slug, defaultBranch), source); err != nil {
 		if gd, gerr := git.Run(ctx, repoMain, "rev-parse", "--absolute-git-dir"); gerr == nil {
 			if _, serr := os.Stat(filepath.Join(gd, "MERGE_HEAD")); serr == nil {
@@ -611,7 +615,8 @@ func mergeSingleRepo(ctx context.Context, git core.GitRunner, repoMain, slug, so
 		return "", err
 	}
 	if actualTree != expectedTree {
-		return "", fmt.Errorf("Итоговое дерево %s отличается от предпросмотра слияния. Worktree сохранён.", defaultBranch)
+		_, _ = git.Run(ctx, repoMain, "reset", "--hard", preMergeHead)
+		return "", fmt.Errorf("Итоговое дерево %s отличается от предпросмотра слияния. Слияние откачено, worktree сохранён.", defaultBranch)
 	}
 	if err := checkClean(ctx, git, repoMain); err != nil {
 		return "", err
@@ -810,10 +815,6 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 		}
 	}
 
-	ev.Result = result
-	if err := hctx.Hooks.EmitAfterFinish(ctx, hctx, ev); err != nil {
-		return nil, err
-	}
 	return result, nil
 }
 

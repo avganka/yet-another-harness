@@ -113,9 +113,18 @@ func CheckWriteZones(
 		if err != nil {
 			return err
 		}
+		// analysis.md, spec.md, implementation.md stay untracked until FLOW finish and
+		// are protected byte-for-byte by ZoneDigests; review.md is Reviewer's output.
+		// Any other file (including summary.md or code files) is forbidden.
+		allowedArtifacts := map[string]bool{
+			featurePrefix + "analysis.md":       true,
+			featurePrefix + "spec.md":           true,
+			featurePrefix + "implementation.md": true,
+			featurePrefix + "review.md":         true,
+		}
 		var badDirty []string
 		for _, p := range dirtyRoot {
-			if !strings.HasPrefix(p, featurePrefix) {
+			if !allowedArtifacts[p] {
 				badDirty = append(badDirty, p)
 			}
 		}

@@ -86,6 +86,13 @@ func (r *CodexRuntime) DispatchRole(
 		args = append(args, prevSession, "-")
 	} else {
 		args = []string{"exec", "--json"}
+		if req.Dispatched && os.Getenv("ORCA_FLOW_CODEX_FULL_AUTO") != "0" {
+			if req.Role == "reviewer" {
+				args = append(args, "-s", "read-only")
+			} else {
+				args = append(args, "--full-auto")
+			}
+		}
 		if model != "" {
 			args = append(args, "--model", model)
 		}

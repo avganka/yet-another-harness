@@ -148,10 +148,7 @@ func SaveSession(ctx context.Context, git core.GitRunner, root, sid, agent, mode
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, encoded, 0o644); err == nil {
-		_ = os.Rename(tmp, path)
-	}
+	_ = core.WriteFileAtomic(path, encoded, 0o600)
 }
 
 // HostLimits queries installed agents and account rateLimits from Orca CLI.

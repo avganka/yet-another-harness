@@ -79,8 +79,18 @@ func (s *SingleRepoScope) ReadonlyTargets(_ *FlowState) []ReadonlyTarget {
 	return nil
 }
 
-func (s *SingleRepoScope) ResolveEnds(_ context.Context, _ GitRunner, rawValue string, _ *FlowState) (map[string]string, string, error) {
+func (s *SingleRepoScope) ResolveEnds(ctx context.Context, git GitRunner, rawValue string, _ *FlowState) (map[string]string, string, error) {
 	trimmed := strings.TrimSpace(rawValue)
+	if trimmed == "" {
+		return nil, "", nil
+	}
+	if git != nil {
+		full, err := git.Run(ctx, s.root, "rev-parse", "--verify", trimmed+"^{commit}")
+		if err != nil {
+			return nil, "", err
+		}
+		return nil, full, nil
+	}
 	return nil, trimmed, nil
 }
 

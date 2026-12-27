@@ -15,9 +15,9 @@ import (
 const FSObservationHeading = "Проверенные файлы и контракты"
 
 var (
-	backtickPathRe = regexp.MustCompile("`([^`]+)`")
-	leadingPathRe  = regexp.MustCompile(`^-\s+([A-Za-z0-9_./-]+(?::[A-Za-z0-9_./-]+)?)`)
-	lineAnchorRe   = regexp.MustCompile(`(?::\d+(?:-\d+)?|#L\d+(?:-L\d+)?)$`)
+	leadingBacktickRe = regexp.MustCompile("^[-*+]\\s+`([^`]+)`")
+	leadingPathRe     = regexp.MustCompile(`^[-*+]\s+([A-Za-z0-9_./-]+(?::[A-Za-z0-9_./-]+)?)`)
+	lineAnchorRe      = regexp.MustCompile(`(?::\d+(?:-\d+)?|#L\d+(?:-L\d+)?)$`)
 )
 
 // FSObservationPlugin enforces that Builder records actually read files/contracts
@@ -135,25 +135,18 @@ func extractObservedPaths(body string) []string {
 	seen := map[string]bool{}
 	for _, raw := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(raw)
-		if !strings.HasPrefix(line, "- ") {
+		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") && !strings.HasPrefix(line, "+ ") {
 			continue
 		}
-		if matches := backtickPathRe.FindAllStringSubmatch(line, -1); len(matches) > 0 {
-			for _, m := range matches {
-				cand := strings.TrimSpace(m[1])
-				if looksLikePath(cand) && !seen[cand] {
-					seen[cand] = true
-					paths = append(paths, cand)
-				}
-			}
-			continue
+		var cand string
+		if m := leadingBacktickRe.FindStringSubmatch(line); len(m) == 2 {
+			cand = strings.TrimSpace(m[1])
+		} else if m := leadingPathRe.FindStringSubmatch(line); len(m) == 2 {
+			cand = strings.TrimSpace(m[1])
 		}
-		if m := leadingPathRe.FindStringSubmatch(line); len(m) == 2 {
-			cand := strings.TrimSpace(m[1])
-			if looksLikePath(cand) && !seen[cand] {
-				seen[cand] = true
-				paths = append(paths, cand)
-			}
+		if looksLikePath(cand) && !seen[cand] {
+			seen[cand] = true
+			paths = append(paths, cand)
 		}
 	}
 	return paths
@@ -174,12 +167,18 @@ func cleanObservedPath(raw string) string {
 }
 
 func resolveObservedPath(root, rel string, targets []core.RepoTarget, byName map[string]core.RepoTarget) (string, bool) {
+	// Reject absolute paths outright (must be relative to workspace or target repo).
+	if filepath.IsAbs(rel) {
+		return "", false
+	}
+
 	// Format 1: "<repo>:<relative/path>"
 	if idx := strings.Index(rel, ":"); idx > 0 {
 		repoName := rel[:idx]
 		subPath := strings.TrimLeft(rel[idx+1:], "/")
 		if target, ok := byName[repoName]; ok && subPath != "" {
-			if pathExists(filepath.Join(target.Path, subPath)) {
+			full := filepath.Join(target.Path, filepath.FromSlash(subPath))
+			if core.IsContainedPath(target.Path, full) && isRegularFile(full) {
 				return target.Name, true
 			}
 			return "", false
@@ -187,30 +186,19 @@ func resolveObservedPath(root, rel string, targets []core.RepoTarget, byName map
 	}
 
 	// Format 2: path relative to workspace root (e.g. "repos/api/internal/handler.go" or "src/app.ts")
-	full := rel
-	if !filepath.IsAbs(full) {
-		full = filepath.Join(root, rel)
-	}
-	if pathExists(full) {
-		absFull, err := filepath.Abs(full)
-		if err != nil {
-			absFull = full
-		}
-		if resolved, err := filepath.EvalSymlinks(absFull); err == nil {
-			absFull = resolved
-		}
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if core.IsContainedPath(root, full) && isRegularFile(full) {
+		absFull := core.ResolveClean(full)
 		// Match against the most specific target path (child repo beats workspace root).
 		bestName := ""
 		bestLen := -1
 		for _, t := range targets {
-			tPath := t.Path
-			if r, err := filepath.EvalSymlinks(tPath); err == nil {
-				tPath = r
-			}
-			relToTarget, err := filepath.Rel(tPath, absFull)
-			if err == nil && !strings.HasPrefix(relToTarget, "..") && len(tPath) > bestLen {
-				bestName = t.Name
-				bestLen = len(tPath)
+			if core.IsContainedPath(t.Path, absFull) {
+				tPath := core.ResolveClean(t.Path)
+				if len(tPath) > bestLen {
+					bestName = t.Name
+					bestLen = len(tPath)
+				}
 			}
 		}
 		return bestName, true
@@ -218,14 +206,15 @@ func resolveObservedPath(root, rel string, targets []core.RepoTarget, byName map
 
 	// Format 3: path relative to one of the target repos directly (e.g. "internal/handler.go")
 	for _, t := range targets {
-		if pathExists(filepath.Join(t.Path, rel)) {
+		cand := filepath.Join(t.Path, filepath.FromSlash(rel))
+		if core.IsContainedPath(t.Path, cand) && isRegularFile(cand) {
 			return t.Name, true
 		}
 	}
 	return "", false
 }
 
-func pathExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
+func isRegularFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
 }

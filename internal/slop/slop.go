@@ -17,7 +17,7 @@ var markers = []struct {
 	category string
 	rx       *regexp.Regexp
 }{
-	{"chatbot-filler", regexp.MustCompile(`(?i)(?:^|\b)(?:вот вариант|отличный вопрос|давайте разбер[её]мся|хотите,\s*я\s+сделаю|here(?:'s| is) a (?:draft|version)|certainly!|great question!)`)},
+	{"chatbot-filler", regexp.MustCompile(`(?i)(?:^|\P{L})(?:вот вариант|отличный вопрос|давайте разбер[её]мся|хотите,\s*я\s+сделаю|here(?:'s| is) a (?:draft|version)|certainly!|great question!)`)},
 	{"empty-intro", regexp.MustCompile(`(?i)(?:^|\P{L})(?:в современном мире|в эпоху|в условиях стремительно|in today'?s (?:fast-paced|modern) world)(?:$|\P{L})`)},
 	{"filler-phrase", regexp.MustCompile(`(?i)(?:^|\P{L})(?:стоит отметить,?\s+что|важно подчеркнуть,?\s+что|следует отметить,?\s+что|нельзя не отметить|it(?:'s| is) worth noting that|it is important to note)(?:$|\P{L})`)},
 	{"bureaucratic", regexp.MustCompile(`(?i)(?:^|\P{L})(?:играет ключевую роль|комплексн\p{L}+\s+подход\p{L}*|в рамках данн\p{L}+|осуществля\p{L}+\s+\p{L}+ие|является мощным инструментом)(?:$|\P{L})`)},

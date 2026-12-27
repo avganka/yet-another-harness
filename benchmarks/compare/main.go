@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/finish"
 	"github.com/alexkalmuk/ai-harness/internal/guardrails"
 	"github.com/alexkalmuk/ai-harness/internal/plugins"
 	"github.com/alexkalmuk/ai-harness/internal/role"
@@ -167,16 +166,19 @@ func run(pyRef, outMD, outJSON string, fastIters int) error {
 	goGateSingle := measureCmd(fastIters, singleRepo, goBin, "gates", "check", singleBase, singleEnd)
 	report.Timings = append(report.Timings, makeRow("Single-repo gates check (15 commits diff + check)", "Gates", pyGateSingle, goGateSingle, "Secrets scan + routine check"))
 
-	// --- Benchmark 4: Multi-repo gates (4 services x 250ms routine_checks + secrets + write_zones) ---
+	// --- Benchmark 4: Multi-repo gates (4 services × 250ms routine_checks + secrets, BOTH cold CLI!) ---
 	wsRoot, wsBase, wsState, wsEndMap := makeMultiRepoFixture(ctx, filepath.Join(tmpDir, "multi-ws"), 4)
 	pyMultiGates := measureMultiRepoGatesPython(5, pyWorkflow, wsRoot, wsState, wsEndMap)
-	goMultiGates := measureMultiRepoGatesGo(ctx, 5, wsRoot, wsBase, wsState, wsEndMap)
-	report.Timings = append(report.Timings, makeRow("Multi-repo gates (4 services × 250ms checks + secrets)", "Multi-repo Parallelism", pyMultiGates, goMultiGates, "Sequential Python vs Parallel Go goroutines"))
+	goMultiGates := measureMultiRepoGatesGoColdCLI(ctx, 5, repoRoot, tmpDir, wsRoot, wsBase, wsState, wsEndMap)
+	report.Timings = append(report.Timings, makeRow("Multi-repo gates (4 services × 250ms checks + secrets, cold CLI)", "Multi-repo Parallelism", pyMultiGates, goMultiGates, "Both cold CLI: sequential Python vs parallel Go goroutines"))
 
-	// --- Benchmark 5: Multi-repo finish-plan (git merge-tree across 4 services) ---
-	pyFinishPlan := measureMultiFinishPlanPython(5, pyWorkflow, wsRoot, wsState)
-	goFinishPlan := measureMultiFinishPlanGo(ctx, 5, wsRoot, wsState)
-	report.Timings = append(report.Timings, makeRow("Multi-repo finish-plan (git merge-tree × 4 services)", "Multi-repo Parallelism", pyFinishPlan, goFinishPlan, "Sequential vs Parallel merge-tree"))
+	// --- Benchmark 5: Multi-repo finish-plan (git merge-tree across 4 services, BOTH via cold CLI!) ---
+	wsGitDir, _ := gitOut(ctx, wsRoot, "rev-parse", "--absolute-git-dir")
+	wsStateBytes, _ := json.Marshal(wsState)
+	_ = os.WriteFile(filepath.Join(wsGitDir, "orca-bench.json"), wsStateBytes, 0o600)
+	pyFinishPlan := measureCmd(5, wsRoot, "python3", "-B", filepath.Join(pyWorkflow, "flow.py"), "bench", "finish-plan")
+	goFinishPlan := measureCmd(5, wsRoot, goBin, "flow", "bench", "finish-plan")
+	report.Timings = append(report.Timings, makeRow("Multi-repo finish-plan (git merge-tree × 4, cold CLI)", "Multi-repo Parallelism", pyFinishPlan, goFinishPlan, "Both cold CLI: sequential Python vs parallel Go"))
 
 	// --- Benchmark 6: git pre-commit hook latency ---
 	pyHookStats, goHookStats := measurePreCommitHooks(ctx, 6, tmpDir, pyWorkflow)
@@ -425,69 +427,54 @@ gates.check_workspace_project_gates(root, cfg, repos_state)
 	return measureCmd(iters, wsRoot, "python3", "-B", "-c", pyCode)
 }
 
-func measureMultiRepoGatesGo(ctx context.Context, iters int, wsRoot, wsBase string, state *core.FlowState, endMap map[string]string) timingStats {
+func measureMultiRepoGatesGoColdCLI(ctx context.Context, iters int, repoRoot, tmpDir, wsRoot, wsBase string, state *core.FlowState, endMap map[string]string) timingStats {
+	// Build a standalone Go binary that runs LoadConfig + WriteZones + Secrets + ProjectGates + FSObservation
+	// as a cold subprocess on every iteration (fair apples-to-apples against `python3 -B -c`).
+	helperDir := filepath.Join(repoRoot, "benchmarks", ".tmp-gate-runner")
+	_ = os.MkdirAll(helperDir, 0o755)
+	defer os.RemoveAll(helperDir)
+	stateBytes, _ := json.Marshal(state)
+	endBytes, _ := json.Marshal(endMap)
+	stateFile := filepath.Join(tmpDir, "gate-bench-state.json")
+	endFile := filepath.Join(tmpDir, "gate-bench-end.json")
+	_ = os.WriteFile(stateFile, stateBytes, 0o600)
+	_ = os.WriteFile(endFile, endBytes, 0o600)
+
+	src := `package main
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/plugins"
+	"github.com/alexkalmuk/ai-harness/internal/workspace"
+)
+func main() {
+	ctx := context.Background()
+	wsRoot, wsBase, statePath, endPath := os.Args[1], os.Args[2], os.Args[3], os.Args[4]
 	git := core.NewExecGitRunner()
-	wsCfg, err := workspace.LoadConfig(ctx, git, wsRoot)
-	if err != nil {
-		panic(err)
-	}
-	hctx := core.NewContext(wsRoot, git, nil, workspace.NewWorkspaceRepoScope(wsRoot, wsCfg), nil, core.DefaultGateConfig())
+	cfg, err := workspace.LoadConfig(ctx, git, wsRoot)
+	if err != nil { panic(err) }
+	var st core.FlowState
+	rawSt, _ := os.ReadFile(statePath)
+	_ = json.Unmarshal(rawSt, &st)
+	var endMap map[string]string
+	rawEnd, _ := os.ReadFile(endPath)
+	_ = json.Unmarshal(rawEnd, &endMap)
+	hctx := core.NewContext(wsRoot, git, nil, workspace.NewWorkspaceRepoScope(wsRoot, cfg), nil, core.DefaultGateConfig())
 	_ = hctx.Register(plugins.NewWriteZonesPlugin(), plugins.NewSecretsPlugin(), plugins.NewProjectGatesPlugin(), plugins.NewFSObservationPlugin())
-	ev := &core.TransitionEvent{
-		Slug:      "bench",
-		FromStage: "building",
-		BaseSHA:   wsBase,
-		EndSHA:    state.End,
-		EndMap:    endMap,
-		State:     state,
-	}
-	// Warmup
-	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err != nil {
-		panic(err)
-	}
-	samples := make([]float64, 0, iters)
-	for i := 0; i < iters; i++ {
-		t0 := time.Now()
-		if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err != nil {
-			panic(err)
-		}
-		samples = append(samples, float64(time.Since(t0).Microseconds())/1000.0)
-	}
-	return computeStats(samples)
+	ev := &core.TransitionEvent{Slug: "bench", FromStage: "building", BaseSHA: wsBase, EndSHA: st.End, EndMap: endMap, State: &st}
+	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err != nil { panic(err) }
 }
-
-func measureMultiFinishPlanPython(iters int, pyWorkflow, wsRoot string, state *core.FlowState) timingStats {
-	stateJSON, _ := json.Marshal(state)
-	pyCode := fmt.Sprintf(`
-import json, sys
-from pathlib import Path
-sys.path.insert(0, %q)
-import finish
-state = json.loads(%q)
-info = finish.plan(Path(%q), "bench", state)
-assert finish.fingerprint(info)
-`, pyWorkflow, string(stateJSON), wsRoot)
-	return measureCmd(iters, wsRoot, "python3", "-B", "-c", pyCode)
-}
-
-func measureMultiFinishPlanGo(ctx context.Context, iters int, wsRoot string, state *core.FlowState) timingStats {
-	git := core.NewExecGitRunner()
-	wsCfg, _ := workspace.LoadConfig(ctx, git, wsRoot)
-	hctx := core.NewContext(wsRoot, git, nil, workspace.NewWorkspaceRepoScope(wsRoot, wsCfg), nil, core.DefaultGateConfig())
-	if _, err := finish.Plan(ctx, hctx, "bench", state); err != nil {
-		panic(err)
+`
+	_ = os.WriteFile(filepath.Join(helperDir, "main.go"), []byte(src), 0o644)
+	helperBin := filepath.Join(tmpDir, "go-gate-bench")
+	build := exec.CommandContext(ctx, "go", "build", "-o", helperBin, "./benchmarks/.tmp-gate-runner")
+	build.Dir = repoRoot
+	if out, err := build.CombinedOutput(); err != nil {
+		panic(fmt.Sprintf("build gate bench helper: %v\n%s", err, string(out)))
 	}
-	samples := make([]float64, 0, iters)
-	for i := 0; i < iters; i++ {
-		t0 := time.Now()
-		info, err := finish.Plan(ctx, hctx, "bench", state)
-		if err != nil {
-			panic(err)
-		}
-		_, _ = finish.Fingerprint(info)
-		samples = append(samples, float64(time.Since(t0).Microseconds())/1000.0)
-	}
-	return computeStats(samples)
+	return measureCmd(iters, wsRoot, helperBin, wsRoot, wsBase, stateFile, endFile)
 }
 
 func measurePreCommitHooks(ctx context.Context, iters int, tmpDir, pyWorkflow string) (timingStats, timingStats) {

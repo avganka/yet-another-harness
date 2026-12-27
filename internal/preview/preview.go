@@ -126,11 +126,7 @@ func saveState(root, slug string, st previewState) error {
 	if err != nil {
 		return err
 	}
-	tmp := sf + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, sf)
+	return core.WriteFileAtomic(sf, data, 0o600)
 }
 
 func pidAlive(pid int) bool {
@@ -485,6 +481,15 @@ func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, 
 	}
 	st := loadState(resolvedRoot, slug)
 	results := map[string]any{}
+	var newlyStarted []string
+	rollbackStarted := func() {
+		for _, name := range newlyStarted {
+			if entry, ok := st.Services[name]; ok {
+				stopEntry(entry)
+				delete(st.Services, name)
+			}
+		}
+	}
 
 	for _, target := range targets {
 		cwd := resolveClean(target.cwd)
@@ -518,18 +523,22 @@ func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, 
 
 		port, err := pickFreePort()
 		if err != nil {
+			rollbackStarted()
 			return nil, err
 		}
 		cmdStr, defaultURL, timeout, err := ResolvePreviewCommand(cwd, port, target.wsEntry)
 		if err != nil {
+			rollbackStarted()
 			return nil, err
 		}
 		symlinked := maybeSymlinkNodeModules(cwd, target.mainPath)
 		logPath, err := logFile(resolvedRoot, slug, target.name)
 		if err != nil {
+			rollbackStarted()
 			return nil, err
 		}
 		if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+			rollbackStarted()
 			return nil, err
 		}
 		logFH, err := os.Create(logPath)
@@ -537,6 +546,7 @@ func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, 
 			if symlinked {
 				_ = os.Remove(filepath.Join(cwd, "node_modules"))
 			}
+			rollbackStarted()
 			return nil, err
 		}
 
@@ -551,6 +561,7 @@ func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, 
 			if symlinked {
 				_ = os.Remove(filepath.Join(cwd, "node_modules"))
 			}
+			rollbackStarted()
 			return nil, err
 		}
 		pid := cmd.Process.Pid
@@ -602,6 +613,7 @@ func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, 
 				tail = strings.Join(lines, "\n")
 			}
 			stopEntry(&serviceEntry{PID: pid, PGID: pid, Cwd: cwd, SymlinkedNodeModules: symlinked})
+			rollbackStarted()
 			if tail == "" {
 				tail = "(пусто)"
 			}
@@ -623,6 +635,7 @@ func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, 
 			SymlinkedNodeModules: symlinked,
 			BrowserPageID:        pageID,
 		}
+		newlyStarted = append(newlyStarted, target.name)
 		row := map[string]any{
 			"reused":                 false,
 			"url":                    detectedURL,

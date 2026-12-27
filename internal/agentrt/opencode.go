@@ -30,7 +30,6 @@ func NewOpenCodeRuntime(git core.GitRunner) *OpenCodeRuntime {
 	return &OpenCodeRuntime{
 		gitWorktreeManager: gitWorktreeManager{git: git, runtimeName: "opencode"},
 		Bin:                bin,
-		Exec:               defaultCommandExec,
 	}
 }
 
@@ -62,11 +61,11 @@ func (r *OpenCodeRuntime) DispatchRole(
 	buildPrompt func(reuse bool) (string, error),
 ) (core.DispatchResult, error) {
 	bin := r.Bin
-	if _, err := exec.LookPath(bin); err != nil && r.Exec == nil {
-		return core.DispatchResult{}, fmt.Errorf("OpenCode CLI (%s) не найден в PATH.", bin)
-	}
 	execFn := r.Exec
 	if execFn == nil {
+		if _, err := exec.LookPath(bin); err != nil {
+			return core.DispatchResult{}, fmt.Errorf("OpenCode CLI (%s) не найден в PATH.", bin)
+		}
 		execFn = defaultCommandExec
 	}
 
