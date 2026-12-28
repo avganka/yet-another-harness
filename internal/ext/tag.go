@@ -6,11 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
-
-	"github.com/alexkalmuk/ai-harness/internal/core"
 )
 
 var (
@@ -36,32 +33,21 @@ type tagResult struct {
 	} `json:"commit"`
 }
 
-func checkTag(data []byte, provider string, input tagInput) error {
+func checkTag(data []byte, provider forgeProvider, input tagInput) error {
 	var result tagResult
 	if json.Unmarshal(data, &result) != nil {
 		return errors.New("tag API returned an invalid response")
 	}
-	if provider == "github" {
-		if result.Ref != "refs/tags/"+input.Name || !fullCommitSHA.MatchString(result.Object.SHA) {
-			return errors.New("tag API returned an unexpected reference")
-		}
-		if result.Object.Type != "commit" || !strings.EqualFold(result.Object.SHA, input.SHA) {
-			return errTagConflict
-		}
-	} else {
-		if result.Name != input.Name || !fullCommitSHA.MatchString(result.Commit.ID) {
-			return errors.New("tag API returned an unexpected reference")
-		}
-		if !strings.EqualFold(result.Commit.ID, input.SHA) {
-			return errTagConflict
-		}
-	}
-	return nil
+	return provider.checkTag(result, input)
 }
 
 func (s *Service) createTag(ctx context.Context, c Connector, secrets map[string]string, args json.RawMessage) ([]byte, error) {
 	if !c.grantsRead() {
 		return nil, errors.New("FORBIDDEN: create_tag requires permissions.read to check the existing tag")
+	}
+	provider, err := providerFor(c.Publication)
+	if err != nil {
+		return nil, err
 	}
 	var input tagInput
 	decoder := json.NewDecoder(bytes.NewReader(args))
@@ -72,23 +58,17 @@ func (s *Service) createTag(ctx context.Context, c Connector, secrets map[string
 	if input.Name == "" || strings.HasPrefix(input.Name, "refs/tags/") {
 		return nil, errors.New("create_tag requires a tag name without refs/tags/")
 	}
-	if _, err := core.NewExecGitRunner().Run(ctx, s.Root, "check-ref-format", "refs/tags/"+input.Name); err != nil {
+	if _, err := s.git().Run(ctx, s.Root, "check-ref-format", "refs/tags/"+input.Name); err != nil {
 		return nil, errors.New("invalid Git tag name")
 	}
 	input.SHA = strings.ToLower(input.SHA)
 
-	repo, err := resolveForgeRepository(c, input.Repository, false, false)
+	repo, err := resolveForgeRepository(c, provider, input.Repository, false, false)
 	if err != nil {
 		return nil, err
 	}
-	createPath := "/repository/tags"
-	getPath := createPath + "/" + url.PathEscape(input.Name)
-	body := map[string]string{"tag_name": input.Name, "ref": input.SHA}
-	if c.Publication == "github" {
-		createPath = "/git/refs"
-		getPath = "/git/ref/tags/" + url.PathEscape(input.Name)
-		body = map[string]string{"ref": "refs/tags/" + input.Name, "sha": input.SHA}
-	}
+	createPath, getPath := provider.tagPaths(input.Name)
+	body := provider.tagCreateBody(input.Name, input.SHA)
 	get, err := repo.endpoint(getPath)
 	if err != nil {
 		return nil, err
@@ -98,7 +78,7 @@ func (s *Service) createTag(ctx context.Context, c Connector, secrets map[string
 		if err != nil {
 			return err
 		}
-		return checkTag(data, c.Publication, input)
+		return checkTag(data, provider, input)
 	}
 	output := func() ([]byte, error) {
 		return json.Marshal(struct {
@@ -111,7 +91,7 @@ func (s *Service) createTag(ctx context.Context, c Connector, secrets map[string
 	} else if !errors.Is(err, errHTTPNotFound) {
 		return nil, err
 	}
-	if err := verifyTagCommit(ctx, c, secrets, repo, input.SHA); err != nil {
+	if err := verifyTagCommit(ctx, c, provider, secrets, repo, input.SHA); err != nil {
 		return nil, err
 	}
 	post, err := repo.endpoint(createPath)
@@ -121,7 +101,7 @@ func (s *Service) createTag(ctx context.Context, c Connector, secrets map[string
 	payload, _ := json.Marshal(body)
 	data, createErr := doHTTP(ctx, c, secrets, http.MethodPost, &post, payload)
 	if createErr == nil {
-		createErr = checkTag(data, c.Publication, input)
+		createErr = checkTag(data, provider, input)
 		if createErr == nil {
 			return output()
 		}
@@ -138,12 +118,8 @@ func (s *Service) createTag(ctx context.Context, c Connector, secrets map[string
 // verifyTagCommit checks that the provider resolves the full SHA to a commit
 // before sending a write. Neither a movable ref nor a Git object of another type
 // can pass this check.
-func verifyTagCommit(ctx context.Context, c Connector, secrets map[string]string, repo forgeRepository, sha string) error {
-	path := "/repository/commits/" + sha
-	if c.Publication == "github" {
-		path = "/git/commits/" + sha
-	}
-	endpoint, err := repo.endpoint(path)
+func verifyTagCommit(ctx context.Context, c Connector, provider forgeProvider, secrets map[string]string, repo forgeRepository, sha string) error {
+	endpoint, err := repo.endpoint(provider.commitPath(sha))
 	if err != nil {
 		return err
 	}
@@ -161,11 +137,7 @@ func verifyTagCommit(ctx context.Context, c Connector, secrets map[string]string
 	if err := json.Unmarshal(data, &commit); err != nil {
 		return errors.New("commit API returned an invalid response")
 	}
-	resolved := commit.ID
-	if c.Publication == "github" {
-		resolved = commit.SHA
-	}
-	if !strings.EqualFold(resolved, sha) {
+	if !strings.EqualFold(provider.resolvedCommitSHA(commit.SHA, commit.ID), sha) {
 		return errors.New("commit API did not resolve the requested SHA")
 	}
 	return nil

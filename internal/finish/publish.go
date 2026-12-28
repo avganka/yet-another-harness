@@ -110,7 +110,7 @@ func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.Fl
 			if err != nil {
 				return err
 			}
-			_, publisher, fingerprint, err := item.openPublicationConnector(ctx)
+			publisher, fingerprint, err := item.openPublicationConnector(ctx, h.Git)
 			if err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
@@ -162,22 +162,21 @@ func repository(raw string) (string, bool, error) {
 	return u.Hostname() + strings.TrimSuffix(u.Path, ".git"), true, nil
 }
 
-func (p publication) openPublicationConnector(ctx context.Context) (*ext.Service, *ext.Publisher, string, error) {
+func (p publication) openPublicationConnector(ctx context.Context, git core.GitRunner) (*ext.Publisher, string, error) {
 	if p.PR.Connector == "" {
-		return nil, nil, "", fmt.Errorf("режим pr требует git.pr.connector")
+		return nil, "", fmt.Errorf("режим pr требует git.pr.connector")
 	}
 	home, err := ext.Home()
 	if err != nil {
-		return nil, nil, "", err
+		return nil, "", err
 	}
-	service, err := ext.Open(ctx, p.Dir, home)
+	service, err := ext.OpenWithGit(ctx, git, p.Dir, home)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, "", err
 	}
-	publisher, fingerprint, err := service.PlanPublication(p.PR.Connector, ext.PublicationTarget{
+	return service.PlanPublication(p.PR.Connector, ext.PublicationTarget{
 		Repository: p.Repository, SSHRemote: p.SSHRemote, Head: p.Branch, Base: p.Target, Title: p.Title, Options: p.PR,
 	})
-	return service, publisher, fingerprint, err
 }
 
 func publish(ctx context.Context, h *core.Context, slug string, plan map[string]any) (map[string]any, error) {
@@ -200,21 +199,17 @@ func publish(ctx context.Context, h *core.Context, slug string, plan map[string]
 		return nil, fmt.Errorf("summary.md изменён")
 	}
 	links := map[string]string{}
-	type connectorPublisher struct {
-		service   *ext.Service
-		publisher *ext.Publisher
-	}
-	connectors := make(map[string]connectorPublisher)
+	publishers := make(map[string]*ext.Publisher)
 	for _, p := range items {
-		service, publisher, fingerprint, openErr := p.openPublicationConnector(ctx)
+		publisher, fingerprint, openErr := p.openPublicationConnector(ctx, h.Git)
 		if openErr != nil {
 			return nil, fmt.Errorf("%s: %w", p.Name, openErr)
 		}
 		if fingerprint != p.ConnectorFingerprint {
 			return nil, fmt.Errorf("%s: конфигурация коннектора публикации изменилась", p.Name)
 		}
-		connectors[p.Name] = connectorPublisher{service: service, publisher: publisher}
-		links[p.Name], err = publisher.Find(ctx, service)
+		publishers[p.Name] = publisher
+		links[p.Name], err = publisher.Find(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p.Name, err)
 		}
@@ -228,15 +223,15 @@ func publish(ctx context.Context, h *core.Context, slug string, plan map[string]
 		if _, err = h.Git.Run(ctx, p.Dir, "push", "--no-follow-tags", "--", p.Remote, sha+":refs/heads/"+p.Branch); err != nil {
 			return nil, err
 		}
-		connector := connectors[p.Name]
+		publisher := publishers[p.Name]
 		if links[p.Name] == "" {
-			links[p.Name], err = connector.publisher.EnsureOpen(ctx, connector.service, string(data))
+			links[p.Name], err = publisher.EnsureOpen(ctx, string(data))
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", p.Name, err)
 			}
 		}
 		if p.PR.AutoMerge {
-			if err := connector.publisher.EnableAutoMerge(ctx, connector.service, sha); err != nil {
+			if err := publisher.EnableAutoMerge(ctx, sha); err != nil {
 				return nil, fmt.Errorf("%s: %w", p.Name, err)
 			}
 		}

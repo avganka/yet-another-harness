@@ -107,6 +107,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/agentrt",
 			"internal/installer",
 			"internal/wizard",
+			"internal/ext",
 		},
 		"internal/worktree": {
 			"internal/flow",
@@ -115,6 +116,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/agentrt",
 			"internal/workspace",
 			"internal/finish",
+			"internal/ext",
 		},
 		"internal/guardrails": {
 			"internal/flow",
@@ -122,18 +124,21 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/role",
 			"internal/agentrt",
 			"internal/workspace",
+			"internal/ext",
 		},
 		"internal/ask": {
 			"internal/flow",
 			"internal/plugins",
 			"internal/role",
 			"internal/agentrt",
+			"internal/ext",
 		},
 		"internal/slop": {
 			"internal/flow",
 			"internal/plugins",
 			"internal/role",
 			"internal/agentrt",
+			"internal/ext",
 		},
 		"internal/dump": {
 			"internal/flow",
@@ -142,12 +147,29 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/agentrt",
 			"internal/workspace",
 			"internal/finish",
+			"internal/ext",
+		},
+		"internal/ext": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/finish",
+			"internal/installer",
+			"internal/wizard",
+			"internal/preview",
+			"internal/dump",
+			"internal/worktree",
+			"internal/guardrails",
+			"internal/ask",
+			"internal/slop",
 		},
 		"internal/role": {
 			"internal/flow",
 			"internal/plugins",
 			"internal/agentrt",
 			"internal/finish",
+			"internal/ext",
 		},
 		"internal/workspace": {
 			"internal/flow",
@@ -155,6 +177,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/role",
 			"internal/agentrt",
 			"internal/finish",
+			"internal/ext",
 		},
 		"internal/finish": {
 			"internal/flow",
@@ -166,6 +189,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/flow",
 			"internal/plugins",
 			"internal/finish",
+			"internal/ext",
 		},
 	}
 

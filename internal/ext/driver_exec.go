@@ -82,6 +82,21 @@ func isolatedCommand(ctx context.Context, root string, argv []string, secrets ma
 	return cmd, nil
 }
 
+func classifyStandardError(outputs ...string) error {
+	for _, code := range []string{"AUTH_EXPIRED", "MISSING_SECRET", "FORBIDDEN"} {
+		for _, output := range outputs {
+			first, _, _ := strings.Cut(strings.TrimSpace(output), "\n")
+			if first == code || strings.HasPrefix(first, code+":") {
+				if code == "AUTH_EXPIRED" {
+					return errors.New("AUTH_EXPIRED: ask the user to sign in again before retrying")
+				}
+				return errors.New(code)
+			}
+		}
+	}
+	return nil
+}
+
 func runCommand(ctx context.Context, root string, argv []string, secrets map[string]string, trusted *trustedRun, in Invocation) ([]byte, error) {
 	cmd, err := isolatedCommand(ctx, root, argv, secrets, trusted)
 	if err != nil {
@@ -100,16 +115,8 @@ func runCommand(ctx context.Context, root string, argv []string, secrets map[str
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		for _, code := range []string{"AUTH_EXPIRED", "MISSING_SECRET", "FORBIDDEN"} {
-			for _, output := range []string{stdout.buffer.String(), stderr.buffer.String()} {
-				first, _, _ := strings.Cut(strings.TrimSpace(output), "\n")
-				if first == code || strings.HasPrefix(first, code+":") {
-					if code == "AUTH_EXPIRED" {
-						return nil, errors.New("AUTH_EXPIRED: ask the user to sign in again before retrying")
-					}
-					return nil, errors.New(code)
-				}
-			}
+		if stdErr := classifyStandardError(stdout.buffer.String(), stderr.buffer.String()); stdErr != nil {
+			return nil, stdErr
 		}
 		return nil, fmt.Errorf("connector command failed: %w", err)
 	}

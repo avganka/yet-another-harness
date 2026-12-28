@@ -1,9 +1,11 @@
 package ext
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -22,10 +24,16 @@ import (
 const maxResponse = 64 << 20
 
 var (
+	validRoles    = []string{"researcher", "planner", "builder", "reviewer"}
 	namePattern   = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$`)
 	keyPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	headerPattern = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_|~-]+$`)
 )
+
+// ValidRole reports whether role is one of the built-in agent-flow workflow roles.
+func ValidRole(role string) bool {
+	return slices.Contains(validRoles, role)
+}
 
 type Connector struct {
 	core.ConnectorConfig
@@ -99,7 +107,16 @@ func loadConnectorFiles(dir string) (map[string]core.ConnectorConfig, error) {
 			return nil, err
 		}
 		var cfg *core.ConnectorConfig
-		if json.Unmarshal(data, &cfg) != nil || cfg == nil || cfg.Kind == "" {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("%s: invalid connector object: %w", file, err)
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: expected one connector object with a kind", file)
+		}
+		if cfg == nil || cfg.Kind == "" {
 			return nil, fmt.Errorf("%s: expected one connector object with a kind", file)
 		}
 		configs[name] = *cfg
@@ -108,6 +125,19 @@ func loadConnectorFiles(dir string) (map[string]core.ConnectorConfig, error) {
 }
 
 func (c Connector) validate() error {
+	if err := c.validateMetadata(); err != nil {
+		return err
+	}
+	if err := c.validateDriver(); err != nil {
+		return err
+	}
+	if err := c.validateURLAndAuth(); err != nil {
+		return err
+	}
+	return c.validateActions()
+}
+
+func (c Connector) validateMetadata() error {
 	if !namePattern.MatchString(c.Name) {
 		return errors.New("invalid name")
 	}
@@ -121,7 +151,7 @@ func (c Connector) validate() error {
 		return errors.New("invalid timeout_seconds or max_output_bytes")
 	}
 	for _, role := range c.Roles {
-		if !slices.Contains([]string{"researcher", "planner", "builder", "reviewer"}, role) {
+		if !ValidRole(role) {
 			return errors.New("invalid role")
 		}
 	}
@@ -140,6 +170,10 @@ func (c Connector) validate() error {
 			return errors.New("invalid command")
 		}
 	}
+	return nil
+}
+
+func (c Connector) validateDriver() error {
 	switch c.Kind {
 	case "exec":
 		if len(c.Command) == 0 || c.Auth != nil {
@@ -165,7 +199,6 @@ func (c Connector) validate() error {
 	default:
 		return errors.New("invalid kind")
 	}
-
 	if c.Publication != "" {
 		if c.Kind != "http" || c.Auth == nil || (c.Publication != "github" && c.Publication != "gitlab") {
 			return errors.New("publication requires an authenticated HTTP connector and github or gitlab")
@@ -179,6 +212,10 @@ func (c Connector) validate() error {
 			return fmt.Errorf("invalid health_path: %w", err)
 		}
 	}
+	return nil
+}
+
+func (c Connector) validateURLAndAuth() error {
 	if c.BaseURL != "" {
 		u, err := url.Parse(c.BaseURL)
 		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Fragment != "" {
@@ -201,6 +238,10 @@ func (c Connector) validate() error {
 			return errors.New("invalid auth configuration")
 		}
 	}
+	return nil
+}
+
+func (c Connector) validateActions() error {
 	for name, action := range c.Actions {
 		if c.Publication != "" && isForgeAction(name) {
 			return errors.New("built-in forge action names are declared by allow_actions")

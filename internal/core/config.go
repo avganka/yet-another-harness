@@ -22,7 +22,7 @@ type PRConfig struct {
 	Reviewers     []string `json:"reviewers,omitempty"`
 	Squash        bool     `json:"squash,omitempty"`        // GitLab publication option; informational hint on GitHub
 	DeleteBranch  bool     `json:"delete_branch,omitempty"` // GitLab publication option; informational hint on GitHub
-	AutoMerge     bool     `json:"auto_merge,omitempty"`    // retained for config compatibility; unsupported by HTTP publication
+	AutoMerge     bool     `json:"auto_merge,omitempty"`    // enable provider auto-merge pinned to pushed commit SHA (GitHub GraphQL / GitLab MWPS)
 }
 
 // GitConfig configures GitFlow, branch/commit naming rules, tracker ticket IDs,

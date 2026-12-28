@@ -50,7 +50,7 @@ func (s *Service) callPublication(ctx context.Context, c Connector, action strin
 	if action == findChangeRequest && (input.Title != "" || input.Description != "" || input.Draft != nil) {
 		return nil, errors.New("find_change_request accepts only repository, head and base")
 	}
-	publisher, err := newPublisher(c, PublicationTarget{
+	publisher, err := newPublisher(s, c, PublicationTarget{
 		Repository: input.Repository, Head: input.Head, Base: input.Base, Title: input.Title,
 		Options: core.PRConfig{Draft: input.Draft != nil && *input.Draft},
 	}, false)
@@ -59,9 +59,9 @@ func (s *Service) callPublication(ctx context.Context, c Connector, action strin
 	}
 	var link string
 	if action == createChangeRequest {
-		link, err = publisher.EnsureOpen(ctx, s, input.Description)
+		link, err = publisher.EnsureOpen(ctx, input.Description)
 	} else {
-		link, err = publisher.Find(ctx, s)
+		link, err = publisher.Find(ctx)
 	}
 	if err != nil {
 		return nil, err

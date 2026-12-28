@@ -140,13 +140,13 @@ func TestPublicationCreateRejectsMismatchedResult(t *testing.T) {
 	service.Connectors[c.Name] = c
 	setTestSecret(t, service, "GITHUB_TOKEN", presetToken)
 
-	pub, err := newPublisher(c, PublicationTarget{
+	pub, err := newPublisher(service, c, PublicationTarget{
 		Repository: "team/demo", Head: "feature/demo", Base: "main", Title: "Demo",
 	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = pub.EnsureOpen(ctx, service, "body")
+	_, err = pub.EnsureOpen(ctx, "body")
 	requireError(t, err, "mismatched PR/MR")
 }
 
@@ -162,17 +162,17 @@ func TestPublicationSSHRemoteMatchesNonStandardHTTPSPort(t *testing.T) {
 			Permissions:  &core.ConnectorPermissions{Read: true, Write: true},
 		},
 	}
-	if _, err := newPublisher(c, PublicationTarget{
+	if _, err := newPublisher(nil, c, PublicationTarget{
 		Repository: "git.corp.local/team/app", SSHRemote: true, Head: "feat", Base: "main", Title: "T",
 	}, true); err != nil {
 		t.Fatalf("SSH remote on same host should match non-standard HTTPS port: %v", err)
 	}
-	if _, err := newPublisher(c, PublicationTarget{
+	if _, err := newPublisher(nil, c, PublicationTarget{
 		Repository: "git.corp.local:9443/team/app", SSHRemote: false, Head: "feat", Base: "main", Title: "T",
 	}, true); err == nil {
 		t.Fatal("HTTPS remote with different port must be rejected")
 	}
-	if _, err := newPublisher(c, PublicationTarget{
+	if _, err := newPublisher(nil, c, PublicationTarget{
 		Repository: "other.corp.local/team/app", SSHRemote: true, Head: "feat", Base: "main", Title: "T",
 	}, true); err == nil {
 		t.Fatal("SSH remote on different host must be rejected")
@@ -292,7 +292,7 @@ func TestPublicationLabelsReviewersAndAutoMerge(t *testing.T) {
 			if preset.name == "github" {
 				reviewers = []string{"alice", "org/core"}
 			}
-			pub, err := newPublisher(c, PublicationTarget{
+			pub, err := newPublisher(service, c, PublicationTarget{
 				Repository: "team/demo", Head: "feature/demo", Base: "main", Title: "Summary",
 				Options: core.PRConfig{
 					Labels:       []string{"backend"},
@@ -305,10 +305,10 @@ func TestPublicationLabelsReviewersAndAutoMerge(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pub.EnsureOpen(ctx, service, "body"); err != nil {
+			if _, err := pub.EnsureOpen(ctx, "body"); err != nil {
 				t.Fatal(err)
 			}
-			if err := pub.EnableAutoMerge(ctx, service, "deadbeef"); err != nil {
+			if err := pub.EnableAutoMerge(ctx, "deadbeef"); err != nil {
 				t.Fatal(err)
 			}
 			if !gotLabels.Load() || !gotReviewers.Load() || !gotAutoMerge.Load() {

@@ -68,7 +68,7 @@ func workspaceFlowGitDirs(ctx context.Context, git core.GitRunner, root string) 
 	return dirs, nil
 }
 
-func activeIdentity(gitDir string) (identity, error) {
+func activeIdentity(store core.StateStore, gitDir string) (identity, error) {
 	entries, err := os.ReadDir(gitDir)
 	if err != nil {
 		return identity{}, err
@@ -84,7 +84,7 @@ func activeIdentity(gitDir string) (identity, error) {
 			continue
 		}
 		// Other harness metadata uses the same prefix but has no stage.
-		st, err := core.NewFileStateStore(nil).Load(filepath.Join(gitDir, entry.Name()))
+		st, err := store.Load(filepath.Join(gitDir, entry.Name()))
 		if err != nil {
 			return identity{}, err
 		}
@@ -105,10 +105,11 @@ func activeIdentity(gitDir string) (identity, error) {
 	return active, nil
 }
 
-func (s *Service) identity(c Connector) (identity, error) {
+func (s *Service) activeStage() (identity, error) {
+	store := s.stateStore()
 	var active identity
 	for _, gitDir := range append([]string{s.GitDir}, s.workspaceStateDirs...) {
-		id, err := activeIdentity(gitDir)
+		id, err := activeIdentity(store, gitDir)
 		if err != nil {
 			return identity{}, err
 		}
@@ -119,6 +120,14 @@ func (s *Service) identity(c Connector) (identity, error) {
 			return identity{}, fmt.Errorf("FORBIDDEN: ambiguous active feature in worktree")
 		}
 		active = id
+	}
+	return active, nil
+}
+
+func (s *Service) identity(c Connector) (identity, error) {
+	active, err := s.activeStage()
+	if err != nil {
+		return identity{}, err
 	}
 	if active.Role == "" {
 		for _, role := range []string{"researcher", "planner"} {
@@ -131,6 +140,23 @@ func (s *Service) identity(c Connector) (identity, error) {
 		return identity{}, fmt.Errorf("FORBIDDEN: connector %q is unavailable in the current flow stage", c.Name)
 	}
 	return active, nil
+}
+
+func (s *Service) doctorIdentity(c Connector) (identity, error) {
+	active, err := s.activeStage()
+	if err != nil {
+		return identity{}, err
+	}
+	if active.Role != "" {
+		if !slices.Contains(c.Roles, active.Role) {
+			return identity{}, fmt.Errorf("FORBIDDEN: connector %q is unavailable in the current flow stage", c.Name)
+		}
+		return active, nil
+	}
+	if len(c.Roles) > 0 {
+		return identity{Role: c.Roles[0]}, nil
+	}
+	return identity{Role: "doctor"}, nil
 }
 
 func (c Connector) grantsRead() bool {

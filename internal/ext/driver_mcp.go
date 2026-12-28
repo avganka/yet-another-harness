@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alexkalmuk/ai-harness/internal/core"
@@ -26,29 +27,26 @@ type rpcRequest struct {
 	Params  any    `json:"params,omitempty"`
 }
 
-type rpcMessage struct {
-	Version string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Result  json.RawMessage `json:"result"`
-	Error   *struct {
-		Code int `json:"code"`
-	} `json:"error"`
-}
-
-type rpcPingReply struct {
-	Version string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  map[string]any  `json:"result"`
+type rpcError struct {
+	Code int `json:"code"`
 }
 
 type rpcResponse struct {
 	Version string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
 	Result  json.RawMessage `json:"result"`
-	Error   *struct {
-		Code int `json:"code"`
-	} `json:"error"`
+	Error   *rpcError       `json:"error"`
+}
+
+type rpcMessage struct {
+	rpcResponse
+	Method string `json:"method"`
+}
+
+type rpcPingReply struct {
+	Version string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  map[string]any  `json:"result"`
 }
 
 type mcpSession struct {
@@ -136,7 +134,18 @@ func startStdioMCP(parent context.Context, root string, c Connector, secrets map
 		return nil, errors.New("failed to start MCP server")
 	}
 	// A blocked read must be released even if a descendant retains the pipe.
-	stop := context.AfterFunc(ctx, func() { stdout.Close(); stdin.Close() })
+	var closePipesOnce sync.Once
+	closePipes := func() {
+		closePipesOnce.Do(func() {
+			_ = stdin.Close()
+			_ = stdout.Close()
+		})
+	}
+	afterDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(afterDone)
+		closePipes()
+	})
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 4096), maxResponse)
 	encoder := json.NewEncoder(stdin)
@@ -151,7 +160,15 @@ func startStdioMCP(parent context.Context, root string, c Connector, secrets map
 	}
 	return &mcpSession{
 		setVersion: func(string) {},
-		close:      func() { cancel(); _ = cmd.Wait(); stop() },
+		close: func() {
+			stopped := stop()
+			closePipes()
+			cancel()
+			if !stopped {
+				<-afterDone
+			}
+			_ = cmd.Wait()
+		},
 		send: func(request rpcRequest) (rpcResponse, error) {
 			if err := encoder.Encode(request); err != nil {
 				if ctx.Err() != nil {
@@ -219,7 +236,7 @@ func handleRPCMessages(data []byte, id int, replyPing func(json.RawMessage) erro
 			continue
 		}
 		if msg.Method == "" && string(msg.ID) == wantID {
-			matched = rpcResponse{Version: msg.Version, ID: msg.ID, Result: msg.Result, Error: msg.Error}
+			matched = msg.rpcResponse
 			found = true
 		}
 	}
@@ -343,6 +360,15 @@ func startHTTPMCP(ctx context.Context, c Connector, secrets map[string]string) (
 			break
 		}
 	}
+	applyMCPHeaders := func(req *http.Request) {
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if sessionID != "" {
+			req.Header.Set("Mcp-Session-Id", sessionID)
+		}
+		if version != "" {
+			req.Header.Set("MCP-Protocol-Version", version)
+		}
+	}
 	replyPing := func(pingID json.RawMessage) error {
 		payload, err := json.Marshal(rpcPingReply{Version: "2.0", ID: pingID, Result: map[string]any{}})
 		if err != nil {
@@ -352,13 +378,7 @@ func startHTTPMCP(ctx context.Context, c Connector, secrets map[string]string) (
 		if err != nil {
 			return err
 		}
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		if sessionID != "" {
-			req.Header.Set("Mcp-Session-Id", sessionID)
-		}
-		if version != "" {
-			req.Header.Set("MCP-Protocol-Version", version)
-		}
+		applyMCPHeaders(req)
 		resp, err := client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -385,13 +405,7 @@ func startHTTPMCP(ctx context.Context, c Connector, secrets map[string]string) (
 			if err != nil {
 				return rpcResponse{}, err
 			}
-			req.Header.Set("Accept", "application/json, text/event-stream")
-			if sessionID != "" {
-				req.Header.Set("Mcp-Session-Id", sessionID)
-			}
-			if version != "" {
-				req.Header.Set("MCP-Protocol-Version", version)
-			}
+			applyMCPHeaders(req)
 			resp, err := client.Do(req)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -440,8 +454,24 @@ func (s *Service) callMCP(ctx context.Context, c Connector, secrets map[string]s
 	}
 	var state struct {
 		IsError bool `json:"isError"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
 	}
 	if json.Unmarshal(result, &state) == nil && state.IsError {
+		var texts []string
+		for _, item := range state.Content {
+			if item.Text != "" {
+				texts = append(texts, item.Text)
+			}
+		}
+		if stdErr := classifyStandardError(texts...); stdErr != nil {
+			return nil, stdErr
+		}
+		if len(texts) > 0 {
+			return nil, fmt.Errorf("MCP tool reported failure: %s", Compact(strings.Join(texts, "; "), 200))
+		}
 		return nil, errors.New("MCP tool reported failure")
 	}
 	return result, nil
@@ -495,19 +525,19 @@ func (s *Service) mcpTools(ctx context.Context, c Connector, secrets map[string]
 		if result.Tools == nil {
 			return nil, errors.New("MCP tools/list omitted tools")
 		}
-		mask := redactions(c, secrets)
+		rep := secretReplacer(redactions(c, secrets))
 		for _, tool := range result.Tools {
 			total += len(tool.Name) + len(tool.Description) + len(tool.InputSchema) + 32
 			if total > maxResponse {
 				return nil, errors.New("MCP tool catalog exceeds response limit")
 			}
-			if !c.allows(tool.Name) || redact(tool.Name, mask) != tool.Name {
+			if !c.allows(tool.Name) || redactWithReplacer(tool.Name, rep) != tool.Name {
 				continue
 			}
-			tool.Description = redact(tool.Description, mask)
+			tool.Description = redactWithReplacer(tool.Description, rep)
 			if len(tool.InputSchema) != 0 {
 				var err error
-				tool.InputSchema, err = redactSchema(tool.InputSchema, mask)
+				tool.InputSchema, err = redactSchemaWithReplacer(tool.InputSchema, rep)
 				if err != nil {
 					return nil, err
 				}

@@ -50,7 +50,7 @@ func cmdExt(ctx context.Context, args []string) error {
 	switch verb {
 	case "list":
 		role := ""
-		if len(args) == 2 && args[0] == "--role" && slices.Contains([]string{"researcher", "planner", "builder", "reviewer"}, args[1]) {
+		if len(args) == 2 && args[0] == "--role" && ext.ValidRole(args[1]) {
 			role = args[1]
 		} else if len(args) != 0 {
 			return errors.New(extUsage)
