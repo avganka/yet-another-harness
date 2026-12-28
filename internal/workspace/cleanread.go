@@ -55,6 +55,17 @@ func ParseRepoPathSpec(spec string) (repo, relPath string, err error) {
 	return repo, relPath, nil
 }
 
+func validateGitRef(ref string) error {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "-") || strings.ContainsAny(trimmed, " \t\r\n\x00") {
+		return fmt.Errorf("Недопустимый git ref: %q.", ref)
+	}
+	return nil
+}
+
 func normalizeGitRelPath(raw string) string {
 	s := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
 	s = strings.TrimLeft(s, "/")
@@ -82,6 +93,9 @@ func ReadRepoFile(ctx context.Context, git core.GitRunner, root string, cfg Conf
 
 	var rawContent string
 	refLabel := strings.TrimSpace(opts.Ref)
+	if err := validateGitRef(refLabel); err != nil {
+		return ReadFileResult{}, err
+	}
 	wtPath := RepoWorktreePath(root, cfg, repoName)
 
 	if refLabel == "" && isDir(wtPath) && fileExists(filepath.Join(wtPath, ".git")) {
@@ -100,7 +114,7 @@ func ReadRepoFile(ctx context.Context, git core.GitRunner, root string, cfg Conf
 		if fullRef == "" {
 			fullRef, refLabel = ResolveCleanRef(ctx, git, entry.MainPath, entry.DefaultBranch, opts.Remote)
 		}
-		out, err := git.RunRaw(ctx, entry.MainPath, "show", fullRef+":"+rel)
+		out, err := git.RunRaw(ctx, entry.MainPath, "show", "--end-of-options", fullRef+":"+rel)
 		if err != nil {
 			return ReadFileResult{}, fmt.Errorf("Файл %s:%s не найден в %s: %w", repoName, rel, refLabel, err)
 		}
@@ -206,12 +220,22 @@ func ListRepoTree(ctx context.Context, git core.GitRunner, cfg Config, opts List
 		limit = 200
 	}
 	fullRef := strings.TrimSpace(opts.Ref)
+	if err := validateGitRef(fullRef); err != nil {
+		return ListTreeResult{}, err
+	}
 	refLabel := fullRef
 	if fullRef == "" {
 		fullRef, refLabel = ResolveCleanRef(ctx, git, entry.MainPath, entry.DefaultBranch, opts.Remote)
 	}
 
-	subdir := normalizeGitRelPath(opts.Subdir)
+	rawSubdir := strings.TrimSpace(opts.Subdir)
+	subdir := ""
+	if rawSubdir != "" && rawSubdir != "." && rawSubdir != "./" && rawSubdir != "/" {
+		subdir = normalizeGitRelPath(rawSubdir)
+		if subdir == "" {
+			return ListTreeResult{}, fmt.Errorf("Некорректный подкаталог: %q.", opts.Subdir)
+		}
+	}
 	args := []string{"ls-tree", "--name-only"}
 	if opts.Recursive {
 		args = append(args, "-r")
@@ -220,7 +244,7 @@ func ListRepoTree(ctx context.Context, git core.GitRunner, cfg Config, opts List
 	if subdir != "" {
 		treeSpec = fullRef + ":" + subdir
 	}
-	args = append(args, treeSpec)
+	args = append(args, "--end-of-options", treeSpec)
 
 	out, err := git.Run(ctx, entry.MainPath, args...)
 	if err != nil {

@@ -97,7 +97,7 @@ func printUsage() {
   agent-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
   agent-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]
   agent-flow gates install-hooks [--only-current] | check <base> [end]
-  agent-flow workspace init|register|unregister|sync|list|status|find|info|grep|mount|migrate ...
+  agent-flow workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...
   agent-flow preview start|stop|status|serve [--runtime ...] ...
   agent-flow ask [--confirm spec|review|sync|finish] ...
   agent-flow slop-check <files...>
@@ -503,7 +503,7 @@ func cmdGates(ctx context.Context, args []string) error {
 
 func cmdWorkspace(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("Использование: agent-flow workspace init|register|unregister|sync|list|status|find|info|grep|mount|migrate ...")
+		return errors.New("Использование: agent-flow workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...")
 	}
 	git := core.NewExecGitRunner()
 	sub := args[0]

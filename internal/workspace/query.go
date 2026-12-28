@@ -263,7 +263,11 @@ func EnrichRepoDetails(ctx context.Context, git core.GitRunner, remote string, d
 		_, shortRef := ResolveCleanRef(ctx, git, d.MainPath, d.DefaultBranch, remote)
 		d.CleanRef = shortRef
 		if b, err := git.Run(ctx, d.MainPath, "branch", "--show-current"); err == nil {
-			d.MainBranch = b
+			if b == "" {
+				d.MainBranch = "(detached)"
+			} else {
+				d.MainBranch = b
+			}
 		}
 		if st, err := git.Run(ctx, d.MainPath, "status", "--porcelain", "--untracked-files=normal"); err == nil && st != "" {
 			d.MainDirty = true

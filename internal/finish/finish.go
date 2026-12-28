@@ -112,6 +112,20 @@ func Plan(ctx context.Context, hctx *core.Context, slug string, state *core.Flow
 	return plan, nil
 }
 
+func requireCleanDefaultCheckout(ctx context.Context, git core.GitRunner, checkoutPath, defaultBranch, label string) error {
+	curBranch, err := git.Run(ctx, checkoutPath, "branch", "--show-current")
+	if err != nil {
+		return err
+	}
+	if curBranch != defaultBranch {
+		if label == "" {
+			return fmt.Errorf("В основном checkout должна быть открыта %s.", defaultBranch)
+		}
+		return fmt.Errorf("В основном checkout %s должна быть открыта ветка %s.", label, defaultBranch)
+	}
+	return checkClean(ctx, git, checkoutPath)
+}
+
 func planSingle(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (map[string]any, error) {
 	root := resolveClean(hctx.Root)
 	git := hctx.Git
@@ -129,14 +143,7 @@ func planSingle(ctx context.Context, hctx *core.Context, slug string, state *cor
 		return nil, errors.New("Завершение доступно только из отдельного worktree фичи.")
 	}
 	if finishMode == "local-merge" {
-		mainBranch, err := git.Run(ctx, mainPath, "branch", "--show-current")
-		if err != nil {
-			return nil, err
-		}
-		if mainBranch != defaultBranch {
-			return nil, fmt.Errorf("В основном checkout должна быть открыта %s.", defaultBranch)
-		}
-		if err := checkClean(ctx, git, mainPath); err != nil {
+		if err := requireCleanDefaultCheckout(ctx, git, mainPath, defaultBranch, ""); err != nil {
 			return nil, err
 		}
 	}
@@ -267,14 +274,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 		return nil, errors.New("Завершение доступно только из отдельного worktree фичи.")
 	}
 	if finishMode == "local-merge" {
-		mainBranch, err := git.Run(ctx, mainPath, "branch", "--show-current")
-		if err != nil {
-			return nil, err
-		}
-		if mainBranch != defaultBranch {
-			return nil, fmt.Errorf("В основном checkout workspace должна быть открыта ветка %s.", defaultBranch)
-		}
-		if err := checkClean(ctx, git, mainPath); err != nil {
+		if err := requireCleanDefaultCheckout(ctx, git, mainPath, defaultBranch, "workspace"); err != nil {
 			return nil, err
 		}
 	}
@@ -423,16 +423,8 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 			repoDefault := info.DefaultBranch
 
 			if finishMode == "local-merge" {
-				mb, err := git.Run(ctx, repoMain, "branch", "--show-current")
-				if err != nil {
-					childErrs[idx] = err
-					return
-				}
-				if mb != repoDefault {
-					childErrs[idx] = fmt.Errorf("В основном checkout «%s» (%s) должна быть открыта ветка %s.", repoName, repoMain, repoDefault)
-					return
-				}
-				if err := checkClean(ctx, git, repoMain); err != nil {
+				label := fmt.Sprintf("«%s» (%s)", repoName, repoMain)
+				if err := requireCleanDefaultCheckout(ctx, git, repoMain, repoDefault, label); err != nil {
 					childErrs[idx] = err
 					return
 				}

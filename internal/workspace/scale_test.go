@@ -453,4 +453,75 @@ func TestDirtyNonMainCheckoutImmuneCleanReadGrepFetchAndMount(t *testing.T) {
 		t.Fatalf("mounted detached worktree should contain upstream origin/main file: err=%v body=%s", err, string(mountedBytes))
 	}
 	_, _ = RemoveMountedWorktrees(ctx, git, wsDir, nil, false)
+
+	// 6. Security & edge-case checks from code review:
+	// - Leading '-' in --ref must be rejected (no git option injection).
+	if _, err := ReadRepoFile(ctx, git, wsDir, cfg, ReadFileOptions{Repo: "svc-orders", RelPath: "handler.go", Ref: "--format=raw"}); err == nil {
+		t.Fatalf("expected ReadRepoFile to reject leading '-' ref")
+	}
+	if _, err := ListRepoTree(ctx, git, cfg, ListTreeOptions{Repo: "svc-orders", Ref: "--full-tree"}); err == nil {
+		t.Fatalf("expected ListRepoTree to reject leading '-' ref")
+	}
+	// - Path traversal in Subdir must return error instead of silently listing root.
+	if _, err := ListRepoTree(ctx, git, cfg, ListTreeOptions{Repo: "svc-orders", Subdir: "../etc"}); err == nil {
+		t.Fatalf("expected ListRepoTree to reject '../etc' subdir traversal")
+	}
+	// - Clean detached HEAD in MainPath must still trigger warning in EnrichRepoDetails + FormatInfoText.
+	if _, err := git.Run(ctx, svcDir, "checkout", "--force", "--detach", "refs/heads/main"); err != nil {
+		t.Fatalf("checkout detach: %v", err)
+	}
+	if _, err := git.Run(ctx, svcDir, "clean", "-fd"); err != nil {
+		t.Fatalf("clean: %v", err)
+	}
+	detDetails, err := InspectRepos(idx, wsDir, cfg, []string{"svc-orders"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnrichRepoDetails(ctx, git, "origin", detDetails)
+	if detDetails[0].MainBranch != "(detached)" || !strings.Contains(FormatInfoText(detDetails), "workspace read svc-orders:<path>") {
+		t.Fatalf("expected detached HEAD warning in info output, got %+v\n%s", detDetails[0], FormatInfoText(detDetails))
+	}
+}
+
+func TestAddReposBulkNameCollisionAndSkillSyncCleanup(t *testing.T) {
+	base := t.TempDir()
+	wsDir := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{"README.md": "ws\n"})
+	repoA := createGitRepo(t, filepath.Join(base, "group-a", "dup"), "main", map[string]string{
+		".agents/skills/custom-a/SKILL.md": "# Skill A\n",
+	})
+	repoB := createGitRepo(t, filepath.Join(base, "group-b", "dup"), "main", map[string]string{
+		"main.go": "package main\n",
+	})
+
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	_, _, _, _ = InitWorkspaceFile(wsDir, false)
+	_, _ = EnsureGitignore(wsDir)
+
+	// Two distinct paths sharing basename "dup" must error instead of silently overwriting.
+	if _, err := AddReposBulk(ctx, git, wsDir, []string{repoA, repoB}, AddRepoOptions{}); err == nil || !strings.Contains(err.Error(), "Коллизия имени") {
+		t.Fatalf("expected name collision error in AddReposBulk, got %v", err)
+	}
+
+	// Register repoA (syncs custom-a skill into root), then set sync_service_skills="never" and sync:
+	// previously synced managed skills must be cleaned up!
+	if _, err := AddRepo(ctx, git, wsDir, repoA, AddRepoOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ListServiceSkills(wsDir, "dup"); len(got) != 1 {
+		t.Fatalf("expected 1 synced skill before disabling, got %v", got)
+	}
+	var raw map[string]any
+	b, _ := os.ReadFile(ConfigPath(wsDir))
+	_ = json.Unmarshal(b, &raw)
+	raw["sync_service_skills"] = "never"
+	out, _ := json.MarshalIndent(raw, "", "  ")
+	_ = os.WriteFile(ConfigPath(wsDir), append(out, '\n'), 0o644)
+
+	if _, err := SyncWorkspace(ctx, git, wsDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := ListServiceSkills(wsDir, "dup"); len(got) != 0 {
+		t.Fatalf("expected stale synced skills removed when sync_service_skills=never, got %v", got)
+	}
 }

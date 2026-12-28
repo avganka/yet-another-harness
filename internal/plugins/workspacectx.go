@@ -287,14 +287,17 @@ func addCompactDynamicWorkspaceContext(ev *core.PromptEvent, cfg workspace.Confi
 }
 
 func formatReviewerRepoLine(reposDir, name string, state *core.FlowState) string {
-	rs := state.Repos[name]
+	var rs core.RepoState
 	endSHA := "HEAD"
-	if state != nil && state.ReposEnd[name] != "" {
-		endSHA = state.ReposEnd[name]
-	}
 	delta := ""
-	if state != nil && state.PrevReposEnd[name] != "" && state.PrevReposEnd[name] != endSHA {
-		delta = fmt.Sprintf(", дельта исправлений `%s..%s`", state.PrevReposEnd[name], endSHA)
+	if state != nil {
+		rs = state.Repos[name]
+		if state.ReposEnd[name] != "" {
+			endSHA = state.ReposEnd[name]
+		}
+		if state.PrevReposEnd[name] != "" && state.PrevReposEnd[name] != endSHA {
+			delta = fmt.Sprintf(", дельта исправлений `%s..%s`", state.PrevReposEnd[name], endSHA)
+		}
 	}
 	if name == workspace.WorkspaceRepoName {
 		return fmt.Sprintf("- `%s` → корень `.`: `git diff %s..%s`%s", name, rs.Base, endSHA, delta)

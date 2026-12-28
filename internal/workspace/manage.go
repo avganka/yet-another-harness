@@ -697,6 +697,7 @@ func AddReposBulk(ctx context.Context, git core.GitRunner, workspaceRoot string,
 
 	var registered []string
 	var skipped []string
+	seenNames := map[string]string{}
 	for _, item := range items {
 		if item.err != nil {
 			return nil, item.err
@@ -705,6 +706,13 @@ func AddReposBulk(ctx context.Context, git core.GitRunner, workspaceRoot string,
 			skipped = append(skipped, item.resolved)
 			continue
 		}
+		if prevPath, dup := seenNames[item.name]; dup {
+			if prevPath == item.resolved {
+				continue
+			}
+			return nil, fmt.Errorf("Коллизия имени репозитория «%s» при пакетной регистрации: %s и %s.", item.name, prevPath, item.resolved)
+		}
+		seenNames[item.name] = item.resolved
 		entry := map[string]any{}
 		if prev, ok := reposMap[item.name].(map[string]any); ok {
 			for k, v := range prev {
@@ -720,6 +728,15 @@ func AddReposBulk(ctx context.Context, git core.GitRunner, workspaceRoot string,
 		}
 		if strings.TrimSpace(opts.Domain) != "" {
 			entry["domain"] = strings.TrimSpace(opts.Domain)
+		}
+		if strings.TrimSpace(opts.Summary) != "" {
+			entry["summary"] = strings.TrimSpace(opts.Summary)
+		}
+		if len(opts.Tags) > 0 {
+			entry["tags"] = opts.Tags
+		}
+		if len(opts.DependsOn) > 0 {
+			entry["depends_on"] = opts.DependsOn
 		}
 		if item.hooksUsed {
 			entry["hooks_managed"] = true
@@ -799,6 +816,11 @@ func SyncWorkspace(ctx context.Context, git core.GitRunner, workspaceRoot string
 			if _, err := syncServiceSkills(resolved, name, info.MainPath); err != nil {
 				return nil, err
 			}
+		}
+	} else {
+		// Clean up previously synced managed service skills when policy disables root skill sync.
+		for _, name := range names {
+			removeServiceSkills(resolved, name)
 		}
 	}
 
