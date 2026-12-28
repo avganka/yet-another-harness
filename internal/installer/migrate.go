@@ -27,30 +27,31 @@ var legacyConfigPaths = []string{
 }
 
 type MigrationOptions struct {
-	Target, From, Profile, Apply string
+	Target, From, Profile, Apply  string
 	ConfigOnly, Prompt, Workspace bool
 }
 
 // The report can be passed to an agent. Never include command bodies or config values.
 type migrationReport struct {
-	Target       string              `json:"target"`
-	Source       string              `json:"source"`
-	Profile      templates.Profile   `json:"profile,omitempty"`
-	Workspace    bool                `json:"workspace,omitempty"`
-	ConfigOnly   bool                `json:"config_only,omitempty"`
-	Review       map[string][]string `json:"review"`
-	NestedRepos  []string            `json:"nested_repos,omitempty"`
-	Missing      []string            `json:"missing_setup,omitempty"`
-	Templates    []fileAction        `json:"templates,omitempty"`
-	Conflicts    []string            `json:"conflicts,omitempty"`
-	ConfigSource string              `json:"config_source,omitempty"`
-	ConfigTarget string              `json:"config_target,omitempty"`
-	AddFields    []string            `json:"add_fields,omitempty"`
-	KeepFields   []string            `json:"keep_target_fields,omitempty"`
-	ManualFields []string            `json:"manual_fields,omitempty"`
-	Fingerprint  string              `json:"fingerprint,omitempty"`
-	Applied      bool                `json:"applied"`
-	Next         string              `json:"next"`
+	Target           string              `json:"target"`
+	Source           string              `json:"source"`
+	Profile          templates.Profile   `json:"profile,omitempty"`
+	Workspace        bool                `json:"workspace,omitempty"`
+	ConfigOnly       bool                `json:"config_only,omitempty"`
+	Review           map[string][]string `json:"review"`
+	NestedRepos      []string            `json:"nested_repos,omitempty"`
+	NestedReposTotal int                 `json:"nested_repos_total,omitempty"`
+	Missing          []string            `json:"missing_setup,omitempty"`
+	Templates        []fileAction        `json:"templates,omitempty"`
+	Conflicts        []string            `json:"conflicts,omitempty"`
+	ConfigSource     string              `json:"config_source,omitempty"`
+	ConfigTarget     string              `json:"config_target,omitempty"`
+	AddFields        []string            `json:"add_fields,omitempty"`
+	KeepFields       []string            `json:"keep_target_fields,omitempty"`
+	ManualFields     []string            `json:"manual_fields,omitempty"`
+	Fingerprint      string              `json:"fingerprint,omitempty"`
+	Applied          bool                `json:"applied"`
+	Next             string              `json:"next"`
 }
 
 // Migrate always rebuilds the plan without invoking external runtimes, Git
@@ -107,7 +108,7 @@ func Migrate(opts MigrationOptions, out io.Writer) error {
 	if err := r.inventory(managed); err != nil {
 		return err
 	}
-	r.NestedRepos = findNestedRepos(r.Source)
+	r.NestedRepos, r.NestedReposTotal = findNestedRepos(r.Source)
 	change, err := r.configChange()
 	if err != nil {
 		return err
@@ -293,7 +294,7 @@ func (r *migrationReport) inspectMissing() {
 
 // findNestedRepos inspects depth 1-2 subdirectories in root for separate .git repos
 // (directories or worktree/submodule .git files) without spawning git.
-func findNestedRepos(root string) []string {
+func findNestedRepos(root string) ([]string, int) {
 	skipDir := func(name string) bool {
 		if strings.HasPrefix(name, ".") {
 			return true
@@ -310,17 +311,16 @@ func findNestedRepos(root string) []string {
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil
+		return nil, 0
 	}
-	var found []string
-	const maxNested = 50
+	var all []string
 	for _, e1 := range entries {
-		if len(found) >= maxNested || !e1.IsDir() || skipDir(e1.Name()) {
+		if !e1.IsDir() || skipDir(e1.Name()) {
 			continue
 		}
 		p1 := filepath.Join(root, e1.Name())
 		if hasGit(p1) {
-			found = append(found, e1.Name())
+			all = append(all, e1.Name())
 			continue
 		}
 		sub, err := os.ReadDir(p1)
@@ -328,16 +328,21 @@ func findNestedRepos(root string) []string {
 			continue
 		}
 		for _, e2 := range sub {
-			if len(found) >= maxNested || !e2.IsDir() || skipDir(e2.Name()) {
+			if !e2.IsDir() || skipDir(e2.Name()) {
 				continue
 			}
 			if hasGit(filepath.Join(p1, e2.Name())) {
-				found = append(found, e1.Name()+"/"+e2.Name())
+				all = append(all, e1.Name()+"/"+e2.Name())
 			}
 		}
 	}
-	sort.Strings(found)
-	return found
+	sort.Strings(all)
+	total := len(all)
+	const maxNested = 50
+	if len(all) > maxNested {
+		return all[:maxNested], total
+	}
+	return all, total
 }
 
 func targetConfigHasKey(root, want string) bool {
