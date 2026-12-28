@@ -1,0 +1,79 @@
+{
+  "kind": "http",
+  "description": "Read GitHub repositories and issues and publish pull requests",
+  "roles": [
+    "researcher",
+    "planner",
+    "builder"
+  ],
+  "base_url": "https://api.github.com",
+  "allowed_hosts": [
+    "api.github.com"
+  ],
+  "auth": {
+    "type": "bearer",
+    "secret": "GITHUB_TOKEN"
+  },
+  "health_path": "/user",
+  "allow_actions": [
+    "get_repository",
+    "list_issues",
+    "get_issue",
+    "list_pull_requests",
+    "get_pull_request",
+    "find_change_request",
+    "create_change_request",
+    "list_pipelines",
+    "get_pipeline",
+    "create_tag"
+  ],
+  "actions": {
+    "get_repository": {
+      "path": "/repos/{owner}/{repo}",
+      "description": "Read repository metadata"
+    },
+    "list_issues": {
+      "path": "/repos/{owner}/{repo}/issues",
+      "query": {
+        "state": "open",
+        "page": "{page}",
+        "per_page": "20"
+      },
+      "description": "List open issues and pull requests by page"
+    },
+    "get_issue": {
+      "path": "/repos/{owner}/{repo}/issues/{number}",
+      "description": "Read one issue by number"
+    },
+    "list_pull_requests": {
+      "path": "/repos/{owner}/{repo}/pulls",
+      "query": {
+        "state": "open",
+        "page": "{page}",
+        "per_page": "20"
+      },
+      "description": "List open pull requests by page"
+    },
+    "get_pull_request": {
+      "path": "/repos/{owner}/{repo}/pulls/{number}",
+      "description": "Read one pull request by number"
+    },
+    "list_pipelines": {
+      "path": "/repos/{owner}/{repo}/actions/runs",
+      "query": {
+        "page": "{page}",
+        "per_page": "20"
+      },
+      "description": "List GitHub Actions runs by page"
+    },
+    "get_pipeline": {
+      "path": "/repos/{owner}/{repo}/actions/runs/{run_id}",
+      "description": "Read one GitHub Actions run by ID"
+    }
+  },
+  "permissions": {
+    "read": true,
+    "write": true
+  },
+  "publication": "github"
+}

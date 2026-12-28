@@ -1,0 +1,82 @@
+{
+  "kind": "http",
+  "description": "Read GitLab projects and issues and publish merge requests",
+  "roles": [
+    "researcher",
+    "planner",
+    "builder"
+  ],
+  "base_url": "https://gitlab.com/api/v4",
+  "allowed_hosts": [
+    "gitlab.com"
+  ],
+  "auth": {
+    "type": "header",
+    "header": "PRIVATE-TOKEN",
+    "secret": "GITLAB_TOKEN"
+  },
+  "health_path": "/user",
+  "allow_actions": [
+    "get_repository",
+    "list_issues",
+    "get_issue",
+    "list_merge_requests",
+    "get_merge_request",
+    "find_change_request",
+    "create_change_request",
+    "list_pipelines",
+    "get_pipeline",
+    "create_tag"
+  ],
+  "actions": {
+    "get_repository": {
+      "path": "/projects/{project}",
+      "description": "Read repository metadata"
+    },
+    "list_issues": {
+      "path": "/projects/{project}/issues",
+      "query": {
+        "state": "opened",
+        "page": "{page}",
+        "per_page": "20",
+        "scope": "all"
+      },
+      "description": "List open issues by page"
+    },
+    "get_issue": {
+      "path": "/projects/{project}/issues/{number}",
+      "description": "Read one issue by number"
+    },
+    "list_merge_requests": {
+      "path": "/projects/{project}/merge_requests",
+      "query": {
+        "state": "opened",
+        "page": "{page}",
+        "per_page": "20",
+        "scope": "all"
+      },
+      "description": "List open merge requests by page"
+    },
+    "get_merge_request": {
+      "path": "/projects/{project}/merge_requests/{number}",
+      "description": "Read one merge request by number"
+    },
+    "list_pipelines": {
+      "path": "/projects/{project}/pipelines",
+      "query": {
+        "page": "{page}",
+        "per_page": "20"
+      },
+      "description": "List GitLab CI pipelines by page"
+    },
+    "get_pipeline": {
+      "path": "/projects/{project}/pipelines/{pipeline_id}",
+      "description": "Read one GitLab CI pipeline by ID"
+    }
+  },
+  "permissions": {
+    "read": true,
+    "write": true
+  },
+  "publication": "gitlab"
+}

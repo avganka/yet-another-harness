@@ -14,14 +14,15 @@ const ConventionalCommitPattern = `^(feat|fix|docs|style|refactor|perf|test|buil
 
 // PRConfig configures automatic Pull Request / Merge Request creation in finish_mode="pr".
 type PRConfig struct {
+	Connector     string   `json:"connector,omitempty"`      // required external connector in finish_mode="pr"
 	Provider      string   `json:"provider,omitempty"`       // "auto" (default) | "github" | "gitlab"
 	Draft         bool     `json:"draft,omitempty"`          // create PR/MR as draft
 	TitleTemplate string   `json:"title_template,omitempty"` // e.g. "[{ticket}] {title}"
 	Labels        []string `json:"labels,omitempty"`
 	Reviewers     []string `json:"reviewers,omitempty"`
-	Squash        bool     `json:"squash,omitempty"`        // GitLab: --squash-before-merge; GitHub: --squash with auto_merge / hint
-	DeleteBranch  bool     `json:"delete_branch,omitempty"` // GitLab: --remove-source-branch; GitHub: --delete-branch with auto_merge / hint
-	AutoMerge     bool     `json:"auto_merge,omitempty"`    // GitLab: --auto-merge; GitHub: gh pr merge --auto
+	Squash        bool     `json:"squash,omitempty"`        // GitLab publication option; informational hint on GitHub
+	DeleteBranch  bool     `json:"delete_branch,omitempty"` // GitLab publication option; informational hint on GitHub
+	AutoMerge     bool     `json:"auto_merge,omitempty"`    // enable provider auto-merge pinned to pushed commit SHA (GitHub GraphQL / GitLab MWPS)
 }
 
 // GitConfig configures GitFlow, branch/commit naming rules, tracker ticket IDs,

@@ -1,0 +1,12 @@
+{
+  "kind": "mcp",
+  "transport": "http",
+  "description": "Search and read wiki pages through an MCP server",
+  "roles": ["researcher", "planner", "builder"],
+  "permissions": {"read": true, "write": false},
+  "base_url": "https://wiki.example.invalid/mcp",
+  "allowed_hosts": ["wiki.example.invalid"],
+  "auth": {"type": "bearer", "secret": "WIKI_TOKEN"},
+  "allow_actions": ["search_pages", "get_page"],
+  "timeout_seconds": 30
+}

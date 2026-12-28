@@ -74,6 +74,10 @@ func run(args []string) int {
 		err = cmdSetup(ctx, rest)
 	case "models":
 		err = cmdModels(ctx, rest)
+	case "ext":
+		err = cmdExt(ctx, rest)
+	case "secrets":
+		err = cmdSecrets(ctx, rest)
 	case "runtime":
 		err = cmdRuntime(ctx, rest)
 	default:
@@ -110,6 +114,8 @@ func printUsage() {
   agent-flow setup [target]
   agent-flow models [--runtime auto|orca|opencode|codex|claude]
   agent-flow runtime [--runtime auto|orca|opencode|codex|claude|manual]
+  agent-flow ext list|actions|schema|call|doctor|trust ...
+  agent-flow secrets set|unset|list ...
   agent-flow version
 `)
 }

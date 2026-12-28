@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/ext"
 	"github.com/alexkalmuk/ai-harness/internal/flow"
 	"github.com/alexkalmuk/ai-harness/internal/plugins"
 	"github.com/alexkalmuk/ai-harness/internal/role"
@@ -45,11 +49,14 @@ func initNamedGitRepo(t *testing.T, dir, branch string, files map[string]string)
 	return dir
 }
 
-type workspaceRemote struct{ core.GitRunner }
+type workspaceRemote struct {
+	core.GitRunner
+	url string
+}
 
 func (g workspaceRemote) Run(ctx context.Context, dir string, args ...string) (string, error) {
 	if len(args) > 1 && args[0] == "remote" && args[1] == "get-url" {
-		return "git@github.com:org/api.git", nil
+		return g.url, nil
 	}
 	return g.GitRunner.Run(ctx, dir, args...)
 }
@@ -156,6 +163,41 @@ func workspaceLifecycle(t *testing.T, pr bool) {
 		t.Fatalf("approve: %v", err)
 	}
 	tokRev := dispatches[len(dispatches)-1].DispatchToken
+	t.Run("mounted service uses workspace review permissions", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Error("connector sent a write request during workspace review")
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			fmt.Fprint(w, `{"state":"ok"}`)
+		}))
+		defer server.Close()
+		home := t.TempDir()
+		dir := filepath.Join(home, "connectors")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		config := `{"kind":"http","base_url":` + fmt.Sprintf("%q", server.URL) + `,
+			"roles":["planner","reviewer"],"permissions":{"read":true,"write":true},
+			"allow_actions":["get_status","update_status"],
+			"actions":{"get_status":{"path":"/status"},"update_status":{"method":"POST","path":"/status"}}
+		}`
+		if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		service, err := ext.Open(ctx, apiWT, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Call(ctx, "status", "update_status", json.RawMessage("{}"), ""); err == nil ||
+			!strings.Contains(err.Error(), "unavailable during review") {
+			t.Fatalf("mounted service write must be denied by review policy, got %v", err)
+		}
+		if _, err := service.Call(ctx, "status", "get_status", json.RawMessage("{}"), ""); err != nil {
+			t.Fatalf("reviewer read should remain available: %v", err)
+		}
+	})
 	reviewBody := "# Review\n- Ревизия spec.md — 1\n- Базовый SHA всей фичи — " + wsBase + "\n- Итоговый SHA кода — api:" + apiEnd +
 		"\n- Вердикт — принято\n\n## Spec\n- spec.md:7 — проверено → выполнено\n- Итог Spec — принято\n\n## Standards\n- Итог Standards — замечаний нет\n"
 	_ = os.WriteFile(filepath.Join(featDir, "review.md"), []byte(reviewBody), 0o644)
@@ -189,25 +231,55 @@ func workspaceLifecycle(t *testing.T, pr bool) {
 	}
 
 	remote := filepath.Join(base, "origin.git")
+	var publicationURL string
 	if pr {
 		for _, args := range [][]string{{"init", "--bare", remote}, {"remote", "add", "origin", remote}, {"push", "origin", "main"}} {
 			if _, err := git.Run(ctx, apiMain, args...); err != nil {
 				t.Fatal(err)
 			}
 		}
-		hctx.Git = workspaceRemote{git}
-		hctx.Config.Git = &core.GitConfig{FinishMode: "pr", PushPolicy: "feature-only"}
-		script := `#!/bin/sh
-case "$2" in
-list) echo '[]';;
-create) echo https://github.com/org/api/pull/42;;
-*) exit 1;;
-esac
-`
-		if err := os.WriteFile(filepath.Join(base, "gh"), []byte(script), 0755); err != nil {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v3/repos/org/api/pulls" || r.Header.Get("Authorization") != "Bearer workspace-test-token" {
+				t.Error("unexpected workspace publication request")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet:
+				fmt.Fprint(w, "[]")
+			case http.MethodPost:
+				fmt.Fprintf(w, `{"html_url":%q,"state":"open","head":{"ref":"fix/demo","repo":{"full_name":"org/api"}},"base":{"ref":"main","repo":{"full_name":"org/api"}}}`, "http://"+r.Host+"/org/api/pull/42")
+			default:
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
+		}))
+		defer server.Close()
+		publicationURL = server.URL + "/org/api/pull/42"
+		home := t.TempDir()
+		t.Setenv("AGENT_FLOW_HOME", home)
+		token := "workspace-test-token"
+		if err := ext.UpdateSecret(home, "WORKSPACE_TOKEN", &token); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("PATH", base+string(os.PathListSeparator)+os.Getenv("PATH"))
+		config := core.ConnectorConfig{
+			Kind: "http", BaseURL: server.URL + "/api/v3", Publication: "github",
+			Roles: []string{"planner"}, AllowActions: []string{"find_change_request", "create_change_request"},
+			Permissions: &core.ConnectorPermissions{Read: true, Write: true},
+			Auth:        &core.ConnectorAuth{Type: "bearer", Secret: "WORKSPACE_TOKEN"},
+		}
+		encoded, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connectorDir := filepath.Join(home, "connectors")
+		if err := os.Mkdir(connectorDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(connectorDir, "workspace_publish.json"), encoded, 0600); err != nil {
+			t.Fatal(err)
+		}
+		hctx.Git = workspaceRemote{GitRunner: git, url: server.URL + "/org/api.git"}
+		hctx.Config.Git = &core.GitConfig{FinishMode: "pr", PushPolicy: "feature-only", PR: &core.PRConfig{Connector: "workspace_publish"}}
 		// PR mode must succeed even when MainPath checkouts are on another branch with dirty edits!
 		if _, err := git.Run(ctx, apiMain, "checkout", "-b", "wip/local-work"); err != nil {
 			t.Fatal(err)
@@ -233,7 +305,7 @@ esac
 	var mergedOut map[string]any
 	_ = json.Unmarshal([]byte(lines[len(lines)-1]), &mergedOut)
 	if pr {
-		if mergedOut["pr_urls"].(map[string]any)["api"] != "https://github.com/org/api/pull/42" {
+		if mergedOut["pr_urls"].(map[string]any)["api"] != publicationURL {
 			t.Fatal(mergedOut)
 		}
 		head, _ := git.Run(ctx, remote, "rev-parse", "refs/heads/fix/demo")
