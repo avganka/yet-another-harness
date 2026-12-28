@@ -321,7 +321,7 @@ func TestDirtyNonMainCheckoutImmuneCleanReadGrepFetchAndMount(t *testing.T) {
 
 	// Set up bare origin remote and push initial main.
 	remoteDir := filepath.Join(base, "origin-orders.git")
-	if _, err := git.Run(ctx, base, "init", "--bare", remoteDir); err != nil {
+	if _, err := git.Run(ctx, base, "init", "--bare", "-b", "main", remoteDir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := git.Run(ctx, svcDir, "remote", "add", "origin", remoteDir); err != nil {
@@ -333,7 +333,7 @@ func TestDirtyNonMainCheckoutImmuneCleanReadGrepFetchAndMount(t *testing.T) {
 
 	// Simulate another developer pushing a newer commit to origin/main from a separate clone.
 	otherClone := filepath.Join(base, "other-clone")
-	if _, err := git.Run(ctx, base, "clone", remoteDir, otherClone); err != nil {
+	if _, err := git.Run(ctx, base, "clone", "-b", "main", remoteDir, otherClone); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = git.Run(ctx, otherClone, "config", "user.name", "Other")
