@@ -114,6 +114,7 @@ func PurgeDisposableIgnored(ctx context.Context, git core.GitRunner, root string
 			_ = os.Remove(target)
 		}
 	}
+	purgeUnmodifiedIncluded(ctx, git, resolvedRoot)
 	return listIgnoredPaths(ctx, git, resolvedRoot)
 }
 
@@ -274,6 +275,12 @@ func Prepare(ctx context.Context, git core.GitRunner, orca core.OrcaClient, opts
 		return nil, err
 	}
 
+	sourceRoot := mainWorktreeRoot(ctx, git, root)
+	copiedFiles, err := CopyIncludedFiles(ctx, git, sourceRoot, wsPath)
+	if err != nil {
+		return nil, err
+	}
+
 	var mountedRepos map[string]any
 	if opts.PrepareReadonly != nil {
 		if _, err := os.Stat(filepath.Join(wsPath, "workspace.json")); err == nil {
@@ -306,7 +313,29 @@ func Prepare(ctx context.Context, git core.GitRunner, orca core.OrcaClient, opts
 		payload["workspace"] = true
 		payload["repos"] = mountedRepos
 	}
+	if len(copiedFiles) > 0 {
+		payload["copied_files"] = copiedFiles
+	}
 	return payload, nil
+}
+
+func mainWorktreeRoot(ctx context.Context, git core.GitRunner, root string) string {
+	raw, err := git.RunRaw(ctx, root, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return root
+	}
+	for _, token := range strings.Split(raw, "\x00") {
+		if strings.HasPrefix(token, "worktree ") {
+			candidate := strings.TrimPrefix(token, "worktree ")
+			if candidate != "" {
+				if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
+					return resolved
+				}
+				return filepath.Clean(candidate)
+			}
+		}
+	}
+	return root
 }
 
 func expandUser(p string) string {

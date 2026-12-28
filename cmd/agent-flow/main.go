@@ -15,6 +15,7 @@ import (
 	"github.com/alexkalmuk/ai-harness/internal/agentrt"
 	"github.com/alexkalmuk/ai-harness/internal/ask"
 	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/dump"
 	"github.com/alexkalmuk/ai-harness/internal/flow"
 	"github.com/alexkalmuk/ai-harness/internal/guardrails"
 	"github.com/alexkalmuk/ai-harness/internal/installer"
@@ -63,6 +64,8 @@ func run(args []string) int {
 		err = cmdAsk(ctx, rest)
 	case "slop-check":
 		return cmdSlopCheck(rest)
+	case "dump":
+		err = cmdDump(ctx, rest)
 	case "migrate":
 		err = cmdMigrate(ctx, rest)
 	case "install":
@@ -105,6 +108,7 @@ func printUsage() {
   agent-flow preview start|stop|status|serve [--runtime ...] ...
   agent-flow ask [--confirm spec|review|sync|finish] ...
   agent-flow slop-check <files...>
+  agent-flow dump <slug> [--with-artifacts] [-o|--output <path>]
   agent-flow install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
   agent-flow migrate [target]   Открыть чат с помощником по миграции
   agent-flow setup [target]
@@ -163,17 +167,76 @@ func gitTopLevel(ctx context.Context) (string, error) {
 	return top, nil
 }
 
+func cmdDump(ctx context.Context, args []string) error {
+	var (
+		positional    []string
+		withArtifacts bool
+		outputPath    string
+	)
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--with-artifacts":
+			withArtifacts = true
+		case "-o", "--output":
+			if i+1 >= len(args) {
+				return errors.New("-o/--output требует путь.")
+			}
+			outputPath = args[i+1]
+			i++
+		default:
+			if strings.HasPrefix(args[i], "-") {
+				return fmt.Errorf("Неизвестный флаг: %s", args[i])
+			}
+			positional = append(positional, args[i])
+		}
+	}
+	if len(positional) != 1 {
+		return errors.New("Использование: agent-flow dump <slug> [--with-artifacts] [-o|--output <path>]")
+	}
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		return err
+	}
+	git := core.NewExecGitRunner()
+	store := core.NewFileStateStore(git)
+	res, err := dump.Create(ctx, git, store, dump.Options{
+		Root:          root,
+		Slug:          positional[0],
+		OutputPath:    outputPath,
+		WithArtifacts: withArtifacts,
+	})
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(encoded))
+	return nil
+}
+
 func cmdFlow(ctx context.Context, args []string) error {
-	// Parse flexible order: flags like --fresh / --reuse / --runtime may appear anywhere.
+	// Parse flexible order: flags like --fresh / --reuse / --runtime / --reason / --clear may appear anywhere.
 	var positional []string
 	freshMode := ""
 	runtimeFlag := ""
+	reasonFlag := ""
+	clearFlag := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--fresh":
 			freshMode = "fresh"
 		case "--reuse":
 			freshMode = "reuse"
+		case "--clear":
+			clearFlag = true
+		case "--reason":
+			if i+1 >= len(args) {
+				return errors.New("--reason требует значение.")
+			}
+			reasonFlag = args[i+1]
+			i++
 		case "--runtime":
 			if i+1 >= len(args) {
 				return errors.New("--runtime требует значение.")
@@ -185,7 +248,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) < 2 || len(positional) > 3 {
-		return errors.New("Использование: agent-flow flow <slug> <action> [arg] [--fresh|--reuse] [--runtime ...]")
+		return errors.New("Использование: agent-flow flow <slug> <action> [arg] [--fresh|--reuse] [--reason ...] [--clear] [--runtime ...]")
 	}
 	slug := positional[0]
 	action := positional[1]
@@ -205,6 +268,8 @@ func cmdFlow(ctx context.Context, args []string) error {
 		Slug:       slug,
 		Action:     action,
 		Arg:        arg,
+		Reason:     reasonFlag,
+		Clear:      clearFlag,
 		FreshMode:  freshMode,
 		BinaryName: "agent-flow",
 	})

@@ -392,6 +392,9 @@ func EnsureFeatureWorktrees(
 			}
 			curBranch := worktreeBranch(ctx, git, wtPath)
 			if curBranch == branch {
+				if _, err := worktree.CopyIncludedFiles(ctx, git, repoMain, wtPath); err != nil {
+					return nil, nil, err
+				}
 				baseSHA := prev.Base
 				if !hasPrev || baseSHA == "" {
 					baseSHA, err = git.Run(ctx, repoMain, "rev-parse", startRef)
@@ -432,6 +435,9 @@ func EnsureFeatureWorktrees(
 			if _, err := git.Run(ctx, wtPath, "checkout", "-q", "-b", branch, baseSHA); err != nil {
 				return nil, nil, err
 			}
+			if _, err := worktree.CopyIncludedFiles(ctx, git, repoMain, wtPath); err != nil {
+				return nil, nil, err
+			}
 			reposState[name] = core.RepoState{
 				Base:          baseSHA,
 				Branch:        branch,
@@ -453,6 +459,9 @@ func EnsureFeatureWorktrees(
 			return nil, nil, err
 		}
 		if _, err := git.Run(ctx, repoMain, "worktree", "add", "--quiet", "-b", branch, wtPath, baseSHA); err != nil {
+			return nil, nil, err
+		}
+		if _, err := worktree.CopyIncludedFiles(ctx, git, repoMain, wtPath); err != nil {
 			return nil, nil, err
 		}
 		reposState[name] = core.RepoState{

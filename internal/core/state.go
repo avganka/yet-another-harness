@@ -17,6 +17,13 @@ type RepoState struct {
 	MainPath      string `json:"main_path"`
 }
 
+// DismissedIssue records a review finding explicitly accepted as-is by the user/Planner
+// so Reviewer does not raise it again on subsequent review rounds.
+type DismissedIssue struct {
+	Issue  string `json:"issue"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // FlowState persists the locked feature state machine in .git/orca-<slug>.json.
 type FlowState struct {
 	SyncTargets  map[string]string `json:"sync_targets,omitempty"`
@@ -38,11 +45,14 @@ type FlowState struct {
 	ReviewedSpec      string               `json:"reviewed_spec,omitempty"`
 	Planner           string               `json:"planner,omitempty"`
 	Token             string               `json:"token,omitempty"`
-	ZoneDigests       map[string]string    `json:"zone_digests,omitempty"`
-	SyncBaseEnd       string               `json:"sync_base_end,omitempty"`
+	ZoneDigests           map[string]string    `json:"zone_digests,omitempty"`
+	SnapshotTrees         map[string]string    `json:"snapshot_trees,omitempty"`
+	ManualEdits           []string             `json:"manual_edits,omitempty"`
+	SyncBaseEnd           string               `json:"sync_base_end,omitempty"`
 	SyncBaseRepos     map[string]string    `json:"sync_base_repos,omitempty"`
-	LastReviewIssues  []string             `json:"last_review_issues,omitempty"`
-	RepeatedRejection bool                 `json:"repeated_rejection,omitempty"`
+	LastReviewIssues      []string             `json:"last_review_issues,omitempty"`
+	DismissedReviewIssues []DismissedIssue     `json:"dismissed_review_issues,omitempty"`
+	RepeatedRejection     bool                 `json:"repeated_rejection,omitempty"`
 	Repos             map[string]RepoState `json:"repos,omitempty"`
 	ReposEnd          map[string]string    `json:"repos_end,omitempty"`
 	PrevReposEnd      map[string]string    `json:"prev_repos_end,omitempty"`

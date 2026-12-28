@@ -8,6 +8,7 @@
 - **Внешние коннекторы (`agent-flow ext`):** универсальный интерфейс для `http`, `exec` и `mcp` с изоляцией секретов и ролевой политикой ([подробнее](docs/connectors.md)).
 - **Хуки и плагины:** проектные shell-хуки на любом языке в `.agent-flow.json` и Go DI-плагины на `HookBus` ([подробнее](docs/plugins-and-hooks.md)).
 - **GitFlow и безопасность:** `FLOW sync`, `FLOW finish` (`local-merge` / `manual` / `pr`) и role-aware bash git-гардрейлы ([жизненный цикл](docs/lifecycle.md) · [GitFlow](docs/gitflow.md)).
+- **Защита правок и диагностика:** `EditGuard` сохраняет ручные правки между этапами, `FLOW dismiss` фиксирует принятые замечания ревью, `.worktreeinclude` переносит локальные файлы в worktree, а `agent-flow dump` собирает диагностический `.tar.gz` архив с маскированием секретов (`core.Redact`).
 
 ## Установка
 
@@ -62,6 +63,7 @@ agent-flow worktree <repo> <slug> [флаги]       # Создание/поис
 agent-flow ext list|actions|schema|call|doctor  # Внешние коннекторы (HTTP / exec / MCP)
 agent-flow secrets set|unset|list               # Хранилище секретов коннекторов
 agent-flow gates install-hooks | check          # Git-гардрейлы и ручной прогон гейтов
+agent-flow dump <slug> [--with-artifacts]       # Диагностический .tar.gz архив (с маскированием секретов)
 agent-flow workspace <subcommand>               # Управление multi-repo workspace
 agent-flow runtime                              # Активный рантайм и Capabilities
 ```
@@ -74,16 +76,18 @@ agent-flow runtime                              # Активный рантай�
 
 | Раздел | Описание |
 |---|---|
-| [Рантаймы и CLI](docs/runtimes.md) | `orca`, `opencode`, `codex`, `claude`, `manual`, выбор рантайма и все подкоманды |
-| [Жизненный цикл фичи](docs/lifecycle.md) | Оркестратор, 4 роли, `FLOW sync` (`merge`/`rebase`) и `FLOW finish` (`local-merge` / `manual` / `pr`) |
+| [Рантаймы и CLI](docs/runtimes.md) | `orca`, `opencode`, `codex`, `claude`, `manual`, выбор рантайма и все подкоманды (`dump`, `ext`, `flow`) |
+| [Жизненный цикл фичи](docs/lifecycle.md) | Оркестратор, 4 роли, `FLOW dismiss`, `.worktreeinclude`, `FLOW sync` и `FLOW finish` |
 | [GitFlow, тикеты и Git-хуки](docs/gitflow.md) | Секция `git` в `.agent-flow.json`, шаблоны веток и коммитов, `pre-commit` / `pre-push` |
 | [Multi-repo (`--workspace`)](docs/multi-repo.md) | `workspace.json`, регистрация сервисов, работа со 100+ репозиториями |
 | [Миграция (`agent-flow migrate`)](docs/migration.md) | Перенос правил, конфигов и скриптов, режимы `--plan` и `--apply` |
 | [Внешние коннекторы](docs/connectors.md) | Обзор `agent-flow ext`, секреты, доверие и публикация · [HTTP](docs/connectors/http.md) · [Exec](docs/connectors/exec.md) · [MCP](docs/connectors/mcp.md) |
 | [Плагины и хуки](docs/plugins-and-hooks.md) | Проектные shell-хуки (`.agent-flow.json`) и встроенные Go DI-плагины (`HookBus`) |
-| [Архитектура Go-движка](docs/architecture.md) | Структура пакетов, `RepoScope`, Prompt Cache, Fresh-context и `fs-observation` |
+| [Архитектура Go-движка](docs/architecture.md) | Структура пакетов, `RepoScope`, `EditGuard`, `core.Redact`, Prompt Cache и `architecture_test` |
 
 ## Разработка
+
+План дальнейших улучшений — в [ROADMAP.md](ROADMAP.md). Запуск всех тестов с детектором гонок:
 
 ```bash
 go vet ./...

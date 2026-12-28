@@ -6,6 +6,7 @@ import "github.com/alexkalmuk/ai-harness/internal/core"
 func RegisterAll(ctx *core.Context, fallbackReadDoc func(rel string) (string, bool)) error {
 	return ctx.Register(
 		NewWriteZonesPlugin(),
+		NewEditGuardPlugin(),
 		NewSecretsPlugin(),
 		NewGitPolicyPlugin(),
 		NewReviewPolicyPlugin(),

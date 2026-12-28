@@ -1,6 +1,6 @@
 # Рантаймы и CLI `agent-flow`
 
-Базовое ядро (`flow`, `RepoScope`, все DI-плагины, Prompt Cache, `fresh-context`, `fs-observation`, гейты и `finish`) **не зависит от Orca**. Специфика каждой среды вынесена в адаптер [internal/agentrt](../internal/agentrt/resolve.go) через декларацию `Capabilities`.
+Базовое ядро (`flow`, `RepoScope`, все DI-плагины, Prompt Cache, `fresh-context`, `fs-observation`, `editguard`, гейты и `finish`) **не зависит от Orca**. Специфика каждой среды вынесена в адаптер [internal/agentrt](../internal/agentrt/resolve.go) через декларацию `Capabilities`.
 
 ## Поддерживаемые рантаймы (`--runtime`)
 
@@ -32,9 +32,9 @@ agent-flow runtime --runtime opencode
 
 | Подкоманда | Назначение |
 |---|---|
-| `agent-flow flow <slug> <action> [arg] [--fresh\|--reuse] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
+| `agent-flow flow <slug> <action> [arg] [--fresh\|--reuse] [--reason ...] [--clear] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `dismiss`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
 | `agent-flow role <role> <slug> [флаги] [--runtime ...]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`) в активном рантайме |
-| `agent-flow worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`) |
+| `agent-flow worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`, с автокопированием по `.worktreeinclude`) |
 | `agent-flow ext list\|actions\|schema\|call\|doctor\|trust ...` | Внешние коннекторы (HTTP, exec, MCP) — см. [connectors.md](connectors.md) |
 | `agent-flow secrets set\|unset\|list ...` | Управление секретами коннекторов в `~/.agent-flow/env.local` |
 | `agent-flow runtime [--runtime ...]` | Показывает активный рантайм, установленные адаптеры и матрицу `Capabilities` |
@@ -43,6 +43,7 @@ agent-flow runtime --runtime opencode
 | `agent-flow preview start \| stop \| status \| serve ...` | Локальный dev-сервер (плюс встроенный HTTP-сервер статики) и вкладка Orca Browser |
 | `agent-flow ask [--confirm spec\|review\|sync\|finish] ...` | Системный диалог macOS при отсутствии встроенной формы |
 | `agent-flow slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
+| `agent-flow dump <slug> [--with-artifacts] [-o path]` | Сбор диагностического `.tar.gz` архива фичи с маскированием секретов (`core.Redact`) |
 | `agent-flow install [target] [-i] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям (или интерактивный мастер с `-i`) |
 | `agent-flow migrate` | Открыть чат с помощником по миграции — см. [migration.md](migration.md) |
 | `agent-flow setup [target]` | Интерактивный мастер: single/multi-repo, профиль, рантайм, живой выбор моделей и `effort` по ролям, политики, `.agent-flow.json` |

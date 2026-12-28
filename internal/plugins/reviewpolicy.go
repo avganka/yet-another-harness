@@ -13,9 +13,6 @@ import (
 
 var (
 	placeholderEndRe = regexp.MustCompile(`(?m) — (?:…|\.\.\.)\s*$`)
-	shaNormRe        = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
-	lineNumNormRe    = regexp.MustCompile(`:\d+\b`)
-	nonWordNormRe    = regexp.MustCompile(`[^a-zа-яё0-9]+`)
 )
 
 // ReviewPolicyPlugin validates review.md structure, acceptance criteria coverage,
@@ -27,6 +24,42 @@ func (p *ReviewPolicyPlugin) Name() string       { return "reviewpolicy" }
 
 func (p *ReviewPolicyPlugin) Apply(ctx *core.Context) error {
 	ctx.Hooks.OnValidateDone(25, p.validate)
+	ctx.Hooks.OnPromptDynamic(45, p.injectDismissed)
+	return nil
+}
+
+func (p *ReviewPolicyPlugin) injectDismissed(_ context.Context, _ *core.Context, ev *core.PromptEvent) error {
+	if ev == nil || ev.State == nil || len(ev.State.DismissedReviewIssues) == 0 {
+		return nil
+	}
+	var header string
+	switch ev.Role {
+	case "reviewer":
+		header = "Отклонённые пользователем замечания прошлых раундов (dismissed) — не поднимай их повторно без новых критичных доказательств:"
+	case "builder":
+		if ev.State.EffectiveStage() != "fixing" {
+			return nil
+		}
+		header = "Отклонённые пользователем замечания из review.md (dismissed) — их исправлять НЕ нужно:"
+	default:
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString(header)
+	for _, item := range ev.State.DismissedReviewIssues {
+		issue := strings.TrimSpace(item.Issue)
+		if issue == "" {
+			continue
+		}
+		b.WriteString("\n- ")
+		b.WriteString(issue)
+		if reason := strings.TrimSpace(item.Reason); reason != "" {
+			b.WriteString(" (причина: ")
+			b.WriteString(reason)
+			b.WriteString(")")
+		}
+	}
+	ev.AddDynamic("dismissed-review-issues", 45, b.String())
 	return nil
 }
 
@@ -85,6 +118,7 @@ func (p *ReviewPolicyPlugin) validate(ctx context.Context, hctx *core.Context, e
 		if err != nil {
 			return err
 		}
+		currIssues = filterDismissedIssues(currIssues, ev.State.DismissedReviewIssues)
 		ev.State.RepeatedRejection = IsRepeatedRejection(ev.State.LastReviewIssues, currIssues)
 		ev.State.LastReviewIssues = currIssues
 	} else {
@@ -158,6 +192,35 @@ func hasNonPlaceholderSummary(body, axis string) bool {
 	return false
 }
 
+func filterDismissedIssues(issues []string, dismissed []core.DismissedIssue) []string {
+	if len(issues) == 0 || len(dismissed) == 0 {
+		return issues
+	}
+	dismissedKeys := make([]string, 0, len(dismissed))
+	for _, d := range dismissed {
+		if k := core.NormalizeReviewIssue(d.Issue); k != "" {
+			dismissedKeys = append(dismissedKeys, k)
+		}
+	}
+	if len(dismissedKeys) == 0 {
+		return issues
+	}
+	out := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		matched := false
+		for _, dk := range dismissedKeys {
+			if core.ReviewIssueMatches(issue, dk) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			out = append(out, issue)
+		}
+	}
+	return out
+}
+
 // ExtractReviewIssues extracts normalized issue fingerprints from review.md.
 func ExtractReviewIssues(reportPath string) ([]string, error) {
 	data, err := os.ReadFile(reportPath)
@@ -192,9 +255,7 @@ func ExtractReviewIssues(reportPath string) ([]string, error) {
 			if skip {
 				continue
 			}
-			norm := shaNormRe.ReplaceAllString(lower, "<sha>")
-			norm = lineNumNormRe.ReplaceAllString(norm, ":<n>")
-			norm = strings.TrimSpace(nonWordNormRe.ReplaceAllString(norm, " "))
+			norm := core.NormalizeReviewIssue(lower)
 			if len([]rune(norm)) >= 12 && !seen[norm] {
 				seen[norm] = true
 				issues = append(issues, norm)

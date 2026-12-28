@@ -43,4 +43,18 @@
 
 В multi-repo стратегия `sync` и режим завершения (`finish_mode`) задаются общими на уровне workspace. PR/MR открываются только для изменённых репозиториев. При `commit_artifacts: "local-only"` записи `docs/features` коммитятся в ветку корневого репозитория workspace и не копируются в сервисы (в single-repo этот режим коммитит записи только для локального слияния). Другие значения `commit_artifacts` — `always` и `never`. Незакоммиченные записи блокируют `FLOW cleanup` до сохранения.
 
+## Локальные файлы (`.worktreeinclude`), `FLOW dismiss` и `dump`
+
+- **`.worktreeinclude`** в корне репозитория (синтаксис `.gitignore`, включая `!`-отрицания) перечисляет локальные некоммитимые файлы (`.env.local`, `local.properties`, `*.keystore`), которые автоматически копируются в каждый новый worktree без перезаписи существующих. При `FLOW cleanup` нетронутые копии удаляются, а изменённые пользователем файлы сохраняются с предупреждением.
+- **Реестр `dismissed` замечаний (`FLOW dismiss`):** спорное замечание ревью можно пометить как принятое к сведению — оно исключается из `RepeatedRejection` и передаётся в `PromptDynamic` для Reviewer (не поднимать повторно) и Builder на `fixing` (не исправлять):
+  ```bash
+  agent-flow flow <slug> dismiss "Вынести helper в отдельный пакет" --reason "оставляем ради простоты"
+  agent-flow flow <slug> dismiss          # показать список в JSON
+  agent-flow flow <slug> dismiss --clear  # очистить список
+  ```
+- **Диагностический архив (`agent-flow dump`):** собирает `.tar.gz` (`state.json` без `token`, отфильтрованный `metrics.jsonl`, `agent-flow.json`, `git-info.txt`, промпты, preview-логи и с `--with-artifacts` файлы `docs/features/<slug>/*.md`) с маскированием секретов через `core.Redact`:
+  ```bash
+  agent-flow dump <slug> [--with-artifacts] [-o ./dir]
+  ```
+
 Настройка веток, тикетов и Git-хуков описана в [gitflow.md](gitflow.md).
