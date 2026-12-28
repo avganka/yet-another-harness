@@ -183,4 +183,19 @@ func TestGitPolicyInheritance(t *testing.T) {
 	if err := plugins.CheckBranchPolicy("feature/APP-420-demo", "APP-42", core.GitConfig{RequireTicketInBranch: true}, ""); err == nil {
 		t.Fatal("partial ticket accepted")
 	}
+
+	// ResolveTargetGitConfig must honor target.DefaultBranch (e.g. from workspace.local.json override)
+	// even when local .yah.json defines git.default_branch.
+	svcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(svcDir, ".yah.json"), []byte(`{"git":{"default_branch":"develop"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolved, hasPolicy, err := plugins.ResolveTargetGitConfig(core.DefaultGateConfig(), core.RepoTarget{
+		Name:          "svc",
+		MainPath:      svcDir,
+		DefaultBranch: "local-override-branch",
+	})
+	if err != nil || !hasPolicy || resolved.DefaultBranch != "local-override-branch" {
+		t.Fatalf("expected target.DefaultBranch override respected, got branch=%q hasPolicy=%v err=%v", resolved.DefaultBranch, hasPolicy, err)
+	}
 }

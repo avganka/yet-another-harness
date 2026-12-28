@@ -219,3 +219,59 @@ func TestConfiguredProtectedBranches(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardrailsUpgradesLegacyOrcaHooksAndPreservesCustom(t *testing.T) {
+	dir, git := initTestRepo(t, "main")
+	ctx := context.Background()
+
+	commonDir, err := core.GitCommonDir(ctx, git, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooksDir := filepath.Join(commonDir, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "pre-commit"), []byte("#!/usr/bin/env bash\n# orca-git-guardrail\necho old\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "pre-push"), []byte("#!/usr/bin/env bash\n# agent-flow-git-guardrail\necho old\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	isGit, installed, hasLegacy := InspectHooksNoGit(dir)
+	if !isGit || installed || !hasLegacy {
+		t.Fatalf("expected legacy hooks detected, got isGit=%v installed=%v hasLegacy=%v", isGit, installed, hasLegacy)
+	}
+
+	res, err := Install(ctx, git, dir, nil)
+	if err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	if res["pre-commit"] != "installed" || res["pre-push"] != "installed" {
+		t.Fatalf("expected legacy hooks upgraded to installed, got %v", res)
+	}
+	isGit, installed, hasLegacy = InspectHooksNoGit(dir)
+	if !isGit || !installed || hasLegacy {
+		t.Fatalf("expected current hooks after upgrade, got isGit=%v installed=%v hasLegacy=%v", isGit, installed, hasLegacy)
+	}
+	data, err := os.ReadFile(filepath.Join(hooksDir, "pre-commit"))
+	if err != nil || !strings.Contains(string(data), ManagedHookMarker) {
+		t.Fatalf("expected yah marker in upgraded pre-commit: %v", err)
+	}
+
+	// Uninstall also removes legacy hooks while skipping custom ones.
+	if err := os.WriteFile(filepath.Join(hooksDir, "pre-commit"), []byte("#!/usr/bin/env bash\n# orca-git-guardrail\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "pre-push"), []byte("#!/usr/bin/env bash\necho user-custom\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unres, err := Uninstall(ctx, git, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unres["pre-commit"] != "removed" || !strings.HasPrefix(unres["pre-push"], "skipped") {
+		t.Fatalf("unexpected uninstall result: %v", unres)
+	}
+}

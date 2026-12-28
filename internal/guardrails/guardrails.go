@@ -12,6 +12,27 @@ import (
 
 const ManagedHookMarker = "# yah-git-guardrail"
 
+var LegacyManagedHookMarkers = []string{
+	"# orca-git-guardrail",
+	"# agent-flow-git-guardrail",
+}
+
+func isLegacyManagedHook(content string) bool {
+	if strings.Contains(content, ManagedHookMarker) {
+		return false
+	}
+	for _, marker := range LegacyManagedHookMarkers {
+		if strings.Contains(content, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAnyManagedHook(content string) bool {
+	return strings.Contains(content, ManagedHookMarker) || isLegacyManagedHook(content)
+}
+
 func normalizeProtectedBranches(protectedBranches []string) []string {
 	seen := map[string]bool{}
 	var branches []string
@@ -230,7 +251,7 @@ func InstallWithPolicy(ctx context.Context, git core.GitRunner, root, pushPolicy
 	for name, body := range hooks {
 		hookPath := filepath.Join(hooksDir, name)
 		if existing, err := os.ReadFile(hookPath); err == nil {
-			if !strings.Contains(string(existing), ManagedHookMarker) {
+			if !isAnyManagedHook(string(existing)) {
 				results[name] = "skipped (custom hook exists)"
 				continue
 			}
@@ -264,7 +285,7 @@ func Uninstall(ctx context.Context, git core.GitRunner, root string) (map[string
 			}
 			return nil, err
 		}
-		if !strings.Contains(string(existing), ManagedHookMarker) {
+		if !isAnyManagedHook(string(existing)) {
 			results[name] = "skipped (custom hook)"
 			continue
 		}
@@ -295,36 +316,42 @@ func HasManagedHooks(ctx context.Context, git core.GitRunner, root string) bool 
 // Supports standard .git dirs, worktree/submodule .git files (with commondir), and core.hooksPath.
 // Returns (isGitRepo, bothPreCommitAndPrePushManaged).
 func HooksInstalledNoGit(root string) (bool, bool) {
+	isGit, installed, _ := InspectHooksNoGit(root)
+	return isGit, installed
+}
+
+// ResolveGitDirsNoGit resolves a repository's gitDir and commonDir purely via filesystem
+// (no git subprocess). Supports standard .git dirs, worktree/submodule .git files, and commondir.
+func ResolveGitDirsNoGit(root string) (gitDir, commonDir string, ok bool) {
 	gitPath := filepath.Join(root, ".git")
 	info, err := os.Lstat(gitPath)
 	if err != nil {
-		return false, false
+		return "", "", false
 	}
-	var gitDir string
 	if info.IsDir() {
 		gitDir = gitPath
 	} else if info.Mode().IsRegular() {
 		raw, err := os.ReadFile(gitPath)
 		if err != nil {
-			return false, false
+			return "", "", false
 		}
 		line := strings.TrimSpace(string(raw))
 		if !strings.HasPrefix(line, "gitdir:") {
-			return false, false
+			return "", "", false
 		}
 		target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
 		if target == "" {
-			return false, false
+			return "", "", false
 		}
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(root, target)
 		}
 		gitDir = filepath.Clean(target)
 	} else {
-		return false, false
+		return "", "", false
 	}
 
-	commonDir := gitDir
+	commonDir = gitDir
 	if raw, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
 		if rel := strings.TrimSpace(string(raw)); rel != "" {
 			if filepath.IsAbs(rel) {
@@ -333,6 +360,16 @@ func HooksInstalledNoGit(root string) (bool, bool) {
 				commonDir = filepath.Clean(filepath.Join(gitDir, rel))
 			}
 		}
+	}
+	return gitDir, commonDir, true
+}
+
+// InspectHooksNoGit inspects root's git hooks purely via filesystem (no git subprocess).
+// Returns (isGitRepo, bothCurrentManaged, hasLegacyOrcaHooks).
+func InspectHooksNoGit(root string) (bool, bool, bool) {
+	_, commonDir, ok := ResolveGitDirsNoGit(root)
+	if !ok {
+		return false, false, false
 	}
 
 	hooksDir := filepath.Join(commonDir, "hooks")
@@ -344,13 +381,23 @@ func HooksInstalledNoGit(root string) (bool, bool) {
 		}
 	}
 
+	allCurrent := true
+	hasLegacy := false
 	for _, name := range []string{"pre-commit", "pre-push"} {
 		data, err := os.ReadFile(filepath.Join(hooksDir, name))
-		if err != nil || !strings.Contains(string(data), ManagedHookMarker) {
-			return true, false
+		if err != nil {
+			allCurrent = false
+			continue
+		}
+		text := string(data)
+		if !strings.Contains(text, ManagedHookMarker) {
+			allCurrent = false
+			if isLegacyManagedHook(text) {
+				hasLegacy = true
+			}
 		}
 	}
-	return true, true
+	return true, allCurrent, hasLegacy
 }
 
 func readCoreHooksPath(configPath string) string {

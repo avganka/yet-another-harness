@@ -256,6 +256,71 @@ func TestWorkspaceLocalOverride(t *testing.T) {
 	}
 }
 
+func TestWorkspaceRepoInheritsTopLevelDefaultBranch(t *testing.T) {
+	base := t.TempDir()
+	wsDir := createGitRepo(t, filepath.Join(base, "ws"), "develop", map[string]string{
+		"workspace.json": `{"repos_dir":"repos","default_branch":"develop","repos":{"svc":{"path":"../svc"}}}`,
+	})
+	git := core.NewExecGitRunner()
+	cfg, err := LoadConfig(context.Background(), git, wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultBranch != "develop" || cfg.Repos["svc"].DefaultBranch != "develop" {
+		t.Fatalf("expected svc to inherit workspace default_branch=develop, got cfg=%q svc=%q", cfg.DefaultBranch, cfg.Repos["svc"].DefaultBranch)
+	}
+}
+
+func TestWorkspaceYahJsonIsSingleSourceOfTruthForDefaultBranch(t *testing.T) {
+	base := t.TempDir()
+	wsDir := createGitRepo(t, filepath.Join(base, "ws"), "develop", map[string]string{
+		".yah.json":      `{"git":{"default_branch":"develop"}}`,
+		"workspace.json": `{"repos_dir":"repos","default_branch":"main","repos":{"api":{"path":"../api"},"legacy":{"path":"../legacy","default_branch":"main"}}}`,
+	})
+	_ = createGitRepo(t, filepath.Join(base, "api"), "develop", map[string]string{
+		"README.md": "api\n",
+	})
+	_ = createGitRepo(t, filepath.Join(base, "legacy"), "trunk", map[string]string{
+		".yah.json": `{"git":{"default_branch":"trunk"}}`,
+	})
+
+	git := core.NewExecGitRunner()
+	cfg, err := LoadConfig(context.Background(), git, wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Root .yah.json wins over workspace.json top-level default_branch and is inherited by api.
+	if cfg.DefaultBranch != "develop" || cfg.Repos["api"].DefaultBranch != "develop" {
+		t.Fatalf("expected root .yah.json default_branch=develop inherited by api, got root=%q api=%q", cfg.DefaultBranch, cfg.Repos["api"].DefaultBranch)
+	}
+	// Service .yah.json wins over workspace.json entry default_branch.
+	if cfg.Repos["legacy"].DefaultBranch != "trunk" {
+		t.Fatalf("expected legacy/.yah.json default_branch=trunk to override workspace.json, got %q", cfg.Repos["legacy"].DefaultBranch)
+	}
+
+	// Registering a new service on workspace default_branch does not clutter workspace.json with redundant default_branch.
+	extraDir := createGitRepo(t, filepath.Join(base, "extra"), "develop", map[string]string{"a.txt": "1\n"})
+	reg, err := AddRepo(context.Background(), git, wsDir, extraDir, AddRepoOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg["default_branch"] != "develop" {
+		t.Fatalf("expected reported default_branch=develop, got %v", reg["default_branch"])
+	}
+	rawWS, err := os.ReadFile(ConfigPath(wsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(rawWS, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	extraEntry := parsed["repos"].(map[string]any)["extra"].(map[string]any)
+	if _, duplicated := extraEntry["default_branch"]; duplicated {
+		t.Fatalf("expected workspace.json not to duplicate default_branch matching root .yah.json: %v", extraEntry)
+	}
+}
+
 func TestMigrateSingleRepoToWorkspace(t *testing.T) {
 	base := t.TempDir()
 	wsDir := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{

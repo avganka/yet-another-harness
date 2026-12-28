@@ -324,3 +324,388 @@ func TestMigrateFromExternalSourceDetectsNestedRepos(t *testing.T) {
 		t.Fatalf("expected workspace.json hint from --from source, got %v", r.Missing)
 	}
 }
+
+func TestMigrateAutoDetectsRichSingleRepoYahConfig(t *testing.T) {
+	t.Setenv("YAH_RUNTIME", "")
+	t.Setenv("ORCA_TERMINAL_HANDLE", "term-1")
+	t.Setenv("ORCA_CLI_COMMAND", "")
+	t.Setenv("OPENCODE", "")
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+
+	dir := t.TempDir()
+	write := func(rel, data string) { migrationFile(t, dir, rel, data) }
+
+	// Git metadata with embedded secret in remote URL (must NEVER leak into report!).
+	write(".git/HEAD", "ref: refs/heads/main\n")
+	write(".git/config", "[remote \"origin\"]\n\turl = https://PRIVATE:secret@github.com/acme/demo.git\n[pull]\n\trebase = true\n")
+	write(".git/refs/remotes/origin/HEAD", "ref: refs/remotes/origin/main\n")
+	write(".git/refs/heads/main", "1111111\n")
+	write(".git/refs/heads/develop", "2222222\n")
+	write(".git/refs/heads/release/v1", "3333333\n")
+	write(".git/refs/heads/feature/APP-10-auth", "4444444\n")
+	write(".git/refs/heads/feature/APP-11-billing", "5555555\n")
+	write(".git/logs/HEAD", strings.Join([]string{
+		"000 111 Dev <d@e.co> 1 +0000\tcommit (initial): feat(core): init project",
+		"111 222 Dev <d@e.co> 2 +0000\tcommit: fix(api): handle PRIVATE edge case",
+		"222 333 Dev <d@e.co> 3 +0000\tcommit: chore: update deps",
+	}, "\n")+"\n")
+	write(".git/hooks/pre-commit", "#!/usr/bin/env bash\n# orca-git-guardrail\n")
+
+	// Frontend + Backend stack + connectors + hook candidates.
+	write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+	write("vite.config.ts", "export default {}\n")
+	write("package.json", `{"dependencies":{"react":"^19.0.0"},"scripts":{"typecheck":"tsc --noEmit PRIVATE","lint":"eslint .","test":"vitest","dev":"vite"}}`)
+	write("go.mod", "module example.com/demo\n\nrequire github.com/gin-gonic/gin v1.10.0\n")
+	write(".yah/connectors/github.json", `{"kind":"http","base_url":"https://api.github.com"}`)
+	write(".husky/pre-commit", "#!/bin/sh\necho PRIVATE\n")
+	write("api/openapi.yaml", "openapi: 3.1.0\n")
+	write(".env.local", "SECRET=PRIVATE\n")
+
+	opts := MigrationOptions{Target: dir, Profile: "standard"}
+	r := report(t, opts)
+	if r.Detected == nil {
+		t.Fatal("expected detected block")
+	}
+	if !slices.Equal(r.Detected.WorktreeIncludeHints, []string{".env.local"}) {
+		t.Fatalf("expected worktree_include_hints [.env.local], got %v", r.Detected.WorktreeIncludeHints)
+	}
+	if len(r.AgentAnalyze) == 0 {
+		t.Fatal("expected non-empty agent_analyze checklist")
+	}
+	if r.Detected.Runtime != "orca" {
+		t.Fatalf("expected runtime orca, got %q", r.Detected.Runtime)
+	}
+	if !slices.Equal(r.Detected.Packs, []string{"backend", "frontend"}) {
+		t.Fatalf("expected packs [backend frontend], got %v", r.Detected.Packs)
+	}
+	wantChecks := []string{"pnpm run typecheck", "pnpm run lint", "pnpm run test -- --run", "go vet ./..."}
+	if !slices.Equal(r.Detected.RoutineChecks, wantChecks) {
+		t.Fatalf("expected checks %v, got %v", wantChecks, r.Detected.RoutineChecks)
+	}
+	if r.Detected.PreviewCommand != "pnpm run dev --port {port} --host 127.0.0.1 --strictPort" || r.Detected.PreviewURL != "http://127.0.0.1:{port}" || r.Detected.PreviewTimeout != 30 {
+		t.Fatalf("unexpected preview detection: %+v", r.Detected)
+	}
+	if !r.Detected.LegacyGitHooks {
+		t.Fatal("expected legacy_git_hooks=true")
+	}
+	if len(r.Detected.HookCandidates) < 2 {
+		t.Fatalf("expected hook candidates, got %+v", r.Detected.HookCandidates)
+	}
+	g := r.Detected.Git
+	if g == nil || g.DefaultBranch != "main" || g.Remote != "origin" || g.FetchBeforeBranch == nil || !*g.FetchBeforeBranch ||
+		!slices.Equal(g.ProtectedBranches, []string{"develop", "release/*"}) ||
+		g.CommitPreset != "conventional" || g.TicketPattern != "[A-Z]+-[0-9]+" ||
+		!g.RequireTicketInBranch || g.BranchTemplate != "feature/{ticket}-{slug}" ||
+		g.SyncStrategy != "rebase" || g.PushPolicy != "deny" || g.FinishMode != "local-merge" ||
+		g.PR == nil || g.PR.Provider != "github" || g.PR.Connector != "github" {
+		t.Fatalf("unexpected git detection: %+v", g)
+	}
+
+	// Apply and verify rich .yah.json + idempotency.
+	opts.Apply = r.Fingerprint
+	if !report(t, opts).Applied {
+		t.Fatal("apply failed")
+	}
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatalf("LoadGateConfig failed: %v", err)
+	}
+	if cfg.Runtime != "orca" || !slices.Equal(cfg.Packs, []string{"backend", "frontend"}) ||
+		!slices.Equal(cfg.RoutineChecks, wantChecks) || cfg.TimeoutSeconds != 120 ||
+		cfg.FreshBuilderOnFix != "auto" || cfg.FSObservation != "workspace" ||
+		cfg.Git == nil || cfg.Git.CommitPreset != "conventional" || cfg.Git.PR == nil || cfg.Git.PR.Connector != "github" {
+		t.Fatalf("loaded .yah.json mismatch: %+v", cfg)
+	}
+
+	opts.Apply = ""
+	again := report(t, opts)
+	if len(again.AutoFields) != 0 || len(again.AddFields) != 0 {
+		t.Fatalf("expected idempotent re-plan, got add=%v auto=%v", again.AddFields, again.AutoFields)
+	}
+}
+
+func TestMigrateEnrichesExistingMinimalYahConfigWithoutOverwriting(t *testing.T) {
+	t.Setenv("YAH_RUNTIME", "")
+	t.Setenv("ORCA_TERMINAL_HANDLE", "")
+	t.Setenv("ORCA_CLI_COMMAND", "")
+
+	dir := t.TempDir()
+	write := func(rel, data string) { migrationFile(t, dir, rel, data) }
+	write(".yah.json", "{\n  \"runtime\": \"orca\",\n  \"git\": {\n    \"default_branch\": \"main\",\n    \"push_policy\": \"deny\"\n  }\n}\n")
+	write(".git/HEAD", "ref: refs/heads/main\n")
+	write(".git/config", "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n")
+	write(".git/refs/heads/main", "111\n")
+	write(".git/refs/heads/develop", "222\n")
+	write("commitlint.config.cjs", "module.exports = {}\n")
+	write("go.mod", "module example.com/app\n\nrequire github.com/labstack/echo/v4 v4.12.0\n")
+
+	opts := MigrationOptions{Target: dir, Profile: "minimal"}
+	r := report(t, opts)
+	if !slices.Contains(r.AutoFields, "packs") || !slices.Contains(r.AutoFields, "routine_checks") || !slices.Contains(r.AutoFields, "git.commit_preset") || !slices.Contains(r.AutoFields, "git.pr") {
+		t.Fatalf("expected enrichment auto_fields, got %v", r.AutoFields)
+	}
+	if slices.Contains(r.AutoFields, "role_models") {
+		t.Fatalf("must not auto-fill hardcoded role_models: %v", r.AutoFields)
+	}
+	if !slices.Contains(r.Missing, "role_models") {
+		t.Fatalf("expected role_models in missing_setup for runtime=orca without role_models: %v", r.Missing)
+	}
+	if slices.Contains(r.AutoFields, "runtime") || slices.Contains(r.AutoFields, "git.default_branch") || slices.Contains(r.AutoFields, "git.push_policy") {
+		t.Fatalf("must not overwrite existing fields: %v", r.AutoFields)
+	}
+	opts.Apply = r.Fingerprint
+	if !report(t, opts).Applied {
+		t.Fatal("apply failed")
+	}
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Runtime != "orca" || cfg.Git == nil || cfg.Git.DefaultBranch != "main" || cfg.Git.PushPolicy != "deny" ||
+		cfg.Git.CommitPreset != "conventional" || !slices.Equal(cfg.Git.ProtectedBranches, []string{"develop"}) ||
+		cfg.Git.PR == nil || cfg.Git.PR.Provider != "github" || !slices.Equal(cfg.Packs, []string{"backend"}) {
+		t.Fatalf("unexpected enriched config: %+v", cfg)
+	}
+
+	opts.Apply = ""
+	again := report(t, opts)
+	if len(again.AutoFields) != 0 {
+		t.Fatalf("expected 0 auto_fields after apply, got %v", again.AutoFields)
+	}
+}
+
+func TestMigrateMultiRepoWorkspaceUsesYahJsonDefaultBranchAndWarnsOnWorkspaceJsonDuplicate(t *testing.T) {
+	t.Setenv("YAH_RUNTIME", "orca")
+
+	parent := t.TempDir()
+	wsDir := filepath.Join(parent, "agent-harness")
+	apiDir := filepath.Join(parent, "movie-api")
+	webDir := filepath.Join(parent, "movie-web")
+	for _, d := range []string{wsDir, apiDir, webDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	migrationFile(t, wsDir, ".git/HEAD", "ref: refs/heads/main\n")
+	migrationFile(t, wsDir, ".git/refs/heads/main", "111\n")
+	migrationFile(t, wsDir, "workspace.json", `{
+  "repos_dir": "repos",
+  "repos": {
+    "movie-api": {"path": "../movie-api", "default_branch": "main", "hooks_managed": true},
+    "movie-web": {"path": "../movie-web", "default_branch": "main", "hooks_managed": true}
+  }
+}`)
+
+	// movie-api: Go backend + GitHub remote + conventional commits + legacy .orca-gates.json & legacy hooks.
+	migrationFile(t, apiDir, ".git/HEAD", "ref: refs/heads/main\n")
+	migrationFile(t, apiDir, ".git/config", "[remote \"origin\"]\n\turl = https://github.com/acme/movie-api.git\n")
+	migrationFile(t, apiDir, ".git/refs/heads/main", "111\n")
+	migrationFile(t, apiDir, ".git/hooks/pre-commit", "#!/usr/bin/env bash\n# orca-git-guardrail\n")
+	migrationFile(t, apiDir, "go.mod", "module acme/movie-api\n\nrequire github.com/gin-gonic/gin v1.10.0\n")
+	migrationFile(t, apiDir, "commitlint.config.js", "module.exports = {}\n")
+	migrationFile(t, apiDir, ".orca-gates.json", `{"routine_checks":["go test ./..."]}`)
+
+	// movie-web: React/Vite frontend + GitHub remote + legacy .orca-gates.json.
+	migrationFile(t, webDir, ".git/HEAD", "ref: refs/heads/main\n")
+	migrationFile(t, webDir, ".git/config", "[remote \"origin\"]\n\turl = https://github.com/acme/movie-web.git\n")
+	migrationFile(t, webDir, ".git/refs/heads/main", "111\n")
+	migrationFile(t, webDir, "package.json", `{"dependencies":{"react":"^19.0.0"},"scripts":{"typecheck":"tsc --noEmit","dev":"vite"}}`)
+	migrationFile(t, webDir, "vite.config.ts", "export default {}\n")
+	migrationFile(t, webDir, ".orca-gates.json", `{"routine_checks":["npm run typecheck"]}`)
+
+	opts := MigrationOptions{Target: wsDir}
+	r := report(t, opts)
+	if !r.Workspace || r.Detected == nil || r.Detected.Git == nil {
+		t.Fatalf("expected workspace detection with git, got %+v", r)
+	}
+	if r.Detected.Git.DefaultBranch != "main" {
+		t.Fatalf("workspace root .yah.json must populate git.default_branch=main, got %q", r.Detected.Git.DefaultBranch)
+	}
+	if r.Detected.Git.CommitPreset != "conventional" || r.Detected.Git.PR == nil || r.Detected.Git.PR.Provider != "github" {
+		t.Fatalf("expected aggregated git conventions from services, got %+v", r.Detected.Git)
+	}
+	if len(r.Detected.Services) != 2 {
+		t.Fatalf("expected 2 detected services, got %+v", r.Detected.Services)
+	}
+	if !r.Detected.Services[0].LegacyGitHooks || !slices.Equal(r.Detected.Services[0].LegacyConfigs, []string{".orca-gates.json"}) {
+		t.Fatalf("expected legacy hooks & configs reported on movie-api: %+v", r.Detected.Services[0])
+	}
+	if r.Detected.Services[1].PreviewCommand == "" || !slices.Equal(r.Detected.Services[1].Packs, []string{"frontend"}) {
+		t.Fatalf("expected frontend preview & pack on movie-web: %+v", r.Detected.Services[1])
+	}
+	// Redundant default_branch in workspace.json must produce a clear warning.
+	foundWarn := false
+	for _, w := range r.Warnings {
+		if strings.Contains(w, "workspace.json") && strings.Contains(w, "git.default_branch") {
+			foundWarn = true
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected warning about redundant default_branch in workspace.json, got %v", r.Warnings)
+	}
+	// AgentAnalyze must instruct the agent to enrich workspace.json metadata & services.
+	foundWsTask := false
+	for _, task := range r.AgentAnalyze {
+		if strings.Contains(task, "workspace.json") && strings.Contains(task, "depends_on") {
+			foundWsTask = true
+		}
+	}
+	if !foundWsTask {
+		t.Fatalf("expected workspace enrichment item in agent_analyze, got %v", r.AgentAnalyze)
+	}
+
+	opts.Apply = r.Fingerprint
+	if !report(t, opts).Applied {
+		t.Fatal("apply failed")
+	}
+	cfg, err := core.LoadGateConfig(wsDir)
+	if err != nil || cfg.Git == nil || cfg.Git.DefaultBranch != "main" {
+		t.Fatalf("expected root .yah.json to have git.default_branch=main: %+v %v", cfg, err)
+	}
+
+	// Service --config-only migration populates service-local fields + reports legacy_configs, never runtime/git.
+	svcOpts := MigrationOptions{Target: webDir, ConfigOnly: true}
+	svcRep := report(t, svcOpts)
+	if !slices.Equal(svcRep.LegacyConfigs, []string{".orca-gates.json"}) {
+		t.Fatalf("expected legacy_configs on service, got %v", svcRep.LegacyConfigs)
+	}
+	if slices.Contains(svcRep.AutoFields, "runtime") || slices.Contains(svcRep.AutoFields, "git") {
+		t.Fatalf("config-only must not auto-add runtime/git: %v", svcRep.AutoFields)
+	}
+	if !slices.Contains(svcRep.AutoFields, "packs") || !slices.Contains(svcRep.AutoFields, "preview_command") {
+		t.Fatalf("expected service-local packs and preview_command in auto_fields: %v", svcRep.AutoFields)
+	}
+	svcOpts.Apply = svcRep.Fingerprint
+	if !report(t, svcOpts).Applied {
+		t.Fatal("service apply failed")
+	}
+}
+
+func TestMigrateCompatibleLegacyConfigMigratesFullGateConfigFields(t *testing.T) {
+	dir := t.TempDir()
+	migrationFile(t, dir, ".orca-flow.json", `{
+  "packs": ["backend", "frontend"],
+  "runtime": "orca",
+  "fresh_builder_on_fix": "always",
+  "fs_observation": "always",
+  "runtime_models": {"planner": "gpt-5"},
+  "role_models": {"builder": [{"agent": "codex", "model": "gpt-5.3-codex", "effort": "high"}]},
+  "git": {"default_branch": "develop", "commit_preset": "conventional", "push_policy": "feature-only"},
+  "hooks": {"validate_done": [{"command": "echo PRIVATE"}]}
+}`)
+	opts := MigrationOptions{Target: dir, Profile: "minimal"}
+	r := report(t, opts)
+	wantAdd := []string{"fresh_builder_on_fix", "fs_observation", "git", "packs", "role_models", "runtime", "runtime_models"}
+	if !slices.Equal(r.AddFields, wantAdd) {
+		t.Fatalf("expected add_fields %v, got %v", wantAdd, r.AddFields)
+	}
+	if !slices.Equal(r.ManualFields, []string{"hooks"}) {
+		t.Fatalf("expected only hooks in manual_fields, got %v", r.ManualFields)
+	}
+}
+
+func TestMigrateExtractsRoleModelsFromLegacyFeatureRolePy(t *testing.T) {
+	t.Setenv("YAH_RUNTIME", "")
+	t.Setenv("ORCA_TERMINAL_HANDLE", "")
+	t.Setenv("ORCA_CLI_COMMAND", "")
+
+	dir := t.TempDir()
+	migrationFile(t, dir, "docs/agent-workflow/feature_role.py", `"""Legacy role runner. PRIVATE token comment."""
+MODELS = {
+    # don't break on apostrophes in Python comments!
+    "researcher": (
+        # user's preferred model
+        ("claude", "claude-opus-5", "high"),
+    ),
+    "planner": ("antigravity", "gemini-4-neon", "medium"),
+    "builder": (
+        ("codex", "gpt-6.2-sol", "high"),
+        ("opencode", "opencode-go/glm-5.4", None),
+    ),
+    "reviewer": (
+        ("opencode", "opencode-go/glm-5.4", None),
+    ),
+}
+`)
+
+	opts := MigrationOptions{Target: dir, Profile: "minimal"}
+	r := report(t, opts)
+	if r.Detected == nil || len(r.Detected.RoleModels) != 4 {
+		t.Fatalf("expected 4 roles extracted from feature_role.py, got %+v", r.Detected)
+	}
+	if !slices.Contains(r.AutoFields, "role_models") {
+		t.Fatalf("expected role_models in auto_fields, got %v", r.AutoFields)
+	}
+
+	opts.Apply = r.Fingerprint
+	if !report(t, opts).Applied {
+		t.Fatal("apply failed")
+	}
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.RoleModels["researcher"]) != 1 || cfg.RoleModels["researcher"][0].Agent != "claude" || cfg.RoleModels["researcher"][0].Model != "claude-opus-5" || cfg.RoleModels["researcher"][0].Effort != "high" {
+		t.Fatalf("unexpected researcher role_models: %+v", cfg.RoleModels["researcher"])
+	}
+	if len(cfg.RoleModels["planner"]) != 1 || cfg.RoleModels["planner"][0].Agent != "antigravity" || cfg.RoleModels["planner"][0].Model != "gemini-4-neon" {
+		t.Fatalf("unexpected planner role_models: %+v", cfg.RoleModels["planner"])
+	}
+	if len(cfg.RoleModels["builder"]) != 2 || cfg.RoleModels["builder"][1].Effort != "" {
+		t.Fatalf("unexpected builder role_models: %+v", cfg.RoleModels["builder"])
+	}
+
+	opts.Apply = ""
+	again := report(t, opts)
+	if slices.Contains(again.AutoFields, "role_models") {
+		t.Fatalf("expected role_models not re-added after apply, got %v", again.AutoFields)
+	}
+}
+
+func TestMigrateEnrichesPartialLegacyGitAndSanitizesWorkspaceJsonServices(t *testing.T) {
+	// 1. Partial legacy git object in .orca-flow.json without existing .yah.json still gets merged with detected git.*
+	dir := t.TempDir()
+	migrationFile(t, dir, ".orca-flow.json", `{"git":{"default_branch":"main","push_policy":"deny"}}`)
+	migrationFile(t, dir, ".git/HEAD", "ref: refs/heads/main\n")
+	migrationFile(t, dir, ".git/config", "[remote \"origin\"]\n\turl = https://github.com/acme/repo.git\n")
+	migrationFile(t, dir, ".git/refs/heads/main", "111\n")
+	migrationFile(t, dir, "commitlint.config.js", "module.exports = {}\n")
+
+	opts := MigrationOptions{Target: dir, Profile: "minimal"}
+	r := report(t, opts)
+	if !slices.Contains(r.AddFields, "git") || !slices.Contains(r.AutoFields, "git.commit_preset") || !slices.Contains(r.AutoFields, "git.pr") {
+		t.Fatalf("expected partial legacy git enriched with detected subfields, add=%v auto=%v", r.AddFields, r.AutoFields)
+	}
+	opts.Apply = r.Fingerprint
+	if !report(t, opts).Applied {
+		t.Fatal("apply failed")
+	}
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil || cfg.Git == nil || cfg.Git.CommitPreset != "conventional" || cfg.Git.PR == nil || cfg.Git.PR.Provider != "github" {
+		t.Fatalf("expected merged legacy+detected git config, got %+v %v", cfg, err)
+	}
+
+	// 2. Untrusted values in workspace.json (PRIVATE in branch/kind/path/name) must never leak into migrationReport,
+	//    and service default_branch resolves from root/service .yah.json.
+	parent := t.TempDir()
+	wsDir := filepath.Join(parent, "ws")
+	svcDir := filepath.Join(parent, "svc")
+	migrationFile(t, wsDir, ".yah.json", `{"git":{"default_branch":"develop"}}`)
+	migrationFile(t, svcDir, ".yah.json", `{"git":{"default_branch":"trunk"}}`)
+	migrationFile(t, wsDir, "workspace.json", `{
+  "repos_dir": "repos",
+  "repos": {
+    "svc": {"path": "../svc", "default_branch": "bad PRIVATE branch", "kind": "PRIVATE"},
+    "bad PRIVATE name": {"path": "../PRIVATE", "default_branch": "PRIVATE"}
+  }
+}`)
+	wsRep := report(t, MigrationOptions{Target: wsDir})
+	if wsRep.Detected == nil || len(wsRep.Detected.Services) != 1 {
+		t.Fatalf("expected only valid service svc, got %+v", wsRep.Detected)
+	}
+	if wsRep.Detected.Services[0].DefaultBranch != "trunk" {
+		t.Fatalf("expected service default_branch=trunk from svc/.yah.json, got %q", wsRep.Detected.Services[0].DefaultBranch)
+	}
+}

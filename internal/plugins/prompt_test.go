@@ -199,7 +199,11 @@ func TestRoleLaunchFreshArchivesAsRoundAndLaunchesCleanChat(t *testing.T) {
 		},
 	}
 
-	hctx := core.NewContext(dir, git, fakeOrca, core.NewSingleRepoScope(dir, "main"), nil, core.DefaultGateConfig())
+	cfg := core.DefaultGateConfig()
+	cfg.RoleModels = map[string][]core.RoleModelConfig{
+		"builder": {{Agent: "codex", Model: "gpt-6.2-sol", Effort: "medium"}},
+	}
+	hctx := core.NewContext(dir, git, fakeOrca, core.NewSingleRepoScope(dir, "main"), nil, cfg)
 	hctx.Stdout = nil
 	_ = hctx.Register(NewPromptCorePlugin(nil), NewFreshContextPlugin())
 

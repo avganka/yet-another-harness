@@ -21,12 +21,13 @@ import (
 
 // Options configures an `yah install` invocation.
 type Options struct {
-	Target        string
-	Profile       string // "", "minimal", "standard", "full"
-	DryRun        bool
-	WithHooks     bool
-	WorkspaceMode bool
-	NoCommit      bool
+	Target         string
+	Profile        string // "", "minimal", "standard", "full"
+	DryRun         bool
+	WithHooks      bool
+	WorkspaceMode  bool
+	NoCommit       bool
+	NonInteractive bool
 
 	// Workspace proxy actions (parity with install.sh):
 	Action        string // "", "register", "unregister", "sync", "list", "status", "migrate"
@@ -262,7 +263,7 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 		isGit := workspace.IsGitRepo(ctx, git, absTarget)
 		if isGit {
 			hooksInstalled = guardrails.HasManagedHooks(ctx, git, absTarget)
-			if !hooksInstalled && isTerminal(os.Stdin) && isTerminal(stdout) {
+			if !hooksInstalled && !opts.NonInteractive && isTerminal(os.Stdin) && isTerminal(stdout) {
 				fmt.Fprint(stdout, "\nУстановить git-гардрейлы (запрет прямых коммитов в main, на этапе reviewing и git push)? [y/N]: ")
 				reader := bufio.NewReader(os.Stdin)
 				line, _ := reader.ReadString('\n')

@@ -21,7 +21,7 @@ type DiscoveredModel struct {
 	Efforts       []string `json:"efforts,omitempty"`
 	DefaultEffort string   `json:"default_effort,omitempty"`
 	IsDefault     bool     `json:"is_default,omitempty"`
-	Source        string   `json:"source"` // "orca" | "opencode" | "fallback"
+	Source        string   `json:"source"` // "orca" | "opencode" | "custom"
 }
 
 // DisplayName formats a concise human-readable line for interactive selection.
@@ -55,19 +55,19 @@ func DiscoverModels(ctx context.Context, orca core.OrcaClient, runtimeName strin
 		if list := filterByAgent(discoverOrcaModels(ctx, orca), "opencode"); len(list) > 0 {
 			return list, "orca agent models"
 		}
-		return fallbackModelsForRuntime("opencode"), "defaults"
+		return nil, "unavailable"
 
 	case "codex":
 		if list := filterByAgent(discoverOrcaModels(ctx, orca), "codex"); len(list) > 0 {
 			return list, "orca agent models"
 		}
-		return fallbackModelsForRuntime("codex"), "defaults"
+		return nil, "unavailable"
 
 	case "claude":
 		if list := filterByAgent(discoverOrcaModels(ctx, orca), "claude"); len(list) > 0 {
 			return list, "orca agent models"
 		}
-		return fallbackModelsForRuntime("claude"), "defaults"
+		return nil, "unavailable"
 
 	case "manual":
 		return nil, "manual"
@@ -80,8 +80,7 @@ func DiscoverModels(ctx context.Context, orca core.OrcaClient, runtimeName strin
 			models = list
 			source = "opencode models"
 		} else {
-			models = fallbackModelsForRuntime("orca")
-			source = "defaults"
+			source = "unavailable"
 		}
 		return models, source
 	}
@@ -201,36 +200,4 @@ func filterByAgent(list []DiscoveredModel, agent string) []DiscoveredModel {
 		}
 	}
 	return out
-}
-
-func fallbackModelsForRuntime(rt string) []DiscoveredModel {
-	switch rt {
-	case "opencode":
-		return []DiscoveredModel{
-			{Agent: "opencode", ID: "opencode-go/glm-5.4", Source: "fallback"},
-			{Agent: "opencode", ID: "opencode-go/claude-haiku-5-5", Source: "fallback"},
-			{Agent: "opencode", ID: "opencode-go/deepseek-v4-pro", Source: "fallback"},
-			{Agent: "opencode", ID: "opencode-go/kimi-k3.1-pro", Source: "fallback"},
-		}
-	case "codex":
-		return []DiscoveredModel{
-			{Agent: "codex", ID: "gpt-6.3-astra", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium", Source: "fallback"},
-			{Agent: "codex", ID: "gpt-6.2-sol", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium", Source: "fallback"},
-		}
-	case "claude":
-		return []DiscoveredModel{
-			{Agent: "claude", ID: "sonnet", Label: "Claude Sonnet", Source: "fallback"},
-			{Agent: "claude", ID: "opus", Label: "Claude Opus", Source: "fallback"},
-			{Agent: "claude", ID: "haiku", Label: "Claude Haiku", Source: "fallback"},
-		}
-	default:
-		return []DiscoveredModel{
-			{Agent: "antigravity", ID: "gemini-4-neon", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium", Source: "fallback"},
-			{Agent: "antigravity", ID: "gemini-4-carbon", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "high", Source: "fallback"},
-			{Agent: "antigravity", ID: "claude-sonnet-5-5", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium", Source: "fallback"},
-			{Agent: "antigravity", ID: "claude-opus-5-5", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "high", Source: "fallback"},
-			{Agent: "codex", ID: "gpt-6.2-sol", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium", Source: "fallback"},
-			{Agent: "opencode", ID: "opencode-go/glm-5.4", Source: "fallback"},
-		}
-	}
 }

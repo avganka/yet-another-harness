@@ -2,8 +2,11 @@ package role
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"yah/internal/core"
 )
 
 func TestQuotaUsagePerProviderAndBucket(t *testing.T) {
@@ -61,7 +64,17 @@ func TestSelectCandidatesSkipsExhaustedAndNearLimitLast(t *testing.T) {
 		"opencodeGo": map[string]any{"session": map[string]any{"usedPercent": 10.0, "resetsAt": future}},
 	}
 
-	cands, err := SelectCandidates("builder", installed, limits, nil, nil, nowMs)
+	cfg := core.GateConfig{
+		RoleModels: map[string][]core.RoleModelConfig{
+			"builder": {
+				{Agent: "codex", Model: "gpt-6.2-sol", Effort: "medium"},
+				{Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium"},
+				{Agent: "antigravity", Model: "claude-sonnet-5-5", Effort: "medium"},
+				{Agent: "opencode", Model: "opencode-go/glm-5.4"},
+			},
+		},
+	}
+	cands, err := SelectCandidates("builder", installed, limits, nil, nil, nowMs, cfg)
 	if err != nil {
 		t.Fatalf("SelectCandidates failed: %v", err)
 	}
@@ -70,6 +83,16 @@ func TestSelectCandidatesSkipsExhaustedAndNearLimitLast(t *testing.T) {
 	}
 	if cands[0].Model != "claude-sonnet-5-5" || cands[1].Model != "opencode-go/glm-5.4" || cands[2].Model != "gemini-4-neon" {
 		t.Fatalf("unexpected candidate order: %+v", cands)
+	}
+}
+
+func TestSelectCandidatesRequiresConfiguredRoleModels(t *testing.T) {
+	_, err := SelectCandidates("builder", map[string]bool{"codex": true}, nil, nil, nil, 0, core.DefaultGateConfig())
+	if !IsChatSelectionError(err) {
+		t.Fatalf("expected ChatSelectionError when role_models is unset, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "role_models") || !strings.Contains(err.Error(), "yah setup") {
+		t.Fatalf("expected actionable guidance in error, got %q", err.Error())
 	}
 }
 

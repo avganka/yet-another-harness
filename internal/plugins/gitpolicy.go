@@ -59,6 +59,9 @@ func ResolveFeatureTicket(root, slug, branch string, state *core.FlowState, gitC
 
 // ResolveTargetGitConfig returns the effective GitConfig for target by merging
 // the root workspace config with target's local .yah.json (if any).
+// target.DefaultBranch (already resolved by workspace.LoadConfig with precedence
+// workspace.local.json -> <service>/.yah.json -> workspace.json -> root .yah.json -> "main")
+// is preserved when non-empty so local developer overrides always win.
 func ResolveTargetGitConfig(rootCfg core.GateConfig, target core.RepoTarget) (core.GitConfig, bool, error) {
 	if target.IsWorkspaceRoot {
 		g := rootCfg.EffectiveGit()

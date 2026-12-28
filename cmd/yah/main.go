@@ -96,6 +96,8 @@ func run(args []string) int {
 		err = cmdSecrets(ctx, rest)
 	case "runtime":
 		err = cmdRuntime(ctx, rest)
+	case "config":
+		err = cmdConfig(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "Неизвестная подкоманда: %s\n", sub)
 		printUsage()
@@ -119,24 +121,38 @@ func printUsage() {
   yah flow <slug> <action> [arg] [--fresh|--reuse] [--runtime auto|orca|opencode|codex|claude|manual]
   yah role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--pack PACKS] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
   yah worktree <repo> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]
-  yah gates install-hooks [--only-current] | check <base> [end]
+  yah gates install-hooks [--only-current] | check [base] [end]
   yah workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...
   yah preview start|stop|status|serve [--runtime ...] ...
   yah ask [--confirm spec|review|sync|finish] ...
   yah slop-check <files...>
   yah dump <slug> [--with-artifacts] [-o|--output <path>]
   yah usage [<slug>] [--all] [--worktree <path>] [--json]
-  yah install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
+  yah install [target] [-i|--interactive] [--yes|--non-interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
   yah sync [target] [--profile minimal|standard|full] [--with-hooks] [--dry-run] [--no-commit]
   yah update [--check] [--version TAG] [--force] [--repo OWNER/REPO]
   yah migrate [target]   Открыть чат с помощником по миграции
   yah setup [target]
+  yah config schema|defaults
   yah models [--runtime auto|orca|opencode|codex|claude]
   yah runtime [--runtime auto|orca|opencode|codex|claude|manual]
   yah ext list|actions|schema|call|doctor|trust ...
   yah secrets set|unset|list ...
   yah version
 `)
+}
+
+// hasHelpFlag reports whether -h or --help appears before any "--" separator.
+func hasHelpFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "-h" || a == "--help" {
+			return true
+		}
+	}
+	return false
 }
 
 // buildHarnessContext is the Composition Root wiring Git, Orca, Runtime, RepoScope, Config, StateStore, and all DI plugins.
@@ -194,6 +210,10 @@ func gitTopLevel(ctx context.Context) (string, error) {
 }
 
 func cmdDump(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah dump <slug> [--with-artifacts] [-o|--output <path>]")
+		return nil
+	}
 	var (
 		positional    []string
 		withArtifacts bool
@@ -325,6 +345,10 @@ func cmdUsage(ctx context.Context, args []string) error {
 }
 
 func cmdFlow(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah flow <slug> <action> [arg] [--fresh|--reuse] [--reason ...] [--clear] [--runtime auto|orca|opencode|codex|claude|manual]")
+		return nil
+	}
 	// Parse flexible order: flags like --fresh / --reuse / --runtime / --reason / --clear may appear anywhere.
 	var positional []string
 	freshMode := ""
@@ -399,6 +423,10 @@ func validateFeatureBranch(g core.GitConfig, slug, branchName, ticket string) er
 }
 
 func cmdRole(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah role <researcher|planner|builder|reviewer> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--pack PACKS] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]")
+		return nil
+	}
 	var (
 		dispatchToken string
 		baseRef       string
@@ -531,6 +559,10 @@ func cmdRole(ctx context.Context, args []string) error {
 }
 
 func cmdWorktree(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah worktree <repository> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]")
+		return nil
+	}
 	var (
 		baseRef     string
 		ticket      string
@@ -634,8 +666,12 @@ func cmdWorktree(ctx context.Context, args []string) error {
 }
 
 func cmdGates(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return errors.New("Использование: yah gates install-hooks [--only-current] | check <base> [end]")
+	const usage = `Использование:
+  yah gates install-hooks [--only-current]   Установить/обновить bash git-гардрейлы (автоматически обновляет устаревшие # orca-git-guardrail)
+  yah gates check [base] [end]               Проверить git-политику, секреты и routine_checks (по умолчанию base=HEAD, end=HEAD)`
+	if len(args) == 0 || hasHelpFlag(args) {
+		fmt.Println(usage)
+		return nil
 	}
 	root, err := gitTopLevel(ctx)
 	if err != nil {
@@ -664,11 +700,11 @@ func cmdGates(ctx context.Context, args []string) error {
 		return nil
 
 	case "check":
-		if len(args) < 2 {
-			return errors.New("Использование: yah gates check <base> [end]")
-		}
-		baseSHA := args[1]
+		baseSHA := "HEAD"
 		endSHA := "HEAD"
+		if len(args) >= 2 {
+			baseSHA = args[1]
+		}
 		if len(args) >= 3 {
 			endSHA = args[2]
 		}
@@ -689,8 +725,26 @@ func cmdGates(ctx context.Context, args []string) error {
 }
 
 func cmdWorkspace(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return errors.New("Использование: yah workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...")
+	const usage = `Использование: yah workspace <подкоманда> [аргументы]
+
+Подкоманды:
+  init [dir] [--overwrite]                                   Инициализировать workspace.json
+  register <path> [--name N] [--default-branch B] [--kind K] [--domain D] [--summary S] [--with-hooks]
+  register --from-dir <dir> [--domain D] [--with-hooks]      Пакетная регистрация репозиториев
+  unregister <name> [--remove-hooks]                         Отвязать репозиторий
+  sync                                                       Перегенерировать docs/workspace-services.md и индекс
+  list | status                                              Показать сервисы workspace
+  find [query] [--domain D] [--kind K] [--lang L] [--tag T] [--limit N] [--json]
+  info <repo...> [--with-deps] [--json]                      Детальный профиль сервисов
+  grep <pattern> [флаги]                                     Поиск по чистой ветке сервисов
+  read <repo>:<path> [флаги]                                 Чтение файла по чистой ветке
+  ls <repo> [dir]                                            Список файлов сервиса
+  fetch [--domain D] [--repo R]                              Обновить origin/* без правки checkout
+  mount <repo...> [--fetch]                                  Примонтировать read-only worktree
+  migrate <path> [--name N] [--default-branch B] [--kind K] [--with-hooks] [--keep-artifacts] [--dry-run]`
+	if len(args) == 0 || hasHelpFlag(args) {
+		fmt.Println(usage)
+		return nil
 	}
 	git := core.NewExecGitRunner()
 	sub := args[0]
@@ -1335,8 +1389,9 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 }
 
 func cmdPreview(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return errors.New("Использование: yah preview start|stop|status|serve ...")
+	if len(args) == 0 || hasHelpFlag(args) {
+		fmt.Println("Использование: yah preview start|stop|status <slug> [service] [--no-browser] [--runtime ...] | serve [--port 8080] [--dir .]")
+		return nil
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -1413,6 +1468,10 @@ func cmdPreview(ctx context.Context, args []string) error {
 }
 
 func cmdAsk(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah ask [--confirm spec|review|sync|finish] <slug> <rev> | yah ask -- <вопрос> <вариант1> <вариант2> [вариант3]")
+		return nil
+	}
 	confirmStage := ""
 	var positional []string
 	afterSep := false
@@ -1458,6 +1517,10 @@ func cmdAsk(ctx context.Context, args []string) error {
 }
 
 func cmdSlopCheck(args []string) int {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah slop-check <files...>")
+		return 0
+	}
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "Использование: yah slop-check <files...>")
 		return 2
@@ -1482,19 +1545,20 @@ func cmdSlopCheck(args []string) int {
 }
 
 func cmdMigrate(ctx context.Context, args []string) error {
-	var runtime string
-	var plan bool
-	var opts installer.MigrationOptions
-	for i := 0; i < len(args); i++ {
-		switch a := args[i]; a {
-		case "-h", "--help":
-			fmt.Println(`yah migrate [target] — обсудить перенос харнесса в чате.
+	if hasHelpFlag(args) {
+		fmt.Println(`yah migrate [target] — обсудить перенос харнесса в чате.
 В терминале откроется помощник. Уточните пожелания и подтвердите план прямо в разговоре.
 В уже открытом чате после установки вызовите $migrate.
 
 Параметры: --from ПАПКА, --runtime ИМЯ, --profile minimal|standard|full, --workspace, --config-only.
 Для автоматизации: --plan выводит JSON без записи, --apply FINGERPRINT применяет план.`)
-			return nil
+		return nil
+	}
+	var runtime string
+	var plan bool
+	var opts installer.MigrationOptions
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
 		case "--plan":
 			plan = true
 		case "--workspace":
@@ -1633,6 +1697,22 @@ func persistEphemeralBin(exe, dst string) string {
 }
 
 func cmdInstall(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Print(`Использование: yah install [target] [флаги]
+
+Устанавливает шаблоны харнесса в проект или управляет multi-repo workspace.
+
+Флаги:
+  -i, --interactive                 Запустить интерактивный мастер настройки
+  -y, --yes, --non-interactive      Не запрашивать интерактивный ввод (для скриптов и агентов)
+  --profile minimal|standard|full   Профиль шаблонов
+  --workspace                       Инициализировать multi-repo контейнер (workspace.json)
+  --with-hooks                      Установить/обновить git-гардрейлы
+  --dry-run                         Показать план без записи
+  --no-commit                       Не создавать автоматический коммит
+`)
+		return nil
+	}
 	var opts installer.Options
 	setAction := func(act string) error {
 		if opts.Action != "" {
@@ -1654,6 +1734,8 @@ func cmdInstall(ctx context.Context, args []string) error {
 			}
 			_, err := wizard.Run(ctx, wizard.Options{Target: targetArg})
 			return err
+		case "-y", "--yes", "--non-interactive":
+			opts.NonInteractive = true
 		case "--dry-run":
 			opts.DryRun = true
 		case "--with-hooks":
@@ -1743,12 +1825,8 @@ func cmdInstall(ctx context.Context, args []string) error {
 }
 
 func cmdSync(ctx context.Context, args []string) error {
-	var opts installer.SyncOptions
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch arg {
-		case "-h", "--help":
-			fmt.Print(`Использование: yah sync [путь-к-проекту] [флаги]
+	if hasHelpFlag(args) {
+		fmt.Print(`Использование: yah sync [путь-к-проекту] [флаги]
 
 Синхронизирует файлы харнесса в проекте (или multi-repo workspace) с текущей версией бинарника yah.
 Профиль (minimal|standard|full) определяется автоматически по установленному манифесту.
@@ -1759,7 +1837,12 @@ func cmdSync(ctx context.Context, args []string) error {
   --dry-run                         Показать план изменений без записи
   --no-commit                       Не создавать автоматический коммит
 `)
-			return nil
+		return nil
+	}
+	var opts installer.SyncOptions
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
 		case "--dry-run":
 			opts.DryRun = true
 		case "--with-hooks":
@@ -1786,14 +1869,8 @@ func cmdSync(ctx context.Context, args []string) error {
 }
 
 func cmdUpdate(ctx context.Context, args []string) error {
-	opts := updater.Options{
-		CurrentVersion: version,
-	}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch arg {
-		case "-h", "--help":
-			fmt.Print(`Использование: yah update [флаги]
+	if hasHelpFlag(args) {
+		fmt.Print(`Использование: yah update [флаги]
 
 Обновляет бинарник yah до последнего (или указанного) релиза из GitHub Releases.
 Опционально использует YAH_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN или gh auth token (для лимитов API или приватных форков).
@@ -1804,7 +1881,14 @@ func cmdUpdate(ctx context.Context, args []string) error {
   --force             Переустановить даже если версия совпадает
   --repo OWNER/REPO   Переопределить GitHub-репозиторий (по умолчанию avganka/yet-another-harness)
 `)
-			return nil
+		return nil
+	}
+	opts := updater.Options{
+		CurrentVersion: version,
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
 		case "--check":
 			opts.CheckOnly = true
 		case "--force":
@@ -1830,6 +1914,10 @@ func cmdUpdate(ctx context.Context, args []string) error {
 }
 
 func cmdRuntime(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah runtime [--runtime auto|orca|opencode|codex|claude|manual]")
+		return nil
+	}
 	runtimeFlag := ""
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--runtime" && i+1 < len(args) {
@@ -1852,6 +1940,10 @@ func cmdRuntime(ctx context.Context, args []string) error {
 }
 
 func cmdSetup(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah setup [target] — интерактивный мастер первичной настройки харнесса")
+		return nil
+	}
 	target := ""
 	for _, a := range args {
 		if !strings.HasPrefix(a, "-") && target == "" {
@@ -1863,6 +1955,10 @@ func cmdSetup(ctx context.Context, args []string) error {
 }
 
 func cmdModels(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah models [--runtime auto|orca|opencode|codex|claude]")
+		return nil
+	}
 	runtimeFlag := ""
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--runtime" && i+1 < len(args) {
@@ -1885,4 +1981,23 @@ func cmdModels(ctx context.Context, args []string) error {
 	}, "", "  ")
 	fmt.Println(string(encoded))
 	return nil
+}
+
+func cmdConfig(args []string) error {
+	const usage = `Использование:
+  yah config schema     Показать полную схему .yah.json, дефолты и допустимые enum-значения
+  yah config defaults   Псевдоним для yah config schema`
+	if len(args) == 0 || hasHelpFlag(args) {
+		fmt.Println(usage)
+		return nil
+	}
+	switch args[0] {
+	case "schema", "defaults":
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(core.ConfigSchema())
+	default:
+		return fmt.Errorf("Неизвестная команда config: %s\n%s", args[0], usage)
+	}
 }

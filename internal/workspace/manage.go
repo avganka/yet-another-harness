@@ -85,6 +85,38 @@ func InitWorkspaceFile(workspaceRoot string, overwrite bool) (string, map[string
 	return target, payload, true, nil
 }
 
+func workspaceDefaultBranch(resolvedWS string, raw map[string]any) string {
+	if gateCfg, err := core.LoadGateConfig(resolvedWS); err == nil && gateCfg.Git != nil {
+		if b := strings.TrimSpace(gateCfg.Git.DefaultBranch); b != "" {
+			return b
+		}
+	}
+	if raw != nil {
+		if v, ok := raw["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return "main"
+}
+
+func resolveServiceBranchForRegister(ctx context.Context, git core.GitRunner, resolvedRepo, requestedBranch, wsBranch string) (branch string, writeToWorkspaceJSON bool) {
+	localBranch := ""
+	if localGate, err := core.LoadGateConfig(resolvedRepo); err == nil && localGate.Git != nil {
+		localBranch = strings.TrimSpace(localGate.Git.DefaultBranch)
+	}
+	explicit := strings.TrimSpace(requestedBranch)
+	switch {
+	case explicit != "":
+		branch = explicit
+	case localBranch != "":
+		branch = localBranch
+	default:
+		branch = DetectDefaultBranch(ctx, git, resolvedRepo)
+	}
+	writeToWorkspaceJSON = explicit != "" || (localBranch == "" && branch != wsBranch)
+	return branch, writeToWorkspaceJSON
+}
+
 // EnsureGitignore ensures repos/ and workspace.local.json are ignored in .gitignore.
 func EnsureGitignore(workspaceRoot string) ([]string, error) {
 	gitignore := filepath.Join(workspaceRoot, ".gitignore")
@@ -488,10 +520,8 @@ func AddRepo(ctx context.Context, git core.GitRunner, workspaceRoot, repoPath st
 	if err != nil {
 		return nil, err
 	}
-	branch := strings.TrimSpace(opts.DefaultBranch)
-	if branch == "" {
-		branch = DetectDefaultBranch(ctx, git, resolvedRepo)
-	}
+	wsBranch := workspaceDefaultBranch(resolvedWS, raw)
+	branch, writeBranch := resolveServiceBranchForRegister(ctx, git, resolvedRepo, opts.DefaultBranch, wsBranch)
 	validatedKind, err := ValidateRepoKind(opts.Kind)
 	if err != nil {
 		return nil, err
@@ -509,7 +539,11 @@ func AddRepo(ctx context.Context, git core.GitRunner, workspaceRoot, repoPath st
 		}
 	}
 	entry["path"] = rel
-	entry["default_branch"] = branch
+	if writeBranch {
+		entry["default_branch"] = branch
+	} else {
+		delete(entry, "default_branch")
+	}
 	if validatedKind == "auto" {
 		delete(entry, "kind")
 	} else if validatedKind != "" {
@@ -643,15 +677,17 @@ func AddReposBulk(ctx context.Context, git core.GitRunner, workspaceRoot string,
 	}
 
 	type bulkItem struct {
-		name      string
-		resolved  string
-		rel       string
-		branch    string
-		hooksRes  map[string]string
-		hooksUsed bool
-		skipped   bool
+		name        string
+		resolved    string
+		rel         string
+		branch      string
+		writeBranch bool
+		hooksRes    map[string]string
+		hooksUsed   bool
+		skipped     bool
 		err       error
 	}
+	wsBranch := workspaceDefaultBranch(resolvedWS, raw)
 	items := make([]bulkItem, len(repoPaths))
 	runPool(len(repoPaths), DefaultWorkerConcurrency, func(i int) {
 		resolvedRepo := resolveClean(expandUser(repoPaths[i]))
@@ -664,16 +700,13 @@ func AddReposBulk(ctx context.Context, git core.GitRunner, workspaceRoot string,
 			items[i] = bulkItem{resolved: resolvedRepo, err: verr}
 			return
 		}
-		branch := strings.TrimSpace(opts.DefaultBranch)
-		if branch == "" {
-			branch = DetectDefaultBranch(ctx, git, resolvedRepo)
-		}
+		branch, writeBranch := resolveServiceBranchForRegister(ctx, git, resolvedRepo, opts.DefaultBranch, wsBranch)
 		rel, rerr := filepath.Rel(resolvedWS, resolvedRepo)
 		if rerr != nil {
 			rel = resolvedRepo
 		}
 		rel = filepath.ToSlash(rel)
-		item := bulkItem{name: repoName, resolved: resolvedRepo, rel: rel, branch: branch}
+		item := bulkItem{name: repoName, resolved: resolvedRepo, rel: rel, branch: branch, writeBranch: writeBranch}
 		if opts.WithHooks {
 			localCfg, lerr := core.LoadGateConfig(resolvedRepo)
 			if lerr != nil {
@@ -722,7 +755,11 @@ func AddReposBulk(ctx context.Context, git core.GitRunner, workspaceRoot string,
 			}
 		}
 		entry["path"] = item.rel
-		entry["default_branch"] = item.branch
+		if item.writeBranch {
+			entry["default_branch"] = item.branch
+		} else {
+			delete(entry, "default_branch")
+		}
 		if validatedKind == "auto" {
 			delete(entry, "kind")
 		} else if validatedKind != "" {

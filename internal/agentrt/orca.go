@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"yah/internal/core"
@@ -263,7 +264,10 @@ func (r *OrcaRuntime) launchChat(ctx context.Context, hctx *core.Context, req co
 	var lastErr error
 	for idx, cand := range candidates {
 		args := []string{"agent", "launch", "--worktree", selector, "--surface", "chat",
-			"--agent", cand.Agent, "--model", cand.Model}
+			"--agent", cand.Agent}
+		if cand.Model != "" {
+			args = append(args, "--model", cand.Model)
+		}
 		if cand.Effort != "" {
 			args = append(args, "--effort", cand.Effort)
 		}
@@ -326,6 +330,8 @@ func (r *OrcaRuntime) launchChat(ctx context.Context, hctx *core.Context, req co
 }
 
 // OpenConversation starts a focused interactive Orca chat tab in root.
+// Uses configured planner role_models when present, otherwise queries live Orca models
+// or falls back to launching the first installed Orca agent without hardcoded model IDs.
 func (r *OrcaRuntime) OpenConversation(ctx context.Context, root string, cfg core.GateConfig, title, prompt string) error {
 	selector := "path:" + root
 	listing, err := r.Orca.JSON(ctx, root, "agent", "list", "--worktree", selector)
@@ -333,9 +339,40 @@ func (r *OrcaRuntime) OpenConversation(ctx context.Context, root string, cfg cor
 		return err
 	}
 	installed, limits := role.HostLimits(ctx, r.Orca, root, selector)
-	candidates, err := role.SelectCandidates("planner", installed, limits, nil, nil, 0, cfg)
-	if err != nil {
-		return err
+	var candidates []role.ModelCandidate
+	if len(role.CandidatesForRole("planner", cfg)) > 0 {
+		candidates, err = role.SelectCandidates("planner", installed, limits, nil, nil, 0, cfg)
+		if err != nil {
+			return err
+		}
+	} else {
+		if discovered, _ := DiscoverModels(ctx, r.Orca, "orca"); len(discovered) > 0 {
+			live := make([]role.ModelCandidate, 0, len(discovered))
+			for _, m := range discovered {
+				if m.Agent == "" || m.ID == "" {
+					continue
+				}
+				live = append(live, role.ModelCandidate{Agent: m.Agent, Model: m.ID, Effort: m.DefaultEffort})
+			}
+			if selected, serr := role.SelectCandidatesFromList("planner", live, installed, limits, nil, nil, 0); serr == nil {
+				candidates = selected
+			}
+		}
+		if len(candidates) == 0 && len(installed) > 0 {
+			agents := make([]string, 0, len(installed))
+			for ag, ok := range installed {
+				if ok && ag != "" {
+					agents = append(agents, ag)
+				}
+			}
+			sort.Strings(agents)
+			for _, ag := range agents {
+				candidates = append(candidates, role.ModelCandidate{Agent: ag})
+			}
+		}
+		if len(candidates) == 0 {
+			return &role.ChatSelectionError{Msg: "Не найдено ни одного установленного агента в Orca. Проверь `orca agent installed` или настрой role_models в .yah.json."}
+		}
 	}
 	hctx := core.NewContext(root, r.Git, r.Orca, nil, nil, cfg)
 	req := core.DispatchRequest{Role: "planner", Title: title, Worktree: core.WorktreeInfo{Path: root}}

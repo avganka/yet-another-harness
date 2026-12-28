@@ -45,37 +45,9 @@ type ModelPair struct {
 	Model string
 }
 
-// DefaultModels matches the model preference order per role.
-var DefaultModels = map[string][]ModelCandidate{
-	"researcher": {
-		{Agent: "codex", Model: "gpt-6.2-sol", Effort: "high"},
-		{Agent: "antigravity", Model: "gemini-4-carbon", Effort: "high"},
-		{Agent: "antigravity", Model: "claude-opus-5-5", Effort: "high"},
-	},
-	"planner": {
-		{Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium"},
-		{Agent: "antigravity", Model: "claude-sonnet-5-5", Effort: "medium"},
-		{Agent: "codex", Model: "gpt-6.2-sol", Effort: "medium"},
-		{Agent: "opencode", Model: "opencode-go/glm-5.4", Effort: ""},
-	},
-	"builder": {
-		{Agent: "codex", Model: "gpt-6.2-sol", Effort: "medium"},
-		{Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium"},
-		{Agent: "antigravity", Model: "claude-sonnet-5-5", Effort: "medium"},
-		{Agent: "opencode", Model: "opencode-go/glm-5.4", Effort: ""},
-	},
-	"reviewer": {
-		{Agent: "opencode", Model: "opencode-go/glm-5.4", Effort: ""},
-		{Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium"},
-		{Agent: "antigravity", Model: "claude-sonnet-5-5", Effort: "low"},
-		{Agent: "codex", Model: "gpt-6.2-sol", Effort: "low"},
-	},
-}
-
 // ValidRole reports whether role is one of the 4 supported workflow roles.
 func ValidRole(role string) bool {
-	_, ok := DefaultModels[role]
-	return ok
+	return core.ValidRole(role)
 }
 
 // RoleTitle returns "Builder · <slug>", "Planner · <slug>", etc.
@@ -288,7 +260,7 @@ func QuotaUsage(agent, model string, limits map[string]any, nowMs int64) (bool, 
 }
 
 // ResolveChatModel determines the model used by an existing Orca chat.
-func ResolveChatModel(chat map[string]any, sessions map[string][]string, role string) string {
+func ResolveChatModel(chat map[string]any, sessions map[string][]string, _ string) string {
 	if m, _ := chat["model"].(string); m != "" {
 		return m
 	}
@@ -297,16 +269,11 @@ func ResolveChatModel(chat map[string]any, sessions map[string][]string, role st
 	if saved, ok := sessions[sid]; ok && len(saved) >= 2 && saved[0] == chatAgent && saved[1] != "" {
 		return saved[1]
 	}
-	for _, c := range DefaultModels[role] {
-		if c.Agent == chatAgent {
-			return c.Model
-		}
-	}
 	return ""
 }
 
-// CandidatesForRole merges any user-configured RoleModels from GateConfig ahead of DefaultModels
-// so project preferences always take priority while preserving automatic quota fallback.
+// CandidatesForRole returns the user-configured (agent, model, effort) priority list
+// for role from GateConfig.RoleModels (deduplicated). No hardcoded default models are injected.
 func CandidatesForRole(role string, cfg core.GateConfig) []ModelCandidate {
 	var out []ModelCandidate
 	seen := map[ModelPair]bool{}
@@ -326,18 +293,11 @@ func CandidatesForRole(role string, cfg core.GateConfig) []ModelCandidate {
 			}
 		}
 	}
-	for _, def := range DefaultModels[role] {
-		pair := ModelPair{Agent: def.Agent, Model: def.Model}
-		if !seen[pair] {
-			seen[pair] = true
-			out = append(out, def)
-		}
-	}
 	return out
 }
 
-// SelectCandidates orders available (agent, model, effort) candidates respecting installed agents,
-// quota limits, excluded models, and previously tried models.
+// SelectCandidates orders configured (agent, model, effort) candidates for role respecting
+// installed agents, quota limits, excluded models, and previously tried models.
 func SelectCandidates(
 	role string,
 	installed map[string]bool,
@@ -351,10 +311,18 @@ func SelectCandidates(
 	if len(cfgOverride) > 0 {
 		cfg = cfgOverride[0]
 	}
-	return selectCandidatesFromList(role, CandidatesForRole(role, cfg), installed, limits, exclude, tried, nowMs)
+	cands := CandidatesForRole(role, cfg)
+	if len(cands) == 0 {
+		return nil, &ChatSelectionError{
+			Msg: fmt.Sprintf("Для роли %s не настроены агенты и модели в .yah.json (секция role_models). Запусти yah setup или задай role_models в .yah.json (список доступных: yah models --runtime orca).", role),
+		}
+	}
+	return SelectCandidatesFromList(role, cands, installed, limits, exclude, tried, nowMs)
 }
 
-func selectCandidatesFromList(
+// SelectCandidatesFromList orders an explicit candidate list respecting installed agents,
+// quota limits, excluded models, and previously tried models.
+func SelectCandidatesFromList(
 	role string,
 	list []ModelCandidate,
 	installed map[string]bool,

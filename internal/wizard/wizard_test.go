@@ -76,11 +76,17 @@ func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
 		"/gemini", // filter planner
 		"1",       // pick gemini-4-neon
 		"2",       // effort medium
+		"y",       // add fallback model for planner
+		"/glm",    // filter planner fallback
+		"1",       // pick opencode-go/glm-5.4 as planner fallback
+		"",        // no more planner fallbacks
 		"1",       // pick gpt-6.3-astra for builder
 		"3",       // effort high
+		"",        // no builder fallback
 		"/glm",    // filter reviewer
 		"1",       // pick opencode-go/glm-5.4
-		"",        // researcher default
+		"",        // no reviewer fallback
+		"",        // researcher skip
 		"y",       // git hooks
 		"2",       // fresh_builder_on_fix = always
 		"2",       // fs_observation = always
@@ -135,6 +141,9 @@ func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
 	}
 	if len(cfg.RoutineChecks) != 1 || cfg.RoutineChecks[0] != "go test ./..." {
 		t.Fatalf("expected auto-suggested go test ./..., got %v", cfg.RoutineChecks)
+	}
+	if len(cfg.RoleModels["planner"]) != 2 || cfg.RoleModels["planner"][0].Model != "gemini-4-neon" || cfg.RoleModels["planner"][1].Model != "opencode-go/glm-5.4" {
+		t.Fatalf("unexpected planner RoleModels (expected primary + fallback): %+v", cfg.RoleModels["planner"])
 	}
 	if len(cfg.RoleModels["builder"]) != 1 || cfg.RoleModels["builder"][0].Model != "gpt-6.3-astra" || cfg.RoleModels["builder"][0].Effort != "high" {
 		t.Fatalf("unexpected builder RoleModels: %+v", cfg.RoleModels["builder"])
@@ -209,5 +218,52 @@ func TestWizardMultiRepoWithOpenCodeAndServiceRegistration(t *testing.T) {
 	}
 	if cfg.Runtime != "opencode" || cfg.RuntimeModels["builder"] != "opencode-go/glm-5.4" || cfg.RuntimeModels["reviewer"] != "opencode-go/deepseek-v4-pro" {
 		t.Fatalf("unexpected CLI runtime_models config: %+v", cfg)
+	}
+}
+
+func TestWizardOrcaManualEntryRequiresAgentPrefixAndDeduplicates(t *testing.T) {
+	dir := initRepo(t, filepath.Join(t.TempDir(), "manual-orca"), map[string]string{"go.mod": "module demo\ngo 1.24\n"})
+	input := strings.Join([]string{
+		"",              // target
+		"1",             // single-repo
+		"1",             // minimal
+		"2",             // orca
+		"y",             // configure models
+		"missing-agent", // rejected for orca (lacks agent:)
+		"codex:gpt-5.4", // accepted for planner
+		"y",             // add fallback
+		"codex:gpt-5.4", // duplicate -> ignored
+		"",              // done planner
+		"",              // skip builder
+		"",              // skip reviewer
+		"",              // skip researcher
+		"n",             // hooks
+		"1",             // fresh auto
+		"1",             // fs_observation workspace
+		"-",             // skip routine checks
+		"n",             // custom git
+		"n",             // auto-commit
+		"y",             // confirm
+		"",
+	}, "\n")
+
+	var out bytes.Buffer
+	plan, err := Run(context.Background(), Options{
+		Target: dir,
+		In:     strings.NewReader(input),
+		Out:    &out,
+		Err:    &out,
+		DiscoverModels: func(context.Context, string) ([]agentrt.DiscoveredModel, string) {
+			return nil, "unavailable"
+		},
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "orca", Available: true, Active: true}}, "orca", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("wizard failed: %v\n%s", err, out.String())
+	}
+	if len(plan.RoleModels["planner"]) != 1 || plan.RoleModels["planner"][0].Agent != "codex" || plan.RoleModels["planner"][0].Model != "gpt-5.4" {
+		t.Fatalf("expected single deduplicated codex/gpt-5.4 for planner, got %+v", plan.RoleModels["planner"])
 	}
 }

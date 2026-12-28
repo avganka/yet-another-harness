@@ -37,22 +37,25 @@ func TestParseOrcaAndOpenCodeModels(t *testing.T) {
 	}
 }
 
-func TestRoleModelsConfigTakesPriorityOverDefaults(t *testing.T) {
+func TestRoleModelsConfigUsedStrictlyWithoutHardcodedDefaults(t *testing.T) {
 	cfg := core.DefaultGateConfig()
 	cfg.RoleModels = map[string][]core.RoleModelConfig{
 		"builder": {
 			{Agent: "antigravity", Model: "claude-sonnet-5-5", Effort: "high"},
+			{Agent: "codex", Model: "gpt-custom", Effort: "medium"},
 		},
 	}
 	cands, err := role.SelectCandidates("builder", map[string]bool{"antigravity": true, "codex": true, "opencode": true}, nil, nil, nil, 0, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(cands) != 2 {
+		t.Fatalf("expected strictly the 2 user-configured models (no hardcoded defaults), got %+v", cands)
+	}
 	if cands[0].Agent != "antigravity" || cands[0].Model != "claude-sonnet-5-5" || cands[0].Effort != "high" {
 		t.Fatalf("expected user-configured builder model first, got %+v", cands[0])
 	}
-	// Fallback models from DefaultModels should still follow after user's choice!
-	if len(cands) < 3 {
-		t.Fatalf("expected fallback chain preserved after custom model, got %+v", cands)
+	if cands[1].Agent != "codex" || cands[1].Model != "gpt-custom" || cands[1].Effort != "medium" {
+		t.Fatalf("expected user-configured fallback model second, got %+v", cands[1])
 	}
 }

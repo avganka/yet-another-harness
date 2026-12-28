@@ -14,7 +14,6 @@ import (
 	"yah/internal/agentrt"
 	"yah/internal/core"
 	"yah/internal/installer"
-	"yah/internal/role"
 	"yah/internal/workspace"
 )
 
@@ -352,7 +351,12 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	if effectiveRT == "manual" {
 		fmt.Fprintln(u.out, u.dim("Для рантайма manual модели задаются непосредственно в вашей IDE/агенте — шаг пропущен."))
 	} else {
-		configureModels, err := u.askYesNo("Выбрать модели для каждой роли из живого списка установленных провайдеров?", false)
+		askDefaultYes := effectiveRT == "orca"
+		promptText := "Выбрать модели для каждой роли из живого списка установленных провайдеров?"
+		if effectiveRT == "orca" {
+			fmt.Fprintln(u.out, u.dim("Встроенных дефолтов моделей нет — для Orca нужно указать агентов и модели в role_models (можно несколько на роль для фолбэка)."))
+		}
+		configureModels, err := u.askYesNo(promptText, askDefaultYes)
 		if err != nil {
 			return nil, err
 		}
@@ -372,18 +376,47 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 			}
 			for _, r := range rolesOrder {
 				defLabel := defaultModelLabel(r.id, effectiveRT)
-				picked, err := u.pickModelForRole(r.id, r.desc, defLabel, discovered)
-				if err != nil {
-					return nil, err
-				}
-				if picked == nil {
-					continue
-				}
 				if effectiveRT == "orca" {
-					plan.RoleModels[r.id] = []core.RoleModelConfig{
-						{Agent: picked.Agent, Model: picked.ID, Effort: picked.DefaultEffort},
+					for {
+						picked, err := u.pickModelForRole(r.id, r.desc, defLabel, discovered, true)
+						if err != nil {
+							return nil, err
+						}
+						if picked == nil {
+							break
+						}
+						dup := false
+						for _, existing := range plan.RoleModels[r.id] {
+							if strings.EqualFold(existing.Agent, picked.Agent) && existing.Model == picked.ID {
+								dup = true
+								break
+							}
+						}
+						if dup {
+							fmt.Fprintln(u.out, u.yellow("  Эта пара агент/модель уже добавлена для роли "+r.id+"."))
+						} else {
+							plan.RoleModels[r.id] = append(plan.RoleModels[r.id], core.RoleModelConfig{
+								Agent:  picked.Agent,
+								Model:  picked.ID,
+								Effort: picked.DefaultEffort,
+							})
+						}
+						more, err := u.askYesNo(fmt.Sprintf("  Добавить резервную модель (фолбэк) для %s?", r.id), false)
+						if err != nil {
+							return nil, err
+						}
+						if !more {
+							break
+						}
 					}
 				} else {
+					picked, err := u.pickModelForRole(r.id, r.desc, defLabel, discovered, false)
+					if err != nil {
+						return nil, err
+					}
+					if picked == nil {
+						continue
+					}
 					plan.RuntimeModels[r.id] = picked.ID
 				}
 			}
@@ -448,14 +481,12 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	}
 	if customGit {
 		plan.Git = map[string]any{}
-		if !plan.WorkspaceMode {
-			branch, err := u.readLine("Основная ветка [main]: ")
-			if err != nil {
-				return nil, err
-			}
-			if branch != "" {
-				plan.Git["default_branch"] = branch
-			}
+		branch, err := u.readLine("Основная ветка [main]: ")
+		if err != nil {
+			return nil, err
+		}
+		if branch != "" {
+			plan.Git["default_branch"] = branch
 		}
 		ticket, err := u.askYesNo("Требовать ID вида PROJ-123 в ветке и коммитах?", false)
 		if err != nil {
@@ -528,14 +559,29 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	return plan, nil
 }
 
-func (u *ui) pickModelForRole(roleID, roleDesc, defLabel string, all []agentrt.DiscoveredModel) (*agentrt.DiscoveredModel, error) {
-	fmt.Fprintf(u.out, "\n  %s (%s) — по умолчанию: %s\n", u.bold(roleID), u.dim(roleDesc), u.cyan(defLabel))
+func (u *ui) pickModelForRole(roleID, roleDesc, defLabel string, all []agentrt.DiscoveredModel, isOrca bool) (*agentrt.DiscoveredModel, error) {
+	if isOrca {
+		fmt.Fprintf(u.out, "\n  %s (%s) — %s\n", u.bold(roleID), u.dim(roleDesc), u.cyan(defLabel))
+	} else {
+		fmt.Fprintf(u.out, "\n  %s (%s) — по умолчанию: %s\n", u.bold(roleID), u.dim(roleDesc), u.cyan(defLabel))
+	}
 	if len(all) == 0 {
-		raw, err := u.readLine("  Введи ID модели (или Enter для дефолта): ")
-		if err != nil || raw == "" {
-			return nil, err
+		for {
+			prompt := "  Введи ID модели (или Enter для дефолта): "
+			if isOrca {
+				prompt = "  Введи agent:model (например codex:gpt-5.4) или Enter для пропуска: "
+			}
+			raw, err := u.readLine(prompt)
+			if err != nil || raw == "" {
+				return nil, err
+			}
+			parsed := parseCustomModelInput(raw)
+			if isOrca && (parsed == nil || parsed.Agent == "" || parsed.ID == "") {
+				fmt.Fprintln(u.out, u.yellow("  Для Orca нужен формат agent:model (например codex:gpt-5.4)."))
+				continue
+			}
+			return parsed, nil
 		}
-		return parseCustomModelInput(raw), nil
 	}
 
 	filtered := all
@@ -561,7 +607,11 @@ func (u *ui) pickModelForRole(roleID, roleDesc, defLabel string, all []agentrt.D
 			fmt.Fprintf(u.out, "    %s\n", u.dim(fmt.Sprintf("... ещё %d моделей — введи /поиск (например /glm, /claude, /gpt) чтобы отфильтровать", len(filtered)-maxShow)))
 		}
 
-		ans, err := u.readLine("  Номер, /поиск, custom:id или Enter (дефолт): ")
+		prompt := "  Номер, /поиск, custom:id или Enter (дефолт): "
+		if isOrca {
+			prompt = "  Номер, /поиск, custom:agent:model или Enter (пропустить): "
+		}
+		ans, err := u.readLine(prompt)
 		if err != nil {
 			return nil, err
 		}
@@ -584,7 +634,12 @@ func (u *ui) pickModelForRole(roleID, roleDesc, defLabel string, all []agentrt.D
 			continue
 		}
 		if strings.HasPrefix(ans, "custom:") {
-			return parseCustomModelInput(strings.TrimPrefix(ans, "custom:")), nil
+			parsed := parseCustomModelInput(strings.TrimPrefix(ans, "custom:"))
+			if isOrca && (parsed == nil || parsed.Agent == "" || parsed.ID == "") {
+				fmt.Fprintln(u.out, u.yellow("  Для Orca нужен формат custom:agent:model (например custom:codex:gpt-5.4)."))
+				continue
+			}
+			return parsed, nil
 		}
 		if idx, convErr := strconv.Atoi(ans); convErr == nil && idx >= 1 && idx <= len(filtered) {
 			chosen := filtered[idx-1]
@@ -648,17 +703,11 @@ func parseCustomModelInput(raw string) *agentrt.DiscoveredModel {
 	return &agentrt.DiscoveredModel{ID: s, Source: "custom"}
 }
 
-func defaultModelLabel(roleID, rt string) string {
+func defaultModelLabel(_, rt string) string {
 	if rt == "orca" {
-		if cands := role.DefaultModels[roleID]; len(cands) > 0 {
-			c := cands[0]
-			if c.Effort != "" {
-				return fmt.Sprintf("%s/%s (%s)", c.Agent, c.Model, c.Effort)
-			}
-			return fmt.Sprintf("%s/%s", c.Agent, c.Model)
-		}
+		return "не задана — выбери из списка"
 	}
-	return "по умолчанию рантайма " + rt
+	return "по умолчанию CLI " + rt
 }
 
 func suggestRoutineChecks(dir string) []string {

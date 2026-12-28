@@ -643,10 +643,8 @@ func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, e
 		}
 	}
 
-	wsDefaultBranch := "main"
-	if v, ok := raw["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
-		wsDefaultBranch = strings.TrimSpace(v)
-	}
+	// Single source of truth for default_branch: .yah.json (git.default_branch) -> workspace.json -> "main".
+	wsDefaultBranch := workspaceDefaultBranch(resolvedRoot, raw)
 
 	repos := make(map[string]RepoEntry, len(rawRepos))
 	for name, entryVal := range rawRepos {
@@ -665,9 +663,13 @@ func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, e
 		default:
 			return Config{}, fmt.Errorf("Для репозитория «%s» в %s нужен параметр path.", name, ConfigName)
 		}
+		localOverrideBranch := ""
 		if ov, exists := localOverride[name]; exists {
 			switch ovVal := ov.(type) {
 			case map[string]any:
+				if b, ok := ovVal["default_branch"].(string); ok && strings.TrimSpace(b) != "" {
+					localOverrideBranch = strings.TrimSpace(b)
+				}
 				for k, val := range ovVal {
 					entry[k] = val
 				}
@@ -686,9 +688,23 @@ func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, e
 		} else {
 			mainPath = resolveClean(filepath.Join(baseDir, expanded))
 		}
-		defBranch := wsDefaultBranch
-		if v, ok := entry["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
-			defBranch = strings.TrimSpace(v)
+		// Precedence: workspace.local.json override -> <service>/.yah.json (git.default_branch) -> workspace.json entry -> workspace default_branch.
+		defBranch := ""
+		if localOverrideBranch != "" {
+			defBranch = localOverrideBranch
+		}
+		if defBranch == "" {
+			if svcGate, serr := core.LoadGateConfig(mainPath); serr == nil && svcGate.Git != nil {
+				defBranch = strings.TrimSpace(svcGate.Git.DefaultBranch)
+			}
+		}
+		if defBranch == "" {
+			if v, ok := entry["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
+				defBranch = strings.TrimSpace(v)
+			}
+		}
+		if defBranch == "" {
+			defBranch = wsDefaultBranch
 		}
 		kindStr, _ := entry["kind"].(string)
 		kind, err := ValidateRepoKind(kindStr)

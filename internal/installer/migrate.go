@@ -32,7 +32,8 @@ type MigrationOptions struct {
 	ConfigOnly, Prompt, Workspace bool
 }
 
-// The report can be passed to an agent. Never include command bodies or config values.
+// The report can be passed to an agent. Never include raw command bodies,
+// secrets, remote URLs, or unvalidated config values — only allowlisted/validated detections.
 type migrationReport struct {
 	Target           string              `json:"target"`
 	Source           string              `json:"source"`
@@ -42,12 +43,17 @@ type migrationReport struct {
 	Review           map[string][]string `json:"review"`
 	NestedRepos      []string            `json:"nested_repos,omitempty"`
 	NestedReposTotal int                 `json:"nested_repos_total,omitempty"`
+	LegacyConfigs    []string            `json:"legacy_configs,omitempty"`
 	Missing          []string            `json:"missing_setup,omitempty"`
+	Warnings         []string            `json:"warnings,omitempty"`
+	Detected         *migrationDetected  `json:"detected,omitempty"`
+	AgentAnalyze     []string            `json:"agent_analyze,omitempty"`
 	Templates        []fileAction        `json:"templates,omitempty"`
 	Conflicts        []string            `json:"conflicts,omitempty"`
 	ConfigSource     string              `json:"config_source,omitempty"`
 	ConfigTarget     string              `json:"config_target,omitempty"`
 	AddFields        []string            `json:"add_fields,omitempty"`
+	AutoFields       []string            `json:"auto_fields,omitempty"`
 	KeepFields       []string            `json:"keep_target_fields,omitempty"`
 	ManualFields     []string            `json:"manual_fields,omitempty"`
 	Fingerprint      string              `json:"fingerprint,omitempty"`
@@ -110,11 +116,14 @@ func Migrate(opts MigrationOptions, out io.Writer) error {
 		return err
 	}
 	r.NestedRepos, r.NestedReposTotal = findNestedRepos(r.Source)
+	r.LegacyConfigs = findLegacyConfigs(r.Target)
+	workspaceHint := r.hasWorkspaceHint()
+	r.detectProject(workspaceHint)
 	change, err := r.configChange()
 	if err != nil {
 		return err
 	}
-	r.inspectMissing()
+	r.inspectMissing(workspaceHint)
 	if len(r.Conflicts) > 0 {
 		r.Next = "Обсудите конфликты в чате и повторите анализ после их разрешения."
 		if opts.Apply != "" {
@@ -232,29 +241,46 @@ func reviewGroup(name string) string {
 		".aider.conf.yml", ".aiderignore",
 		"skills", "agents", "prompts", "rules", "plugins", "commands", "opencode.json", "opencode.jsonc":
 		return "agents"
-	case ".github", ".husky", ".githooks", "hooks", ".pre-commit-config.yaml", "lefthook.yml",
-		".gitlab-ci.yml", "Makefile", "package.json", "Taskfile.yml", "justfile", "scripts":
+	case ".github", ".husky", ".githooks", "hooks", ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml",
+		".gitlab-ci.yml", ".gitlab", "Makefile", "package.json", "Taskfile.yml", "Taskfile.yaml", "justfile", "Justfile", "scripts",
+		"go.mod", "Cargo.toml", "pyproject.toml", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile",
+		"tsconfig.json", "biome.json", "biome.jsonc", "ruff.toml", ".ruff.toml", "mypy.ini", "pytest.ini", "cliff.toml",
+		"release-please-config.json", "buf.yaml":
 		return "checks"
-	case ".orca-gates.json", ".orca-flow.json", ".yah.json", "workspace.json", ".gitmodules", "workflow", "workflows":
+	case ".orca-gates.json", ".orca-flow.json", ".agent-flow.json", ".yah.json", ".yah", ".worktreeinclude",
+		"workspace.json", ".gitmodules", "workflow", "workflows":
 		return "workflow"
-	case "docs", "adr", "adrs", "decisions", "architecture", "rfcs", "specs":
+	case "docs", "adr", "adrs", "decisions", "architecture", "rfcs", "specs", "README.md":
 		return "docs"
 	}
-	if strings.Contains(strings.ToLower(name), "harness") {
+	lower := strings.ToLower(name)
+	if strings.Contains(lower, "harness") {
 		return "agents"
+	}
+	if strings.HasPrefix(lower, "commitlint.") || strings.HasPrefix(lower, ".commitlintrc") ||
+		strings.HasPrefix(lower, "eslint.config.") || strings.HasPrefix(lower, ".eslintrc") ||
+		strings.HasPrefix(lower, "release.config.") || strings.HasPrefix(lower, ".releaserc") {
+		return "checks"
 	}
 	return ""
 }
 
-// inspectMissing records standard yah setup items not yet configured in target.
-// Never exposes file contents or config values.
-func (r *migrationReport) inspectMissing() {
-	var missing []string
+func (r *migrationReport) hasWorkspaceHint() bool {
 	existsIn := func(root, rel string) bool {
 		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel)))
 		return err == nil && info.Mode().IsRegular()
 	}
-	exists := func(rel string) bool { return existsIn(r.Target, rel) }
+	return r.Workspace || existsIn(r.Target, ".gitmodules") || existsIn(r.Source, ".gitmodules") || len(r.NestedRepos) > 0
+}
+
+// inspectMissing records standard yah setup items not yet configured in target.
+// Never exposes file contents or config values.
+func (r *migrationReport) inspectMissing(workspaceHint bool) {
+	var missing []string
+	exists := func(rel string) bool {
+		info, err := os.Lstat(filepath.Join(r.Target, filepath.FromSlash(rel)))
+		return err == nil && info.Mode().IsRegular()
+	}
 	if !r.ConfigOnly && exists("AGENTS.md") {
 		if data, err := os.ReadFile(filepath.Join(r.Target, "AGENTS.md")); err == nil {
 			body := string(data)
@@ -269,7 +295,6 @@ func (r *migrationReport) inspectMissing() {
 	if info, err := workspace.DetectRepoKind(r.Target, ""); err == nil && info.IsFrontend && !info.HasDesignDoc {
 		missing = append(missing, "DESIGN.md")
 	}
-	workspaceHint := r.Workspace || exists(".gitmodules") || existsIn(r.Source, ".gitmodules") || len(r.NestedRepos) > 0
 	if !r.ConfigOnly && !workspace.IsWorkspace(r.Target) && workspaceHint {
 		missing = append(missing, "workspace.json")
 	}
@@ -280,12 +305,20 @@ func (r *migrationReport) inspectMissing() {
 		if !r.ConfigOnly && !targetConfigHasKey(r.Target, "runtime") {
 			missing = append(missing, "runtime")
 		}
+		effectiveRT := strings.ToLower(strings.TrimSpace(cfg.Runtime))
+		if (effectiveRT == "" || effectiveRT == "auto") && r.Detected != nil {
+			effectiveRT = r.Detected.Runtime
+		}
+		if !r.ConfigOnly && effectiveRT == "orca" && !targetConfigHasKey(r.Target, "role_models") &&
+			!slices.Contains(r.AddFields, "role_models") && !slices.Contains(r.AutoFields, "role_models") {
+			missing = append(missing, "role_models")
+		}
 		if !r.ConfigOnly && !cfg.HasGitPolicy() {
 			missing = append(missing, "git_policy")
 		}
 	}
 	if !r.ConfigOnly {
-		if isGit, installed := guardrails.HooksInstalledNoGit(r.Target); isGit && !installed {
+		if isGit, installed, _ := guardrails.InspectHooksNoGit(r.Target); isGit && !installed {
 			missing = append(missing, "git_hooks")
 		}
 	}
@@ -388,58 +421,211 @@ func (r *migrationReport) configChange() (configEdit, error) {
 			return edit, err
 		}
 	}
-	if src == "" || (r.Source == r.Target && src == dst) {
-		return edit, nil
-	}
-	if dst == "" {
-		dst = ".yah.json"
-		mode = 0o644
-	}
-	r.ConfigSource, r.ConfigTarget = src, dst
-	edit.mode = mode
-	var source map[string]json.RawMessage
+
 	target := map[string]json.RawMessage{}
-	additions := map[string]json.RawMessage{}
-	if json.Unmarshal(raw, &source) != nil || source == nil {
-		return edit, fmt.Errorf("%s: нужен объект JSON", src)
-	}
 	if existing != nil && (json.Unmarshal(existing, &target) != nil || target == nil) {
 		return edit, fmt.Errorf("%s: нужен объект JSON", dst)
 	}
 	// encoding/json matches struct field names case-insensitively.
 	present := map[string]bool{}
+	targetKeyByLower := map[string]string{}
 	for key := range target {
-		present[strings.ToLower(key)] = true
+		low := strings.ToLower(key)
+		present[low] = true
+		targetKeyByLower[low] = key
 	}
-	for key, value := range source {
-		if present[strings.ToLower(key)] {
-			r.KeepFields = append(r.KeepFields, key)
-			continue
+
+	additions := map[string]json.RawMessage{}
+	addedKeyByLower := map[string]string{}
+	hasLegacySource := src != "" && !(r.Source == r.Target && src == dst)
+	if hasLegacySource {
+		r.ConfigSource = src
+		var source map[string]json.RawMessage
+		if json.Unmarshal(raw, &source) != nil || source == nil {
+			return edit, fmt.Errorf("%s: нужен объект JSON", src)
 		}
-		if !compatible(key, value) {
-			r.ManualFields = append(r.ManualFields, key)
-			continue
+		for key, value := range source {
+			low := strings.ToLower(key)
+			if present[low] {
+				r.KeepFields = append(r.KeepFields, key)
+				continue
+			}
+			if !compatible(key, value) {
+				r.ManualFields = append(r.ManualFields, key)
+				continue
+			}
+			r.AddFields = append(r.AddFields, key)
+			additions[key] = value
+			addedKeyByLower[low] = key
+			present[low] = true
 		}
-		r.AddFields = append(r.AddFields, key)
-		additions[key] = value
+		sort.Strings(r.AddFields)
+		sort.Strings(r.KeepFields)
+		sort.Strings(r.ManualFields)
 	}
-	sort.Strings(r.AddFields)
-	sort.Strings(r.KeepFields)
-	sort.Strings(r.ManualFields)
-	if len(r.AddFields) > 0 {
-		data, err := marshalJSONNoEscapeIndent(additions)
-		if err != nil {
-			return edit, err
+
+	// Auto-populate missing fields from static project detection (lower priority than target & legacy source).
+	gitModifiedExisting := false
+	var updatedExistingGit json.RawMessage
+	if r.Detected != nil {
+		addAuto := func(key string, val any) {
+			low := strings.ToLower(key)
+			if present[low] {
+				return
+			}
+			b, merr := marshalJSONNoEscape(val)
+			if merr != nil {
+				return
+			}
+			additions[key] = json.RawMessage(b)
+			present[low] = true
+			r.AutoFields = append(r.AutoFields, key)
 		}
-		// Keep the original keys, order, formatting and opaque extension data.
-		if len(target) > 0 {
-			body := bytes.TrimSpace(existing)
-			prefix := bytes.TrimRight(body[:len(body)-1], " \t\n\r")
-			data = bytes.Join([][]byte{prefix, data[1:]}, []byte(","))
+		if len(r.Detected.Packs) > 0 {
+			addAuto("packs", r.Detected.Packs)
+		}
+		if len(r.Detected.RoutineChecks) > 0 {
+			addAuto("routine_checks", r.Detected.RoutineChecks)
+		}
+		if r.Detected.TimeoutSeconds > 0 {
+			addAuto("timeout_seconds", r.Detected.TimeoutSeconds)
+		}
+		if r.Detected.PreviewCommand != "" {
+			addAuto("preview_command", r.Detected.PreviewCommand)
+		}
+		if r.Detected.PreviewURL != "" {
+			addAuto("preview_url", r.Detected.PreviewURL)
+		}
+		if r.Detected.PreviewTimeout > 0 {
+			addAuto("preview_ready_timeout", r.Detected.PreviewTimeout)
+		}
+		if !r.ConfigOnly {
+			if r.Detected.Runtime != "" {
+				addAuto("runtime", r.Detected.Runtime)
+			}
+			if len(r.Detected.RoleModels) > 0 {
+				addAuto("role_models", r.Detected.RoleModels)
+			}
+			if r.Detected.FreshBuilder != "" {
+				addAuto("fresh_builder_on_fix", r.Detected.FreshBuilder)
+			}
+			if r.Detected.FSObservation != "" {
+				addAuto("fs_observation", r.Detected.FSObservation)
+			}
+			if r.Detected.Git != nil {
+				if !present["git"] {
+					addAuto("git", r.Detected.Git)
+				} else if existingGitKey, ok := targetKeyByLower["git"]; ok {
+					// Merge only missing sub-fields into existing target["git"], never overwriting existing values.
+					mergedRaw, addedSubKeys := mergeDetectedGit(target[existingGitKey], r.Detected.Git)
+					if len(addedSubKeys) > 0 {
+						updatedExistingGit = mergedRaw
+						gitModifiedExisting = true
+						for _, sk := range addedSubKeys {
+							r.AutoFields = append(r.AutoFields, "git."+sk)
+						}
+					}
+				} else if addedGitKey, ok := addedKeyByLower["git"]; ok {
+					// Legacy config provided a partial git object; enrich its missing sub-fields with detected git.
+					mergedRaw, addedSubKeys := mergeDetectedGit(additions[addedGitKey], r.Detected.Git)
+					if len(addedSubKeys) > 0 {
+						additions[addedGitKey] = mergedRaw
+						for _, sk := range addedSubKeys {
+							r.AutoFields = append(r.AutoFields, "git."+sk)
+						}
+					}
+				}
+			}
+		}
+		sort.Strings(r.AutoFields)
+	}
+
+	if hasLegacySource || len(additions) > 0 || gitModifiedExisting {
+		if dst == "" {
+			dst = ".yah.json"
+			mode = 0o644
+		}
+		r.ConfigTarget = dst
+		edit.mode = mode
+	}
+
+	if len(additions) > 0 || gitModifiedExisting {
+		var data []byte
+		if gitModifiedExisting {
+			merged := make(map[string]json.RawMessage, len(target)+len(additions))
+			for k, v := range target {
+				merged[k] = v
+			}
+			merged[targetKeyByLower["git"]] = updatedExistingGit
+			for k, v := range additions {
+				merged[k] = v
+			}
+			data, err = marshalJSONNoEscapeIndent(merged)
+			if err != nil {
+				return edit, err
+			}
+		} else {
+			data, err = marshalJSONNoEscapeIndent(additions)
+			if err != nil {
+				return edit, err
+			}
+			// Keep the original keys, order, formatting and opaque extension data.
+			if len(target) > 0 {
+				body := bytes.TrimSpace(existing)
+				prefix := bytes.TrimRight(body[:len(body)-1], " \t\n\r")
+				data = bytes.Join([][]byte{prefix, data[1:]}, []byte(","))
+			}
 		}
 		edit.data = append(data, '\n')
+		edit.digest += core.BytesDigest(edit.data)
 	}
 	return edit, nil
+}
+
+func mergeDetectedGit(existingRaw json.RawMessage, det *detectedGit) (json.RawMessage, []string) {
+	var cur map[string]json.RawMessage
+	if json.Unmarshal(existingRaw, &cur) != nil || cur == nil {
+		return nil, nil
+	}
+	detBytes, err := marshalJSONNoEscape(det)
+	if err != nil {
+		return nil, nil
+	}
+	var detMap map[string]json.RawMessage
+	if json.Unmarshal(detBytes, &detMap) != nil || len(detMap) == 0 {
+		return nil, nil
+	}
+	present := map[string]bool{}
+	for k := range cur {
+		present[strings.ToLower(k)] = true
+	}
+	var added []string
+	for k, v := range detMap {
+		if present[strings.ToLower(k)] {
+			continue
+		}
+		cur[k] = v
+		added = append(added, k)
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	sort.Strings(added)
+	out, err := marshalJSONNoEscape(cur)
+	if err != nil {
+		return nil, nil
+	}
+	return json.RawMessage(out), added
+}
+
+func marshalJSONNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func marshalJSONNoEscapeIndent(v any) ([]byte, error) {
@@ -475,6 +661,80 @@ func compatible(key string, raw json.RawMessage) bool {
 	case "preview_url", "preview_command":
 		var s string
 		return json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != ""
+	case "packs":
+		var packs []string
+		if json.Unmarshal(raw, &packs) != nil {
+			return false
+		}
+		_, err := core.NormalizePacks(packs, true)
+		return err == nil
+	case "fresh_builder_on_fix":
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "auto", "always", "never":
+			return true
+		}
+		return false
+	case "fs_observation":
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "workspace", "always", "off":
+			return true
+		}
+		return false
+	case "runtime":
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "auto", "orca", "opencode", "codex", "claude", "manual":
+			return true
+		}
+		return false
+	case "runtime_models":
+		var m map[string]string
+		if json.Unmarshal(raw, &m) != nil || m == nil {
+			return false
+		}
+		for k, v := range m {
+			if !core.ValidRole(k) || strings.TrimSpace(v) == "" {
+				return false
+			}
+		}
+		return true
+	case "role_models":
+		var m map[string][]core.RoleModelConfig
+		if json.Unmarshal(raw, &m) != nil || m == nil {
+			return false
+		}
+		for k, list := range m {
+			if !core.ValidRole(k) || len(list) == 0 {
+				return false
+			}
+			for _, item := range list {
+				if strings.TrimSpace(item.Agent) == "" || strings.TrimSpace(item.Model) == "" {
+					return false
+				}
+			}
+		}
+		return true
+	case "git":
+		var probe map[string]json.RawMessage
+		if json.Unmarshal(raw, &probe) != nil || probe == nil {
+			return false
+		}
+		var gitCfg core.GitConfig
+		if json.Unmarshal(raw, &gitCfg) != nil {
+			return false
+		}
+		return gitCfg.Validate() == nil
 	}
 	return false
 }

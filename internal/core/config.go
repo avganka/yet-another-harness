@@ -343,8 +343,8 @@ func RenderMessageTemplate(tmpl string, vars map[string]string) string {
 // all supported .yah.json fields, defaults, and allowed enum values.
 func ConfigSchema() map[string]any {
 	return map[string]any{
-		"config_files": []string{".yah.json", "docs/agent-workflow/config.json"},
-		"multi_repo_note": "В multi-repo workspace поле git.default_branch не дублируется в .yah.json — ветки интеграции (workspace и каждого сервиса) задаются только в workspace.json.",
+		"config_files":    []string{".yah.json", "docs/agent-workflow/config.json"},
+		"multi_repo_note": "Единый источник правды для default_branch и git-политики — .yah.json (в single-repo и в корне multi-repo; сервис наследует git.default_branch из корневого .yah.json и может переопределить его в своём <service>/.yah.json). Поле default_branch в workspace.json остаётся только как legacy-фолбэк.",
 		"fields": map[string]any{
 			"runtime": map[string]any{
 				"type":    "string",
@@ -404,7 +404,7 @@ func ConfigSchema() map[string]any {
 				"default_branch": map[string]any{
 					"type":        "string",
 					"default":     "main",
-					"description": "Основная ветка в single-repo (в multi-repo задаётся в workspace.json).",
+					"description": "Основная ветка интеграции (единый источник правды в .yah.json как для single-repo, так и для multi-repo; сервис наследует значение корня и при отличии переопределяет в своём .yah.json).",
 				},
 				"protected_branches": map[string]any{
 					"type":        "string[]",
@@ -515,6 +515,15 @@ func ConfigSchema() map[string]any {
 			},
 		},
 	}
+}
+
+// ValidRole reports whether role is one of the 4 built-in workflow roles.
+func ValidRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "researcher", "planner", "builder", "reviewer":
+		return true
+	}
+	return false
 }
 
 // DefaultGateConfig returns the default harness configuration.

@@ -200,3 +200,98 @@ func TestMigrationManualRuntimeUsesConversationOpener(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHelpFlagsHaveNoSideEffects(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	_, _ = git.Run(ctx, dir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "workspace.json"), []byte(`{"repos_dir":"repos","repos":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// workspace sync --help must NOT create docs/workspace-services.md.
+	if err := cmdWorkspace(ctx, []string{"sync", "--help"}); err != nil {
+		t.Fatalf("workspace sync --help failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs", "workspace-services.md")); !os.IsNotExist(err) {
+		t.Fatal("workspace sync --help produced side effects")
+	}
+
+	// gates install-hooks --help must NOT install hooks.
+	if err := cmdGates(ctx, []string{"install-hooks", "--help"}); err != nil {
+		t.Fatalf("gates install-hooks --help failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "hooks", "pre-commit")); !os.IsNotExist(err) {
+		t.Fatal("gates install-hooks --help produced side effects")
+	}
+
+	// install --help must NOT create files.
+	installDir := t.TempDir()
+	if err := cmdInstall(ctx, []string{installDir, "--help"}); err != nil {
+		t.Fatalf("install --help failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatal("install --help produced side effects")
+	}
+
+	// migrate / sync / update handle --help early even after unknown flags.
+	if err := cmdMigrate(ctx, []string{"--unknown-flag", "--help"}); err != nil {
+		t.Fatalf("migrate --help failed: %v", err)
+	}
+	if err := cmdSync(ctx, []string{"--unknown-flag", "--help"}); err != nil {
+		t.Fatalf("sync --help failed: %v", err)
+	}
+	if err := cmdUpdate(ctx, []string{"--unknown-flag", "--help"}); err != nil {
+		t.Fatalf("update --help failed: %v", err)
+	}
+}
+
+func TestConfigSchemaAndGatesCheckDefaultHeadAndNonInteractiveInstall(t *testing.T) {
+	if err := cmdConfig([]string{"schema"}); err != nil {
+		t.Fatalf("config schema failed: %v", err)
+	}
+	if err := cmdConfig([]string{"defaults"}); err != nil {
+		t.Fatalf("config defaults failed: %v", err)
+	}
+	if err := cmdConfig([]string{"--help"}); err != nil {
+		t.Fatalf("config --help failed: %v", err)
+	}
+
+	// yah install TMPDIR --no-commit --yes works cleanly without hanging.
+	installDir := t.TempDir()
+	if err := cmdInstall(context.Background(), []string{installDir, "--no-commit", "--yes", "--profile", "minimal"}); err != nil {
+		t.Fatalf("install --yes failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installDir, "AGENTS.md")); err != nil {
+		t.Fatalf("expected AGENTS.md installed: %v", err)
+	}
+
+	// yah gates check with 0 args defaults to HEAD and passes.
+	repoDir := t.TempDir()
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := git.Run(ctx, repoDir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, repoDir, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, repoDir, "commit", "-m", "init"); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repoDir)
+	if err := cmdGates(ctx, []string{"check"}); err != nil {
+		t.Fatalf("gates check with default HEAD failed: %v", err)
+	}
+}
