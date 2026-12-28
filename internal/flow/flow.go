@@ -30,6 +30,8 @@ type Options struct {
 	Slug       string
 	Action     string
 	Arg        string
+	Reason     string // optional reason for `dismiss`
+	Clear      bool   // clear dismissed list for `dismiss --clear`
 	FreshMode  string // "", "fresh", "reuse"
 	BinaryName string // defaults to "agent-flow"
 	// DispatchFn overrides in-process role.Launch (useful in unit tests).
@@ -269,6 +271,8 @@ func transitionLocked(
 
 	if action == "cancel" {
 		state.Token = ""
+		state.SnapshotTrees = nil
+		state.ManualEdits = nil
 		if err := save("cancelled"); err != nil {
 			return nil, err
 		}
@@ -278,6 +282,10 @@ func transitionLocked(
 		_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, ev)
 		flushWarnings(hctx, ev)
 		return nil, nil
+	}
+
+	if action == "dismiss" {
+		return nil, handleDismiss(opts, stage, state, save, printJSON)
 	}
 
 	if action != "build" {
@@ -474,6 +482,10 @@ func handleCompletion(
 
 	state.Token = ""
 	state.ZoneDigests = nil
+	if action == "blocked" {
+		state.SnapshotTrees = nil
+		state.ManualEdits = nil
+	}
 	if err := save(nextEvent); err != nil {
 		return err
 	}
@@ -518,9 +530,11 @@ func plannerStageGuidance(slug, stage string, syncDone, repeatedRejection bool) 
 		if repeatedRejection {
 			return "Инструкция этапа changes: прочитай review.md и покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md. " +
 				"Повторный отказ по тем же замечаниям (repeated_rejection: true) — не запускай FLOW fix автоматически, " +
-				"разбери с пользователем корневую причину (спека/интерфейс/дизайн) и только после решения продолжай."
+				"разбери с пользователем корневую причину (спека/интерфейс/дизайн). Спорные замечания, от которых отказались, " +
+				"зафиксируй через FLOW dismiss \"<замечание>\" --reason \"<причина>\", чтобы Reviewer не поднимал их повторно, и только после решения продолжай."
 		}
 		return "Инструкция этапа changes: прочитай review.md и покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md. " +
+			"Если пользователь решил оставить спорное замечание как есть, зафиксируй его через FLOW dismiss \"<замечание>\" --reason \"<причина>\". " +
 			"Запусти FLOW fix (на 2-м и 3-м раунде agent-flow по умолчанию открывает чистую сессию Builder с компактным handoff; " +
 			"для ручного управления используй FLOW fix --fresh или FLOW fix --reuse). Максимум 3 цикла, не запускай FLOW build для обхода лимита."
 	case "fixed":
@@ -821,6 +835,9 @@ func handleDispatch(
 		state.SyncStrategy = ""
 		state.SyncBaseRepos = nil
 		state.LastReviewIssues = nil
+		state.DismissedReviewIssues = nil
+		state.SnapshotTrees = nil
+		state.ManualEdits = nil
 		state.RepeatedRejection = false
 	}
 	token, err := randomHex(12)
@@ -962,4 +979,74 @@ func copyStringMap(src map[string]string) map[string]string {
 		out[k] = src[k]
 	}
 	return out
+}
+
+func handleDismiss(
+	opts Options,
+	stage string,
+	state *core.FlowState,
+	save func(string) error,
+	printJSON func(any),
+) error {
+	if opts.Clear {
+		state.DismissedReviewIssues = nil
+		if err := save(stage); err != nil {
+			return err
+		}
+		printJSON(map[string]any{"dismissed_review_issues": []core.DismissedIssue{}})
+		return nil
+	}
+	issue := strings.TrimSpace(opts.Arg)
+	if issue == "" {
+		list := state.DismissedReviewIssues
+		if list == nil {
+			list = []core.DismissedIssue{}
+		}
+		printJSON(map[string]any{"dismissed_review_issues": list})
+		return nil
+	}
+	reason := strings.TrimSpace(opts.Reason)
+	key := core.NormalizeReviewIssue(issue)
+	if key == "" {
+		return errors.New("Укажи текст замечания для dismiss.")
+	}
+	updated := false
+	for i := range state.DismissedReviewIssues {
+		if core.ReviewIssueMatches(core.NormalizeReviewIssue(state.DismissedReviewIssues[i].Issue), key) {
+			state.DismissedReviewIssues[i].Issue = issue
+			if reason != "" {
+				state.DismissedReviewIssues[i].Reason = reason
+			}
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		state.DismissedReviewIssues = append(state.DismissedReviewIssues, core.DismissedIssue{
+			Issue:  issue,
+			Reason: reason,
+		})
+	}
+	// Remove matching entries from LastReviewIssues; clear RepeatedRejection if an active issue was dismissed.
+	removedAny := false
+	if len(state.LastReviewIssues) > 0 {
+		filtered := state.LastReviewIssues[:0]
+		for _, prev := range state.LastReviewIssues {
+			prevKey := core.NormalizeReviewIssue(prev)
+			if core.ReviewIssueMatches(prevKey, key) {
+				removedAny = true
+				continue
+			}
+			filtered = append(filtered, prev)
+		}
+		state.LastReviewIssues = filtered
+	}
+	if removedAny || len(state.LastReviewIssues) == 0 {
+		state.RepeatedRejection = false
+	}
+	if err := save(stage); err != nil {
+		return err
+	}
+	printJSON(map[string]any{"dismissed_review_issues": state.DismissedReviewIssues})
+	return nil
 }

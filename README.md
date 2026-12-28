@@ -9,6 +9,9 @@
 - **Контроль `fs-observation`:** в multi-repo (или везде при `"fs_observation": "always"`) проверяет наличие и реальность путей в разделе `## Проверенные файлы и контракты` в `implementation.md`.
 - **Language-agnostic проектные shell-хуки:** внешние скрипты на любом языке (bash, Go, Python, Node, Rust) подключаются в `.agent-flow.json` с JSON-событием в `stdin`, exit code и опциональным JSON в `stdout` (`{"warnings": [...], "prompt_append": "..."}`).
 - **Role-aware git-гардрейлы:** чистый `bash` `pre-commit` (~5 мс) блокирует прямые коммиты в защищённые ветки (`main`/`master`/`default_branch`) **и** любые коммиты во время активного этапа `reviewing` (`AGENT_FLOW_ALLOW_MAIN_COMMIT=1` / `AGENT_FLOW_ALLOW_REVIEW_COMMIT=1` / `AGENT_FLOW_ALLOW_PUSH=1`).
+- **`EditGuard` на приватном `git index` (`write-tree`):** отслеживает ручные правки пользователя между этапами по всему `RepoScope` без изменения ветки, staging area или stash и передаёт агенту в `PromptDynamic` заметку «учитывай и не откатывай».
+- **Реестр `dismissed` замечаний (`FLOW dismiss`):** позволяет пометить спорное замечание ревью как принятое к сведению — оно исключается из `RepeatedRejection` и передаётся в `PromptDynamic` для Reviewer (не поднимать повторно) и Builder на `fixing` (не исправлять).
+- **`.worktreeinclude` и `agent-flow dump`:** автоматический перенос локальных некоммитимых файлов (`.env.local`, `local.properties`, `*.keystore`) в новые worktree с безопасной очисткой нетронутых копий + 1-командный сбор диагностического `.tar.gz` архива с 3-слойным маскированием секретов (`core.Redact`).
 
 ## Установка
 
@@ -65,15 +68,16 @@ agent-flow migrate
 
 | Подкоманда | Назначение |
 |---|---|
-| `agent-flow flow <slug> <action> [arg] [--fresh\|--reuse] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
+| `agent-flow flow <slug> <action> [arg] [--fresh\|--reuse] [--reason ...] [--clear] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `dismiss`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
 | `agent-flow role <role> <slug> [флаги] [--runtime ...]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`) в активном рантайме |
-| `agent-flow worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`) |
+| `agent-flow worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`, с автокопированием локальных файлов по `.worktreeinclude`) |
 | `agent-flow runtime [--runtime ...]` | Показывает активный рантайм, установленные адаптеры и матрицу `Capabilities` |
 | `agent-flow gates install-hooks [--only-current] \| check <base> [end]` | Установка bash git-гардрейлов и ручной прогон гейтов |
 | `agent-flow workspace init \| register \| unregister \| sync \| list \| status \| find \| info \| grep \| read \| ls \| fetch \| mount \| migrate ...` | Управление multi-repo контейнером (`workspace.json`) и чистое реалтайм-чтение/разведка (100+ репо, без зависимости от грязного `MainPath`) |
 | `agent-flow preview start \| stop \| status \| serve ...` | Локальный dev-сервер (плюс встроенный HTTP-сервер статики) и вкладка Orca Browser |
 | `agent-flow ask [--confirm spec\|review\|sync\|finish] ...` | Системный диалог macOS при отсутствии встроенной формы |
 | `agent-flow slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
+| `agent-flow dump <slug> [--with-artifacts] [-o path]` | Сбор диагностического `.tar.gz` архива фичи с автоматическим маскированием секретов |
 | `agent-flow install [target] [-i] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям (или интерактивный мастер с `-i`) |
 | `agent-flow migrate` | Открыть чат с помощником по миграции |
 | `agent-flow setup [target]` | Интерактивный мастер: single/multi-repo, профиль, рантайм, живой выбор моделей и `effort` по ролям, политики, `.agent-flow.json` |
@@ -81,7 +85,7 @@ agent-flow migrate
 
 ## Рантаймы (`--runtime`): Orca, OpenCode CLI, Codex CLI, Claude Code CLI и Manual
 
-Базовое ядро (`flow`, `RepoScope`, все 12 DI-плагинов, Prompt Cache, `fresh-context`, `fs-observation`, гейты и `finish`) **не зависит от Orca**. Уникальные возможности каждой среды изолированы в её адаптере [internal/agentrt](internal/agentrt/resolve.go) через декларацию `Capabilities`:
+Базовое ядро (`flow`, `RepoScope`, все 13 DI-плагинов, Prompt Cache, `fresh-context`, `fs-observation`, `editguard`, гейты и `finish`) **не зависит от Orca**. Уникальные возможности каждой среды изолированы в её адаптере [internal/agentrt](internal/agentrt/resolve.go) через декларацию `Capabilities`:
 
 | Рантайм | Worktree | Запуск ролей (`Builder`/`Reviewer`) | Превью | Уникальные плюсы (только в этом рантайме) |
 |---|---|---|---|---|
@@ -264,28 +268,45 @@ agent-flow workspace ls svc-orders api
 agent-flow workspace mount svc-billing --fetch   # опциональное read-only монтирование свежего detached worktree
 ```
 
+## Локальные файлы в worktree, `dismiss` и диагностика
+
+* **`.worktreeinclude`** в корне репозитория (синтаксис `.gitignore`, включая `!`-отрицания) перечисляет локальные некоммитимые файлы (`.env.local`, `local.properties`, `*.keystore`), которые автоматически копируются в каждый новый worktree без перезаписи существующих. При `FLOW cleanup` нетронутые копии удаляются автоматически, а отредактированные пользователем файлы сохраняются с предупреждением.
+* **Отклонение спорных замечаний ревью (`dismiss`):**
+  ```bash
+  agent-flow flow <slug> dismiss "Вынести helper в отдельный пакет" --reason "оставляем ради простоты"
+  agent-flow flow <slug> dismiss          # показать список в JSON
+  agent-flow flow <slug> dismiss --clear  # очистить список
+  ```
+* **Диагностический архив (`dump`):**
+  ```bash
+  agent-flow dump <slug> [--with-artifacts] [-o ./dir]
+  ```
+  Собирает `.tar.gz` (`state.json` без `token`, отфильтрованный `metrics.jsonl`, `agent-flow.json`, `git-info.txt`, сохранённые промпты, preview-логи и опционально `docs/features/<slug>/*.md`). Каждый файл прогоняется через `core.Redact` (значения секретных переменных из env и `.env`/`.env.local`, приватные ключи, `Authorization`, пароли в URL и известные префиксы токенов; валидность JSON и git SHA сохраняются).
+
 ## Архитектура Go-движка и разработка
 
 ```text
 cmd/agent-flow/          # CLI-роутер и Composition Root
 internal/
-├── core/               # DI-контейнер (Context), Runtime/Capabilities, HookBus, Plugin, RepoScope, GitRunner, OrcaClient, StateStore, GateConfig
+├── architecture_test.go # AST-проверка границ слоёв и запрета прямого exec.Command("git")
+├── core/               # DI-контейнер (Context), Runtime/Capabilities, HookBus, Plugin, RepoScope, GitRunner, OrcaClient, StateStore, GateConfig, Redact
 ├── agentrt/            # Адаптеры рантаймов (orca, opencode, codex, claude, manual) и автодетектор Resolve
 ├── flow/               # Тонкая стейт-машина переходов (только через RepoScope и HookBus)
 ├── role/               # Выбор моделей/квот/фолбэка, snapshot, 2-фазная сборка промпта и запуск чатов
 ├── workspace/          # workspace.json, WorkspaceRepoScope, автоопределение фронта, register/sync/unregister/migrate
-├── worktree/           # Подготовка Orca worktree и очистка disposable gitignored-кэшей
+├── worktree/           # Подготовка worktree, .worktreeinclude и очистка disposable gitignored-кэшей
 ├── finish/             # Параллельный git merge-tree (finish-plan), merge и cleanup
 ├── preview/            # Dev-сервер, встроенный HTTP-сервер статики и Orca browser
 ├── guardrails/         # Чистый bash pre-commit (protected branches + reviewing) и pre-push
 ├── ask/                # Интерактивные диалоги macOS (osascript с argv)
 ├── slop/               # Детектор текстового AI-slop
+├── dump/               # Сбор диагностических .tar.gz архивов фичи с маскированием секретов (core.Redact)
 ├── templates/          # //go:embed шаблонов .md/.yaml и previous-workflow.txt
 ├── installer/          # Установка/обновление по профилям, уборка legacy .py, автокоммит
-└── plugins/            # Встроенные DI-плагины (writezones, secrets, gitpolicy, projectgates, reviewpolicy, fsobservation, previewlifecycle, telemetry, promptcore, frontendui, workspacectx, freshcontext)
+└── plugins/            # Встроенные DI-плагины (writezones, editguard, secrets, gitpolicy, projectgates, reviewpolicy, fsobservation, previewlifecycle, telemetry, promptcore, frontendui, workspacectx, freshcontext)
 ```
 
-Запуск всех тестов с детектором гонок:
+План дальнейших улучшений — в [ROADMAP.md](ROADMAP.md). Запуск всех тестов с детектором гонок:
 
 ```bash
 go test -race ./...

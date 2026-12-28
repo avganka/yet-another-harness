@@ -16,6 +16,7 @@ import (
 
 	"github.com/alexkalmuk/ai-harness/internal/core"
 	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"github.com/alexkalmuk/ai-harness/internal/worktree"
 )
 
 // gitWorktreeManager provides pure `git worktree` lifecycle operations for
@@ -120,6 +121,14 @@ func (m gitWorktreeManager) PrepareWorktree(ctx context.Context, req core.Worktr
 		if r, err := filepath.EvalSymlinks(wtPath); err == nil {
 			wtPath = r
 		}
+	}
+
+	sourceRoot := top
+	if mainPath, merr := workspace.MainCheckout(ctx, m.git, top); merr == nil && mainPath != "" {
+		sourceRoot = mainPath
+	}
+	if _, err := worktree.CopyIncludedFiles(ctx, m.git, sourceRoot, wtPath); err != nil {
+		return core.WorktreeInfo{}, err
 	}
 
 	head, err := m.git.Run(ctx, wtPath, "rev-parse", "HEAD")
