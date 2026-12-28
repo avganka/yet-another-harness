@@ -61,6 +61,12 @@ func (r *ManualRuntime) DispatchRole(
 	}, nil
 }
 
+// OpenConversation prints the ready-to-paste prompt for manual / external IDE chats.
+func (r *ManualRuntime) OpenConversation(_ context.Context, root string, _ core.GateConfig, _, prompt string) error {
+	fmt.Printf("В режиме manual откройте чат агента в папке %s и отправьте ему сообщение:\n%s\n", root, prompt)
+	return nil
+}
+
 func (r *ManualRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {
 	return openSystemBrowser(url)
 }

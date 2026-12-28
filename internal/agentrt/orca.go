@@ -243,6 +243,20 @@ func (r *OrcaRuntime) DispatchRole(
 		}, nil
 	}
 
+	result, err := r.launchChat(ctx, hctx, req, selector, listing, candidates, prompt)
+	if err != nil {
+		return core.DispatchResult{}, err
+	}
+	result.ArchivedID = archivedID
+	result.FallbackFrom = fallbackFrom
+	result.FreshContext = archivedID != "" && fallbackFrom == "" && req.Fresh
+	return result, nil
+}
+
+func (r *OrcaRuntime) launchChat(ctx context.Context, hctx *core.Context, req core.DispatchRequest,
+	selector string, listing map[string]any, candidates []role.ModelCandidate, prompt string,
+) (core.DispatchResult, error) {
+	wtRoot := req.Worktree.Path
 	beforeIDs := extractOrcaSessionIDs(listing)
 	var launchRes map[string]any
 	var chosen role.ModelCandidate
@@ -308,10 +322,28 @@ func (r *OrcaRuntime) DispatchRole(
 		Reused:         false,
 		RequestedModel: chosen.Model,
 		Delivery:       status,
-		ArchivedID:     archivedID,
-		FallbackFrom:   fallbackFrom,
-		FreshContext:   archivedID != "" && fallbackFrom == "" && req.Fresh,
 	}, nil
+}
+
+// OpenConversation starts a focused interactive Orca chat tab in root.
+func (r *OrcaRuntime) OpenConversation(ctx context.Context, root string, cfg core.GateConfig, title, prompt string) error {
+	selector := "path:" + root
+	listing, err := r.Orca.JSON(ctx, root, "agent", "list", "--worktree", selector)
+	if err != nil {
+		return err
+	}
+	installed, limits := role.HostLimits(ctx, r.Orca, root, selector)
+	candidates, err := role.SelectCandidates("planner", installed, limits, nil, nil, 0, cfg)
+	if err != nil {
+		return err
+	}
+	hctx := core.NewContext(root, r.Git, r.Orca, nil, nil, cfg)
+	req := core.DispatchRequest{Role: "planner", Title: title, Worktree: core.WorktreeInfo{Path: root}}
+	if _, err := r.launchChat(ctx, hctx, req, selector, listing, candidates, prompt); err != nil {
+		return err
+	}
+	fmt.Printf("Продолжайте в чате «%s» в Orca.\n", title)
+	return nil
 }
 
 func (r *OrcaRuntime) OpenPreview(ctx context.Context, root, targetURL, existingPageID string) (bool, string, string) {

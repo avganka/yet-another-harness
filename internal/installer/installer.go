@@ -87,134 +87,13 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	if err != nil {
 		return err
 	}
-	files, err := templates.FilesForProfile(profile)
+	plan, err := planTemplates(absTarget, profile)
 	if err != nil {
 		return err
 	}
-	manifestBytes := templates.RenderInstalledManifest(files)
-	files["docs/agent-workflow/installed-files.txt"] = manifestBytes
-
-	prevHashes := templates.PreviousHashes()
-	// Also record any currently installed-files.txt hashes in target as known managed copies.
-	if existingManifest, err := os.ReadFile(filepath.Join(absTarget, "docs", "agent-workflow", "installed-files.txt")); err == nil {
-		if prevHashes["docs/agent-workflow/installed-files.txt"] == nil {
-			prevHashes["docs/agent-workflow/installed-files.txt"] = map[string]bool{}
-		}
-		prevHashes["docs/agent-workflow/installed-files.txt"][core.BytesDigest(existingManifest)] = true
-		for _, line := range strings.Split(strings.ReplaceAll(string(existingManifest), "\r\n", "\n"), "\n") {
-			parts := strings.SplitN(strings.TrimSpace(line), " ", 2)
-			if len(parts) == 2 {
-				rel := strings.TrimSpace(parts[1])
-				dig := strings.TrimSpace(parts[0])
-				if prevHashes[rel] == nil {
-					prevHashes[rel] = map[string]bool{}
-				}
-				prevHashes[rel][dig] = true
-			}
-		}
-	}
-
-	// Sort relative paths deterministically: AGENTS.md first, then alphabetical.
-	rels := make([]string, 0, len(files))
-	for rel := range files {
-		rels = append(rels, rel)
-	}
-	sort.Slice(rels, func(i, j int) bool {
-		if rels[i] == "AGENTS.md" {
-			return true
-		}
-		if rels[j] == "AGENTS.md" {
-			return false
-		}
-		return rels[i] < rels[j]
-	})
-
-	// Phase 1: Validate all destinations before mutating anything.
-	type plannedAction struct {
-		rel    string
-		action string
-	}
-	plan := make([]plannedAction, 0, len(rels))
-	for _, rel := range rels {
-		if err := checkParentDirsInsideTarget(absTarget, rel); err != nil {
-			return err
-		}
-		dst := filepath.Join(absTarget, filepath.FromSlash(rel))
-		linfo, lerr := os.Lstat(dst)
-		if rel == "AGENTS.md" && lerr == nil && !linfo.IsDir() && linfo.Mode()&os.ModeSymlink == 0 {
-			plan = append(plan, plannedAction{rel: rel, action: "Сохранить существующий"})
-			continue
-		}
-		if lerr == nil {
-			if linfo.Mode()&os.ModeSymlink != 0 || linfo.IsDir() {
-				return fmt.Errorf("Ожидался обычный файл: %s", dst)
-			}
-			curData, rerr := os.ReadFile(dst)
-			if rerr != nil {
-				return rerr
-			}
-			if bytes.Equal(curData, files[rel]) {
-				plan = append(plan, plannedAction{rel: rel, action: "Уже на месте"})
-			} else if prevHashes[rel][core.BytesDigest(curData)] {
-				plan = append(plan, plannedAction{rel: rel, action: "Обновить"})
-			} else {
-				return fmt.Errorf("В проекте уже есть другая версия: %s", dst)
-			}
-		} else if os.IsNotExist(lerr) {
-			plan = append(plan, plannedAction{rel: rel, action: "Добавить"})
-		} else {
-			return lerr
-		}
-	}
-
-	// Phase 2: Check legacy Python scripts for safe cleanup during upgrade.
-	type legacyPlan struct {
-		rel    string
-		action string // "Удалить (legacy)" | "Сохранить изменённый (legacy)"
-	}
-	var legacyActions []legacyPlan
-	for _, rel := range templates.LegacyPythonFiles {
-		dst := filepath.Join(absTarget, filepath.FromSlash(rel))
-		linfo, lerr := os.Lstat(dst)
-		if lerr != nil || linfo.IsDir() || linfo.Mode()&os.ModeSymlink != 0 {
-			continue
-		}
-		curData, rerr := os.ReadFile(dst)
-		if rerr != nil {
-			continue
-		}
-		if prevHashes[rel][core.BytesDigest(curData)] {
-			legacyActions = append(legacyActions, legacyPlan{rel: rel, action: "Удалить устаревший"})
-		} else {
-			legacyActions = append(legacyActions, legacyPlan{rel: rel, action: "Сохранить изменённый"})
-		}
-	}
-
-	// Phase 3: Apply file writes and legacy removals.
-	var touched []string
-	hadUpdates := false
-	for _, item := range plan {
-		if !opts.DryRun && (item.action == "Добавить" || item.action == "Обновить") {
-			dst := filepath.Join(absTarget, filepath.FromSlash(item.rel))
-			if err := writeAtomic(dst, files[item.rel]); err != nil {
-				return err
-			}
-			touched = append(touched, item.rel)
-			if item.action == "Обновить" {
-				hadUpdates = true
-			}
-		}
-		fmt.Fprintf(stdout, "%s — %s\n", item.action, item.rel)
-	}
-	for _, leg := range legacyActions {
-		if !opts.DryRun && leg.action == "Удалить устаревший" {
-			dst := filepath.Join(absTarget, filepath.FromSlash(leg.rel))
-			if err := os.Remove(dst); err == nil {
-				touched = append(touched, leg.rel)
-				hadUpdates = true
-			}
-		}
-		fmt.Fprintf(stdout, "%s — %s\n", leg.action, leg.rel)
+	touched, hadUpdates, err := plan.install(opts.DryRun, stdout)
+	if err != nil {
+		return err
 	}
 
 	wsExisted := workspace.IsWorkspace(absTarget)
@@ -299,6 +178,174 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	return nil
 }
 
+type templatePlan struct {
+	root      string
+	files     map[string][]byte
+	actions   []fileAction
+	before    map[string]string
+	conflicts []string
+}
+
+const (
+	addTemplate       = "Добавить"
+	updateTemplate    = "Обновить"
+	keepExisting      = "Сохранить существующий"
+	unchangedTemplate = "Уже на месте"
+	keepLegacy        = "Сохранить изменённый"
+	removeLegacy      = "Удалить устаревший"
+)
+
+type fileAction struct {
+	Path   string `json:"path"`
+	Action string `json:"action"`
+}
+
+func (a fileAction) modifies() bool {
+	return a.Action == addTemplate || a.Action == updateTemplate || a.Action == removeLegacy
+}
+
+func (p *templatePlan) add(rel, action string) {
+	p.actions = append(p.actions, fileAction{rel, action})
+}
+
+func planTemplates(absTarget string, profile templates.Profile) (*templatePlan, error) {
+	files, err := templates.FilesForProfile(profile)
+	if err != nil {
+		return nil, err
+	}
+	manifestBytes := templates.RenderInstalledManifest(files)
+	files["docs/agent-workflow/installed-files.txt"] = manifestBytes
+
+	prevHashes := templates.PreviousHashes()
+	// Also record any currently installed-files.txt hashes in target as known managed copies.
+	manifest := "docs/agent-workflow/installed-files.txt"
+	if err := checkParentDirsInsideTarget(absTarget, manifest); err != nil {
+		return nil, err
+	}
+	manifestPath := filepath.Join(absTarget, manifest)
+	if info, err := os.Lstat(manifestPath); err == nil && info.Mode().IsRegular() {
+		existingManifest, err := os.ReadFile(manifestPath)
+		if err != nil {
+			return nil, err
+		}
+		if prevHashes["docs/agent-workflow/installed-files.txt"] == nil {
+			prevHashes["docs/agent-workflow/installed-files.txt"] = map[string]bool{}
+		}
+		prevHashes["docs/agent-workflow/installed-files.txt"][core.BytesDigest(existingManifest)] = true
+		for _, line := range strings.Split(strings.ReplaceAll(string(existingManifest), "\r\n", "\n"), "\n") {
+			parts := strings.SplitN(strings.TrimSpace(line), " ", 2)
+			if len(parts) == 2 {
+				rel := strings.TrimSpace(parts[1])
+				dig := strings.TrimSpace(parts[0])
+				if prevHashes[rel] == nil {
+					prevHashes[rel] = map[string]bool{}
+				}
+				prevHashes[rel][dig] = true
+			}
+		}
+	}
+
+	// Sort relative paths deterministically: AGENTS.md first, then alphabetical.
+	rels := make([]string, 0, len(files))
+	for rel := range files {
+		rels = append(rels, rel)
+	}
+	sort.Slice(rels, func(i, j int) bool {
+		if rels[i] == "AGENTS.md" {
+			return true
+		}
+		if rels[j] == "AGENTS.md" {
+			return false
+		}
+		return rels[i] < rels[j]
+	})
+
+	// Phase 1: Validate all destinations before mutating anything.
+	plan := &templatePlan{root: absTarget, files: files, before: map[string]string{}}
+	for _, rel := range rels {
+		if err := checkParentDirsInsideTarget(absTarget, rel); err != nil {
+			return nil, err
+		}
+		dst := filepath.Join(absTarget, filepath.FromSlash(rel))
+		linfo, lerr := os.Lstat(dst)
+		if rel == "AGENTS.md" && lerr == nil && linfo.Mode().IsRegular() {
+			plan.add(rel, keepExisting)
+			continue
+		}
+		if lerr == nil {
+			if !linfo.Mode().IsRegular() {
+				return nil, fmt.Errorf("Ожидался обычный файл: %s", dst)
+			}
+			curData, rerr := os.ReadFile(dst)
+			if rerr != nil {
+				return nil, rerr
+			}
+			plan.before[rel] = core.BytesDigest(curData)
+			if bytes.Equal(curData, files[rel]) {
+				plan.add(rel, unchangedTemplate)
+			} else if prevHashes[rel][plan.before[rel]] {
+				plan.add(rel, updateTemplate)
+			} else {
+				plan.conflicts = append(plan.conflicts, rel)
+			}
+		} else if os.IsNotExist(lerr) {
+			plan.add(rel, addTemplate)
+		} else {
+			return nil, lerr
+		}
+	}
+
+	// Phase 2: Check legacy Python scripts for safe cleanup during upgrade.
+	for _, rel := range templates.LegacyPythonFiles {
+		if err := checkParentDirsInsideTarget(absTarget, rel); err != nil {
+			return nil, err
+		}
+		dst := filepath.Join(absTarget, filepath.FromSlash(rel))
+		linfo, lerr := os.Lstat(dst)
+		if lerr != nil || !linfo.Mode().IsRegular() {
+			continue
+		}
+		curData, rerr := os.ReadFile(dst)
+		if rerr != nil {
+			continue
+		}
+		plan.before[rel] = core.BytesDigest(curData)
+		if prevHashes[rel][plan.before[rel]] {
+			plan.add(rel, removeLegacy)
+		} else {
+			plan.add(rel, keepLegacy)
+		}
+	}
+
+	return plan, nil
+}
+
+func (p *templatePlan) install(dryRun bool, stdout io.Writer) ([]string, bool, error) {
+	if len(p.conflicts) > 0 {
+		return nil, false, fmt.Errorf("В проекте уже есть другая версия: %s", filepath.Join(p.root, p.conflicts[0]))
+	}
+	var touched []string
+	hadUpdates := false
+	for _, item := range p.actions {
+		if !dryRun && item.modifies() {
+			dst := filepath.Join(p.root, filepath.FromSlash(item.Path))
+			var err error
+			if item.Action == removeLegacy {
+				err = os.Remove(dst)
+			} else {
+				err = writeAtomic(dst, p.files[item.Path])
+			}
+			if err != nil {
+				return nil, false, err
+			}
+			touched = append(touched, item.Path)
+			hadUpdates = hadUpdates || item.Action != addTemplate
+		}
+		fmt.Fprintf(stdout, "%s — %s\n", item.Action, item.Path)
+	}
+	return touched, hadUpdates, nil
+}
+
 func isTerminal(v any) bool {
 	f, ok := v.(*os.File)
 	if !ok {
@@ -323,10 +370,19 @@ func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled 
 	if _, err := os.Stat(filepath.Join(target, "ARCHITECTURE.md")); os.IsNotExist(err) {
 		hints = append(hints, "Профиль проекта (экономит контекст): cp docs/agent-workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
 	}
-	if !wsMode && !wsExisted {
-		_, err1 := os.Stat(filepath.Join(target, ".agent-flow.json"))
-		_, err2 := os.Stat(filepath.Join(target, "docs", "agent-workflow", "gates.json"))
-		if os.IsNotExist(err1) && os.IsNotExist(err2) {
+	_, mainErr := os.Stat(filepath.Join(target, ".agent-flow.json"))
+	_, fallbackErr := os.Stat(filepath.Join(target, "docs", "agent-workflow", "config.json"))
+	if os.IsNotExist(mainErr) && os.IsNotExist(fallbackErr) {
+		hasLegacy := false
+		for _, rel := range legacyConfigPaths {
+			if _, err := os.Stat(filepath.Join(target, filepath.FromSlash(rel))); err == nil {
+				hasLegacy = true
+				break
+			}
+		}
+		if hasLegacy {
+			hints = append(hints, "Найдены старые проверки. Запусти $migrate или agent-flow migrate для переноса настроек.")
+		} else if !wsMode && !wsExisted {
 			hints = append(hints, `Быстрые проверки до Reviewer: создай .agent-flow.json с {"routine_checks": ["..."]}`)
 		}
 	}

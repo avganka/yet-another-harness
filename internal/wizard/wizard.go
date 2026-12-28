@@ -308,7 +308,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	}
 	profile, err := u.askChoice("", []choiceOption{
 		{Value: "minimal", Label: "minimal", Desc: "только базовые роли (planner, builder, reviewer, researcher, orchestrator)"},
-		{Value: "standard", Label: "standard", Desc: "полный single-repo (+ ui-design, de-slop, test-cull, project-init, retro)"},
+		{Value: "standard", Label: "standard", Desc: "полный single-repo (+ ui-design, de-slop, test-cull, project-init, retro, migrate)"},
 		{Value: "full", Label: "full", Desc: "всё включая multi-repo гайды"},
 	}, defaultProfIdx)
 	if err != nil {

@@ -125,6 +125,10 @@ func (r *ClaudeRuntime) DispatchRole(
 	return res, nil
 }
 
+func (r *ClaudeRuntime) OpenConversation(ctx context.Context, root string, cfg core.GateConfig, _, prompt string) error {
+	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "AGENT_FLOW_CLAUDE_MODEL", prompt)
+}
+
 func (r *ClaudeRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {
 	return openSystemBrowser(url)
 }

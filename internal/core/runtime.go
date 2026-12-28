@@ -96,3 +96,9 @@ type Runtime interface {
 
 	OpenPreview(ctx context.Context, root, url, existingPageID string) (opened bool, pageID string, errMsg string)
 }
+
+// ConversationOpener is optionally implemented by runtimes that can launch an
+// interactive user conversation (an Orca chat tab or an interactive CLI session).
+type ConversationOpener interface {
+	OpenConversation(ctx context.Context, root string, cfg GateConfig, title, prompt string) error
+}

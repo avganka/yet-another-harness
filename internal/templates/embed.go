@@ -46,6 +46,7 @@ var (
 		"test-cull":    true,
 		"project-init": true,
 		"retro":        true,
+		"migrate":      true,
 	}
 	minimalExcludedDocs = map[string]bool{
 		"docs/agent-workflow/ADR-FORMAT.md":              true,

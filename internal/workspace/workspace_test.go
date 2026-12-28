@@ -268,3 +268,20 @@ func TestMigrateSingleRepoToWorkspace(t *testing.T) {
 		t.Fatalf("expected custom skill synced, got %v", skills)
 	}
 }
+
+func TestListCustomSkillsExcludesCoreSkillsIncludingMigrate(t *testing.T) {
+	dir := t.TempDir()
+	for _, skill := range []string{"builder", "planner", "project-init", "migrate", "custom-api"} {
+		p := filepath.Join(dir, ".agents", "skills", skill, "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("# "+skill+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := ListCustomSkills(dir)
+	if len(got) != 1 || got[0] != "custom-api" {
+		t.Fatalf("expected only custom-api, got %v", got)
+	}
+}

@@ -62,6 +62,8 @@ func run(args []string) int {
 		err = cmdAsk(ctx, rest)
 	case "slop-check":
 		return cmdSlopCheck(rest)
+	case "migrate":
+		err = cmdMigrate(ctx, rest)
 	case "install":
 		err = cmdInstall(ctx, rest)
 	case "setup":
@@ -99,6 +101,7 @@ func printUsage() {
   agent-flow ask [--confirm spec|review|sync|finish] ...
   agent-flow slop-check <files...>
   agent-flow install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
+  agent-flow migrate [target]   Открыть чат с помощником по миграции
   agent-flow setup [target]
   agent-flow models [--runtime auto|orca|opencode|codex|claude]
   agent-flow runtime [--runtime auto|orca|opencode|codex|claude|manual]
@@ -828,6 +831,157 @@ func cmdSlopCheck(args []string) int {
 		return 0
 	}
 	return 1
+}
+
+func cmdMigrate(ctx context.Context, args []string) error {
+	var runtime string
+	var plan bool
+	var opts installer.MigrationOptions
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "-h", "--help":
+			fmt.Println(`agent-flow migrate [target] — обсудить перенос харнесса в чате.
+В терминале откроется помощник. Уточните пожелания и подтвердите план прямо в разговоре.
+В уже открытом чате после установки вызовите $migrate.
+
+Параметры: --from ПАПКА, --runtime ИМЯ, --profile minimal|standard|full, --workspace, --config-only.
+Для автоматизации: --plan выводит JSON без записи, --apply FINGERPRINT применяет план.`)
+			return nil
+		case "--plan":
+			plan = true
+		case "--workspace":
+			opts.Workspace = true
+		case "--config-only":
+			opts.ConfigOnly = true
+		case "--prompt":
+			opts.Prompt = true
+		case "--from", "--profile", "--apply", "--runtime":
+			i++
+			if i >= len(args) || args[i] == "" || strings.HasPrefix(args[i], "-") {
+				return fmt.Errorf("%s требует значение", a)
+			}
+			switch a {
+			case "--runtime":
+				runtime = args[i]
+			case "--from":
+				opts.From = args[i]
+			case "--profile":
+				opts.Profile = args[i]
+			case "--apply":
+				opts.Apply = args[i]
+			}
+		default:
+			if strings.HasPrefix(a, "-") || opts.Target != "" {
+				return fmt.Errorf("Неизвестный аргумент migrate: %s", a)
+			}
+			opts.Target = a
+		}
+	}
+	if plan && (opts.Apply != "" || opts.Prompt) {
+		return errors.New("--plan несовместим с --apply и --prompt")
+	}
+	if plan || opts.Prompt || opts.Apply != "" || (runtime == "" && !interactiveTerminal()) {
+		return installer.Migrate(opts, os.Stdout)
+	}
+	return migrationChat(ctx, opts, runtime)
+}
+
+func interactiveTerminal() bool {
+	for _, file := range []*os.File{os.Stdin, os.Stdout} {
+		info, err := file.Stat()
+		if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func migrationChat(ctx context.Context, opts installer.MigrationOptions, runtime string) error {
+	// Validate the same paths and options as --plan before launching a client.
+	if err := installer.Migrate(opts, io.Discard); err != nil {
+		return err
+	}
+	root := core.ResolveClean(opts.Target)
+	cfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return err
+	}
+	rt, err := agentrt.Resolve(ctx, nil, nil, root, runtime, cfg.Runtime)
+	if err != nil {
+		return err
+	}
+	// The agent will run in target, which may differ from the calling directory.
+	// Only async Orca chats outlive `go run`, so persist ephemeral `go-build`
+	// binaries into a cache path without overwriting the user's installed binary.
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if rt.Name() == "orca" {
+		exe = persistEphemeralBin(exe, defaultEphemeralCacheBinPath())
+	}
+	args := []string{exe, "migrate", "--prompt"}
+	if opts.From != "" {
+		args = append(args, "--from", core.ResolveClean(opts.From))
+	}
+	if opts.Workspace {
+		args = append(args, "--workspace")
+	}
+	if opts.ConfigOnly {
+		args = append(args, "--config-only")
+	}
+	if opts.Profile != "" {
+		args = append(args, "--profile", opts.Profile)
+	}
+	prompt := "Помоги перенести харнесс проекта в agent-flow и донастроить недостающие части нового FLOW. Сначала изучи проект и обсуди со мной план. До моего согласия ничего не меняй. Для начала выполни в каталоге проекта команду и следуй инструкции из её вывода:\n" + core.ShellJoin(args)
+	return agentrt.OpenConversation(ctx, rt, root, cfg, "Миграция · "+filepath.Base(root), prompt)
+}
+
+func defaultEphemeralCacheBinPath() string {
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		return filepath.Join(cacheDir, "agent-flow", "agent-flow")
+	}
+	if custom := strings.TrimSpace(os.Getenv("AGENT_FLOW_BIN")); custom != "" {
+		return custom
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "bin", "agent-flow")
+}
+
+func persistEphemeralBin(exe, dst string) string {
+	base := filepath.Base(exe)
+	if dst == "" || (base != "agent-flow" && base != "agent-flow.exe") {
+		return exe
+	}
+	cleanExe := core.ResolveClean(exe)
+	if !strings.Contains(cleanExe, "go-build") {
+		return exe
+	}
+	inTemp := false
+	for _, dir := range []string{os.TempDir(), os.Getenv("GOTMPDIR")} {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		resolved := core.ResolveClean(dir)
+		if strings.HasPrefix(cleanExe, resolved+string(filepath.Separator)) {
+			inTemp = true
+			break
+		}
+	}
+	if !inTemp {
+		return exe
+	}
+	data, err := os.ReadFile(cleanExe)
+	if err != nil {
+		return exe
+	}
+	if err := core.WriteFileAtomic(dst, data, 0o755); err != nil {
+		return exe
+	}
+	return dst
 }
 
 func cmdInstall(ctx context.Context, args []string) error {

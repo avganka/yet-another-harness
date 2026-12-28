@@ -131,6 +131,10 @@ func (r *CodexRuntime) DispatchRole(
 	return res, nil
 }
 
+func (r *CodexRuntime) OpenConversation(ctx context.Context, root string, cfg core.GateConfig, _, prompt string) error {
+	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "AGENT_FLOW_CODEX_MODEL", prompt)
+}
+
 func (r *CodexRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {
 	return openSystemBrowser(url)
 }

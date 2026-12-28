@@ -290,3 +290,92 @@ func HasManagedHooks(ctx context.Context, git core.GitRunner, root string) bool 
 	}
 	return false
 }
+
+// HooksInstalledNoGit inspects root's git hooks purely via filesystem (no git subprocess).
+// Supports standard .git dirs, worktree/submodule .git files (with commondir), and core.hooksPath.
+// Returns (isGitRepo, bothPreCommitAndPrePushManaged).
+func HooksInstalledNoGit(root string) (bool, bool) {
+	gitPath := filepath.Join(root, ".git")
+	info, err := os.Lstat(gitPath)
+	if err != nil {
+		return false, false
+	}
+	var gitDir string
+	if info.IsDir() {
+		gitDir = gitPath
+	} else if info.Mode().IsRegular() {
+		raw, err := os.ReadFile(gitPath)
+		if err != nil {
+			return false, false
+		}
+		line := strings.TrimSpace(string(raw))
+		if !strings.HasPrefix(line, "gitdir:") {
+			return false, false
+		}
+		target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+		if target == "" {
+			return false, false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(root, target)
+		}
+		gitDir = filepath.Clean(target)
+	} else {
+		return false, false
+	}
+
+	commonDir := gitDir
+	if raw, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		if rel := strings.TrimSpace(string(raw)); rel != "" {
+			if filepath.IsAbs(rel) {
+				commonDir = filepath.Clean(rel)
+			} else {
+				commonDir = filepath.Clean(filepath.Join(gitDir, rel))
+			}
+		}
+	}
+
+	hooksDir := filepath.Join(commonDir, "hooks")
+	if hp := readCoreHooksPath(filepath.Join(commonDir, "config")); hp != "" {
+		if filepath.IsAbs(hp) {
+			hooksDir = filepath.Clean(hp)
+		} else {
+			hooksDir = filepath.Clean(filepath.Join(root, hp))
+		}
+	}
+
+	for _, name := range []string{"pre-commit", "pre-push"} {
+		data, err := os.ReadFile(filepath.Join(hooksDir, name))
+		if err != nil || !strings.Contains(string(data), ManagedHookMarker) {
+			return true, false
+		}
+	}
+	return true, true
+}
+
+func readCoreHooksPath(configPath string) string {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return ""
+	}
+	inCore := false
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			section := strings.ToLower(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
+			inCore = section == "core"
+			continue
+		}
+		if !inCore {
+			continue
+		}
+		k, v, ok := strings.Cut(trimmed, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(k), "hookspath") {
+			return strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return ""
+}

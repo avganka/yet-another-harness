@@ -126,6 +126,12 @@ func (r *OpenCodeRuntime) DispatchRole(
 	return res, nil
 }
 
+// OpenConversation launches the interactive OpenCode TUI with an initial prompt.
+// Top-level `opencode` TUI does not accept `--model` (only `opencode run` does).
+func (r *OpenCodeRuntime) OpenConversation(ctx context.Context, root string, _ core.GateConfig, _, prompt string) error {
+	return runInteractiveCLI(ctx, root, r.Bin, "--prompt", prompt)
+}
+
 func (r *OpenCodeRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {
 	return openSystemBrowser(url)
 }

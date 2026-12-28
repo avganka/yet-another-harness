@@ -36,6 +36,7 @@ var (
 	CoreSkillNames = map[string]bool{
 		"builder":      true,
 		"de-slop":      true,
+		"migrate":      true,
 		"orchestrator": true,
 		"planner":      true,
 		"project-init": true,
