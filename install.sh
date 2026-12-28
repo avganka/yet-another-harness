@@ -183,7 +183,20 @@ install_from_release() {
     fi
 
     release_json="${tmp_dir}/release.json"
-    tag=$(tr ',' '\n' < "$release_json" | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+    tag=$(awk '
+        {
+            n = split($0, parts, "[{},]")
+            for (i = 1; i <= n; i++) {
+                if (parts[i] ~ /"tag_name"[ \t]*:/) {
+                    val = parts[i]
+                    sub(/.*"tag_name"[ \t]*:[ \t]*"/, "", val)
+                    sub(/".*/, "", val)
+                    print val
+                    exit
+                }
+            }
+        }
+    ' "$release_json")
     [[ -n "$tag" ]] || fail "Не удалось определить tag_name релиза."
     ver="${tag#v}"
     ext="tar.gz"
@@ -195,15 +208,29 @@ install_from_release() {
     # Extract asset API URL paired with its name (works for both pretty and minified JSON).
     extract_asset_url() {
         local wanted="$1"
-        tr '{},' '\n\n\n' < "$release_json" | awk -v wanted="$wanted" '
-            /"url"[[:space:]]*:[[:space:]]*"https:\/\/api\.github\.com\/repos\/.*\/releases\/assets\// {
-                url=$0; gsub(/.*"url"[[:space:]]*:[[:space:]]*"/, "", url); gsub(/".*/, "", url); last_url=url
+        awk -v wanted="$wanted" '
+            {
+                n = split($0, parts, "[{},]")
+                for (i = 1; i <= n; i++) {
+                    part = parts[i]
+                    if (part ~ /"url"[ \t]*:[ \t]*"https:\/\/api\.github\.com\/repos\/.*\/releases\/assets\//) {
+                        url = part
+                        sub(/.*"url"[ \t]*:[ \t]*"/, "", url)
+                        sub(/".*/, "", url)
+                        last_url = url
+                    }
+                    if (part ~ /"name"[ \t]*:/) {
+                        name = part
+                        sub(/.*"name"[ \t]*:[ \t]*"/, "", name)
+                        sub(/".*/, "", name)
+                        if (name == wanted && last_url != "") {
+                            print last_url
+                            exit
+                        }
+                    }
+                }
             }
-            /"name"[[:space:]]*:/ {
-                name=$0; gsub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", name); gsub(/".*/, "", name)
-                if (name == wanted && last_url != "") { print last_url; exit }
-            }
-        '
+        ' "$release_json"
     }
 
     local archive_url checksums_url

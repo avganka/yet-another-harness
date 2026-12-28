@@ -124,8 +124,8 @@ if ($FromSource) {
         $checksumsPath = Join-Path $tmpDir "checksums.txt"
         $archivePath = Join-Path $tmpDir $archiveName
 
-        Invoke-WebRequest -Uri $checksumsAsset.url -Headers $dlHeaders -OutFile $checksumsPath
-        Invoke-WebRequest -Uri $archiveAsset.url -Headers $dlHeaders -OutFile $archivePath
+        Invoke-WebRequest -UseBasicParsing -Uri $checksumsAsset.url -Headers $dlHeaders -OutFile $checksumsPath
+        Invoke-WebRequest -UseBasicParsing -Uri $archiveAsset.url -Headers $dlHeaders -OutFile $archivePath
 
         $expectedHash = ""
         foreach ($line in Get-Content $checksumsPath) {
