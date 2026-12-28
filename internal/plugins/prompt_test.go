@@ -53,7 +53,7 @@ func TestPromptCacheStaticPrefixIdenticalAcrossFeatures(t *testing.T) {
 	if err := hctx.Register(
 		NewPromptCorePlugin(nil),
 		NewWorkspaceContextPlugin(),
-		NewFrontendUIPlugin(nil),
+		NewDomainPacksPlugin(nil),
 		NewFreshContextPlugin(),
 	); err != nil {
 		t.Fatal(err)

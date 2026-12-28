@@ -664,6 +664,17 @@ func handleDispatch(
 			}
 			state.Repos = reposState
 			state.ReadonlyHeads = roHeads
+			if idx, idxErr := workspace.LoadOrBuildIndex(ctx, hctx.Git, hctx.Root, cfg); idxErr == nil {
+				var affectedPacks []string
+				for _, repoName := range affected {
+					if r, ok := idx.Repos[repoName]; ok {
+						affectedPacks = append(affectedPacks, r.Packs...)
+					}
+				}
+				if len(affectedPacks) > 0 {
+					state.Packs = core.MergePacks(state.Packs, affectedPacks)
+				}
+			}
 		}
 		if _, err := role.Snapshot(ctx, hctx.Git, hctx.Scope, slug, "builder", state); err != nil {
 			return nil, err

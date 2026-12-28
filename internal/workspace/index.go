@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	indexVersion  = 1
+	indexVersion  = 2
 	indexFileName = "yah-workspace-index.json"
 )
 
@@ -27,6 +27,7 @@ type RepoIndexEntry struct {
 	Exists        bool     `json:"exists"`
 	Kind          string   `json:"kind"`
 	IsFrontend    bool     `json:"is_frontend"`
+	Packs         []string `json:"packs,omitempty"`
 	UIStack       []string `json:"ui_stack,omitempty"`
 	BrowserTools  []string `json:"browser_tools,omitempty"`
 	HasDesignDoc  bool     `json:"has_design_doc"`
@@ -196,12 +197,16 @@ func inspectRepoIndexEntry(ctx context.Context, git core.GitRunner, workspaceRoo
 			entry.Kind = "service"
 		}
 		entry.IsFrontend = entry.Kind == "frontend"
+		if core.IsBuiltinPack(entry.Kind) {
+			entry.Packs = []string{entry.Kind}
+		}
 		return entry
 	}
 
 	sctx := inspectServiceContext(info.MainPath, info)
 	entry.Kind = sctx.Kind
 	entry.IsFrontend = sctx.IsFrontend
+	entry.Packs = sctx.Packs
 	entry.UIStack = sctx.UIStack
 	entry.BrowserTools = sctx.BrowserTools
 	entry.HasDesignDoc = sctx.HasDesignDoc

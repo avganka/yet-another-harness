@@ -91,6 +91,11 @@ func FilesForProfile(profile Profile) (map[string][]byte, error) {
 }
 
 func includedInProfile(rel string, profile Profile) bool {
+	// Built-in domain packs live embedded inside yah (no repo clutter on install/sync);
+	// projects can still create docs/agent-workflow/packs/<name>.md locally to override or extend.
+	if strings.HasPrefix(rel, "docs/agent-workflow/packs/") {
+		return false
+	}
 	if profile == ProfileFull {
 		return true
 	}

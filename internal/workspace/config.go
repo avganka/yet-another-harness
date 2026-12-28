@@ -34,7 +34,7 @@ var (
 		"DESIGN.md",
 		".yah.json",
 	}
-	ValidRepoKinds = []string{"frontend", "backend", "service", "auto"}
+	ValidRepoKinds = []string{"frontend", "backend", "ios", "android", "devops", "service", "auto"}
 	CoreSkillNames = map[string]bool{
 		"builder":      true,
 		"de-slop":      true,
@@ -80,6 +80,75 @@ var (
 		"playwright":       "playwright",
 		"@playwright/test": "playwright",
 		"cypress":          "cypress",
+	}
+	backendNodePackages = map[string]bool{
+		"@nestjs/core":    true,
+		"@nestjs/common":  true,
+		"express":         true,
+		"fastify":         true,
+		"koa":             true,
+		"hono":            true,
+		"@hapi/hapi":      true,
+		"prisma":          true,
+		"@prisma/client":  true,
+		"typeorm":         true,
+		"drizzle-orm":     true,
+		"sequelize":       true,
+		"mongoose":        true,
+		"bullmq":          true,
+	}
+	backendGoMarkers = []string{
+		"github.com/gin-gonic/gin",
+		"github.com/labstack/echo",
+		"github.com/gofiber/fiber",
+		"github.com/go-chi/chi",
+		"github.com/gorilla/mux",
+		"google.golang.org/grpc",
+		"github.com/jackc/pgx",
+		"gorm.io/gorm",
+		"github.com/jmoiron/sqlx",
+		"entgo.io/ent",
+		"github.com/99designs/gqlgen",
+		"github.com/segmentio/kafka-go",
+		"github.com/nats-io/nats.go",
+		"github.com/rabbitmq/amqp091-go",
+		"github.com/redis/go-redis",
+	}
+	backendPyMarkers = []string{
+		"fastapi",
+		"django",
+		"flask",
+		"starlette",
+		"aiohttp",
+		"tornado",
+		"litestar",
+		"sqlalchemy",
+		"alembic",
+		"celery",
+		"dramatiq",
+		"asyncpg",
+		"psycopg",
+	}
+	backendRustMarkers = []string{
+		"actix-web",
+		"axum",
+		"rocket",
+		"warp",
+		"tonic",
+		"sqlx",
+		"diesel",
+		"sea-orm",
+	}
+	backendJVMMarkers = []string{
+		"spring-boot",
+		"io.ktor",
+		"quarkus",
+		"micronaut",
+	}
+	androidGradleMarkers = []string{
+		"com.android.application",
+		"com.android.library",
+		"com.android.dynamic-feature",
 	}
 	frontendConfigGlobs = []struct {
 		pattern string
@@ -190,11 +259,12 @@ func (c Config) EffectiveSyncServiceSkills() bool {
 	}
 }
 
-// RepoKindInfo holds frontend/UI detection results for a repository.
+// RepoKindInfo holds repository kind and domain pack detection results.
 type RepoKindInfo struct {
 	Kind         string   `json:"kind"`
 	IsFrontend   bool     `json:"is_frontend"`
 	KindSource   string   `json:"kind_source"`
+	Packs        []string `json:"packs,omitempty"`
 	UIStack      []string `json:"ui_stack"`
 	BrowserTools []string `json:"browser_tools"`
 	HasDesignDoc bool     `json:"has_design_doc"`
@@ -239,6 +309,7 @@ func DetectRepoKind(repoPath string, configuredKind string) (RepoKindInfo, error
 		addUnique(&signals, "DESIGN.md")
 	}
 
+	var nodeDeps []string
 	pkgFile := filepath.Join(repoPath, "package.json")
 	if data, err := os.ReadFile(pkgFile); err == nil {
 		var pkg map[string]any
@@ -251,12 +322,12 @@ func DetectRepoKind(repoPath string, configuredKind string) (RepoKindInfo, error
 					}
 				}
 			}
-			depNames := make([]string, 0, len(deps))
+			nodeDeps = make([]string, 0, len(deps))
 			for dep := range deps {
-				depNames = append(depNames, dep)
+				nodeDeps = append(nodeDeps, dep)
 			}
-			sort.Strings(depNames)
-			for _, dep := range depNames {
+			sort.Strings(nodeDeps)
+			for _, dep := range nodeDeps {
 				if tag, ok := frontendPackages[dep]; ok {
 					addUnique(&uiStack, tag)
 					addUnique(&signals, "package.json:"+dep)
@@ -293,31 +364,174 @@ func DetectRepoKind(repoPath string, configuredKind string) (RepoKindInfo, error
 		}
 	}
 
+	detectedPacks := detectDomainPacks(repoPath, len(signals) > 0, nodeDeps)
+
 	var kind, source string
 	var isFrontend bool
+	var packs []string
 	if override != "" && override != "auto" {
 		kind = override
 		isFrontend = kind == "frontend"
 		source = "config"
-	} else if len(signals) > 0 {
-		kind = "frontend"
-		isFrontend = true
-		source = "auto"
+		if core.IsBuiltinPack(kind) {
+			packs = []string{kind}
+		} else {
+			for _, p := range detectedPacks {
+				if p != "frontend" {
+					packs = append(packs, p)
+				}
+			}
+		}
 	} else {
-		kind = "service"
-		isFrontend = false
 		source = "auto"
+		packs = detectedPacks
+		isFrontend = core.HasPack(packs, "frontend")
+		switch {
+		case isFrontend:
+			kind = "frontend"
+		case len(packs) == 1:
+			kind = packs[0]
+		case core.HasPack(packs, "backend"):
+			kind = "backend"
+		default:
+			kind = "service"
+		}
 	}
 
 	return RepoKindInfo{
 		Kind:         kind,
 		IsFrontend:   isFrontend,
 		KindSource:   source,
+		Packs:        packs,
 		UIStack:      uiStack,
 		BrowserTools: browserTools,
 		HasDesignDoc: hasDesignDoc,
 		Signals:      signals,
 	}, nil
+}
+
+func fileContainsAny(path string, markers []string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	low := strings.ToLower(string(data))
+	for _, m := range markers {
+		if strings.Contains(low, strings.ToLower(m)) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasGlobMatch(root, pattern string, wantDir bool) bool {
+	matches, err := filepath.Glob(filepath.Join(root, pattern))
+	if err != nil {
+		return false
+	}
+	for _, m := range matches {
+		if wantDir {
+			if isDir(m) {
+				return true
+			}
+		} else if isFile(m) {
+			return true
+		}
+	}
+	return false
+}
+
+// detectDomainPacks detects built-in engineering packs (backend, frontend, ios, android, devops).
+// Bare language manifests without server/DB/API markers return empty (so CLI tools/libraries stay pack-free).
+// Bare Dockerfile / CI workflow files do NOT trigger devops on regular app repos.
+func detectDomainPacks(repoPath string, hasFrontendSignals bool, nodeDeps []string) []string {
+	if !isDir(repoPath) {
+		return nil
+	}
+	var packs []string
+	add := func(p string) {
+		if !core.HasPack(packs, p) {
+			packs = append(packs, p)
+		}
+	}
+
+	if hasFrontendSignals {
+		add("frontend")
+	}
+
+	// Android detection (checked before JVM backend so Android Gradle is not misclassified as backend).
+	isAndroid := isFile(filepath.Join(repoPath, "AndroidManifest.xml")) ||
+		isFile(filepath.Join(repoPath, "app", "src", "main", "AndroidManifest.xml")) ||
+		fileContainsAny(filepath.Join(repoPath, "build.gradle"), androidGradleMarkers) ||
+		fileContainsAny(filepath.Join(repoPath, "build.gradle.kts"), androidGradleMarkers) ||
+		fileContainsAny(filepath.Join(repoPath, "app", "build.gradle"), androidGradleMarkers) ||
+		fileContainsAny(filepath.Join(repoPath, "app", "build.gradle.kts"), androidGradleMarkers)
+	if isAndroid {
+		add("android")
+	}
+
+	// iOS detection.
+	isIOS := hasGlobMatch(repoPath, "*.xcodeproj", true) ||
+		hasGlobMatch(repoPath, "*.xcworkspace", true) ||
+		isFile(filepath.Join(repoPath, "Podfile")) ||
+		fileContainsAny(filepath.Join(repoPath, "Package.swift"), []string{".ios(", "uikit", "swiftui"})
+	if isIOS {
+		add("ios")
+	}
+
+	// Backend detection: requires real server / DB / API markers (not a bare go.mod/Cargo.toml/pyproject.toml).
+	isBackend := fileContainsAny(filepath.Join(repoPath, "go.mod"), backendGoMarkers) ||
+		fileContainsAny(filepath.Join(repoPath, "pyproject.toml"), backendPyMarkers) ||
+		fileContainsAny(filepath.Join(repoPath, "requirements.txt"), backendPyMarkers) ||
+		fileContainsAny(filepath.Join(repoPath, "Cargo.toml"), backendRustMarkers) ||
+		(!isAndroid && (fileContainsAny(filepath.Join(repoPath, "pom.xml"), backendJVMMarkers) ||
+			fileContainsAny(filepath.Join(repoPath, "build.gradle"), backendJVMMarkers) ||
+			fileContainsAny(filepath.Join(repoPath, "build.gradle.kts"), backendJVMMarkers))) ||
+		isDir(filepath.Join(repoPath, "migrations")) ||
+		isDir(filepath.Join(repoPath, "alembic")) ||
+		isDir(filepath.Join(repoPath, "prisma")) ||
+		isFile(filepath.Join(repoPath, "prisma", "schema.prisma")) ||
+		isFile(filepath.Join(repoPath, "openapi.yaml")) ||
+		isFile(filepath.Join(repoPath, "openapi.yml")) ||
+		isFile(filepath.Join(repoPath, "openapi.json")) ||
+		isFile(filepath.Join(repoPath, "swagger.yaml")) ||
+		isFile(filepath.Join(repoPath, "swagger.yml")) ||
+		isFile(filepath.Join(repoPath, "api", "openapi.yaml")) ||
+		isFile(filepath.Join(repoPath, "api", "openapi.yml")) ||
+		hasGlobMatch(repoPath, "*.proto", false) ||
+		isDir(filepath.Join(repoPath, "proto")) ||
+		isDir(filepath.Join(repoPath, "protos")) ||
+		hasGlobMatch(repoPath, "*.graphql", false) ||
+		isDir(filepath.Join(repoPath, "graphql"))
+	if !isBackend {
+		for _, dep := range nodeDeps {
+			if backendNodePackages[dep] || strings.HasPrefix(dep, "@nestjs/") {
+				isBackend = true
+				break
+			}
+		}
+	}
+	if isBackend {
+		add("backend")
+	}
+
+	// DevOps detection: only infra-focused repos (not a lone Dockerfile or .github/workflows in an app repo).
+	isDevOps := hasGlobMatch(repoPath, "*.tf", false) ||
+		isFile(filepath.Join(repoPath, "terragrunt.hcl")) ||
+		isFile(filepath.Join(repoPath, "Chart.yaml")) ||
+		isFile(filepath.Join(repoPath, "helmfile.yaml")) ||
+		isFile(filepath.Join(repoPath, "helmfile.yml")) ||
+		isDir(filepath.Join(repoPath, "terraform")) ||
+		isDir(filepath.Join(repoPath, "helm")) ||
+		isDir(filepath.Join(repoPath, "charts")) ||
+		isDir(filepath.Join(repoPath, "k8s")) ||
+		isDir(filepath.Join(repoPath, "ansible"))
+	if isDevOps {
+		add("devops")
+	}
+
+	sort.Strings(packs)
+	return packs
 }
 
 // ConfigPath returns <root>/workspace.json.
@@ -429,6 +643,11 @@ func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, e
 		}
 	}
 
+	wsDefaultBranch := "main"
+	if v, ok := raw["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
+		wsDefaultBranch = strings.TrimSpace(v)
+	}
+
 	repos := make(map[string]RepoEntry, len(rawRepos))
 	for name, entryVal := range rawRepos {
 		if _, err := validateRepoName(name, false); err != nil {
@@ -467,7 +686,7 @@ func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, e
 		} else {
 			mainPath = resolveClean(filepath.Join(baseDir, expanded))
 		}
-		defBranch := "main"
+		defBranch := wsDefaultBranch
 		if v, ok := entry["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
 			defBranch = strings.TrimSpace(v)
 		}
@@ -519,10 +738,6 @@ func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, e
 		}
 	}
 
-	wsDefaultBranch := "main"
-	if v, ok := raw["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
-		wsDefaultBranch = strings.TrimSpace(v)
-	}
 	mountMode, err := parseEnumField(raw, "mount_mode", []string{"auto", "eager", "lazy"})
 	if err != nil {
 		return Config{}, err

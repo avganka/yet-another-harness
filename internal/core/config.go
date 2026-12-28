@@ -71,6 +71,7 @@ type RoleModelConfig struct {
 // GateConfig represents project-level harness configuration loaded from
 // .yah.json or docs/agent-workflow/config.json.
 type GateConfig struct {
+	Packs             []string                     `json:"packs,omitempty"` // e.g. ["backend"], ["backend","frontend"], ["auto"], or [] to disable auto-detection
 	RoutineChecks     []string                     `json:"routine_checks,omitempty"`
 	TimeoutSeconds    int                          `json:"timeout_seconds,omitempty"`
 	FreshBuilderOnFix string                       `json:"fresh_builder_on_fix,omitempty"` // "auto" | "always" | "never"
@@ -80,6 +81,7 @@ type GateConfig struct {
 	RoleModels        map[string][]RoleModelConfig `json:"role_models,omitempty"`          // optional per-role model priority override for Orca
 	Git               *GitConfig                   `json:"git,omitempty"`                  // optional GitFlow, branch/commit/ticket, push & PR policy
 	Hooks             map[string][]ShellHookConfig `json:"hooks,omitempty"`
+	HasPacks          bool                         `json:"-"`
 	HasRoutineChecks  bool                         `json:"-"`
 	HasTimeoutSeconds bool                         `json:"-"`
 }
@@ -155,6 +157,11 @@ func MergeGitConfig(base, override *GitConfig) GitConfig {
 }
 
 func (g GitConfig) FetchEnabled() bool { return g.FetchBeforeBranch == nil || *g.FetchBeforeBranch }
+
+// Validate validates GitConfig enum values, remote name, and regex patterns.
+func (g GitConfig) Validate() error {
+	return g.validate()
+}
 
 func (g GitConfig) validate() error {
 	n := g.Normalized()
@@ -332,6 +339,184 @@ func RenderMessageTemplate(tmpl string, vars map[string]string) string {
 	return strings.TrimSpace(out)
 }
 
+// ConfigSchema returns a structured machine- and human-readable reference of
+// all supported .yah.json fields, defaults, and allowed enum values.
+func ConfigSchema() map[string]any {
+	return map[string]any{
+		"config_files": []string{".yah.json", "docs/agent-workflow/config.json"},
+		"multi_repo_note": "В multi-repo workspace поле git.default_branch не дублируется в .yah.json — ветки интеграции (workspace и каждого сервиса) задаются только в workspace.json.",
+		"fields": map[string]any{
+			"runtime": map[string]any{
+				"type":    "string",
+				"default": "auto",
+				"enum":    []string{"auto", "orca", "opencode", "codex", "claude", "manual"},
+			},
+			"packs": map[string]any{
+				"type":        "string[]",
+				"default":     []string{"auto"},
+				"builtin":     append([]string(nil), BuiltinPacks...),
+				"special":     []string{"auto", "[] (disable auto-detection)"},
+				"custom_path": "docs/agent-workflow/packs/<name>.md",
+			},
+			"routine_checks": map[string]any{
+				"type":        "string[]",
+				"default":     []string{},
+				"description": "Быстрые детерминированные команды проверки (typecheck, lint, быстрые unit-тесты).",
+			},
+			"timeout_seconds": map[string]any{
+				"type":    "int",
+				"default": 120,
+			},
+			"preview_command": map[string]any{
+				"type":        "string",
+				"description": "Команда запуска локального превью для FLOW preview (поддерживает {port}).",
+			},
+			"preview_url": map[string]any{
+				"type":        "string",
+				"default":     "http://127.0.0.1:{port}",
+				"description": "URL превью (поддерживает {port}).",
+			},
+			"preview_ready_timeout": map[string]any{
+				"type":    "int",
+				"default": 30,
+			},
+			"fresh_builder_on_fix": map[string]any{
+				"type":    "string",
+				"default": "auto",
+				"enum":    []string{"auto", "always", "never"},
+			},
+			"fs_observation": map[string]any{
+				"type":    "string",
+				"default": "workspace",
+				"enum":    []string{"workspace", "always", "off"},
+			},
+			"runtime_models": map[string]any{
+				"type":        "map<role, string>",
+				"roles":       []string{"researcher", "planner", "builder", "reviewer"},
+				"description": "Переопределение моделей для CLI-рантаймов (opencode, codex, claude).",
+			},
+			"role_models": map[string]any{
+				"type":        "map<role, {agent, model, effort?}[]>",
+				"roles":       []string{"researcher", "planner", "builder", "reviewer"},
+				"description": "Приоритет моделей и квотный фолбэк для Orca (см. yah models --runtime orca).",
+			},
+			"git": map[string]any{
+				"default_branch": map[string]any{
+					"type":        "string",
+					"default":     "main",
+					"description": "Основная ветка в single-repo (в multi-repo задаётся в workspace.json).",
+				},
+				"protected_branches": map[string]any{
+					"type":        "string[]",
+					"default":     []string{},
+					"description": "Дополнительные защищённые ветки/глобы (например, release/*, develop).",
+				},
+				"remote": map[string]any{
+					"type":    "string",
+					"default": "origin",
+				},
+				"fetch_before_branch": map[string]any{
+					"type":    "bool",
+					"default": true,
+				},
+				"branch_template": map[string]any{
+					"type":    "string",
+					"default": "feature/{slug}",
+				},
+				"branch_pattern": map[string]any{
+					"type":        "string (Go regexp)",
+					"description": "Обязательный regex имени ветки (поддерживает {ticket}).",
+				},
+				"ticket_pattern": map[string]any{
+					"type":        "string (Go regexp)",
+					"description": "Формат ID задачи, например [A-Z]+-[0-9]+.",
+				},
+				"require_ticket_in_branch": map[string]any{
+					"type":    "bool",
+					"default": false,
+				},
+				"require_ticket_in_commit": map[string]any{
+					"type":    "bool",
+					"default": false,
+				},
+				"commit_preset": map[string]any{
+					"type":    "string",
+					"default": "",
+					"enum":    []string{"", "conventional"},
+				},
+				"commit_pattern": map[string]any{
+					"type":        "string (Go regexp)",
+					"description": "Свой regex заголовка коммита (имеет приоритет над commit_preset).",
+				},
+				"commit_example": map[string]any{
+					"type": "string",
+				},
+				"push_policy": map[string]any{
+					"type":    "string",
+					"default": "deny",
+					"enum":    []string{"deny", "feature-only", "allow"},
+				},
+				"sync_strategy": map[string]any{
+					"type":    "string",
+					"default": "merge",
+					"enum":    []string{"merge", "rebase"},
+				},
+				"finish_mode": map[string]any{
+					"type":    "string",
+					"default": "local-merge",
+					"enum":    []string{"local-merge", "pr", "manual"},
+				},
+				"merge_strategy": map[string]any{
+					"type":    "string",
+					"default": "no-ff",
+					"enum":    []string{"no-ff", "ff-only", "squash"},
+				},
+				"merge_message_template": map[string]any{
+					"type":    "string",
+					"default": "Merge {slug} into {default_branch}",
+				},
+				"artifacts_commit_message": map[string]any{
+					"type":    "string",
+					"default": "Record {slug} feature artifacts",
+				},
+				"commit_artifacts": map[string]any{
+					"type":    "string",
+					"default": "local-only",
+					"enum":    []string{"local-only", "always", "never"},
+				},
+				"rules_note": map[string]any{
+					"type": "string",
+				},
+				"pr": map[string]any{
+					"connector":      map[string]any{"type": "string", "description": "Имя внешнего коннектора (обязателен при finish_mode=pr)."},
+					"provider":       map[string]any{"type": "string", "default": "auto", "enum": []string{"auto", "github", "gitlab"}},
+					"draft":          map[string]any{"type": "bool", "default": false},
+					"title_template": map[string]any{"type": "string", "default": "[{ticket}] {title}"},
+					"labels":         map[string]any{"type": "string[]"},
+					"reviewers":      map[string]any{"type": "string[]"},
+					"squash":         map[string]any{"type": "bool", "default": false},
+					"delete_branch":  map[string]any{"type": "bool", "default": false},
+					"auto_merge":     map[string]any{"type": "bool", "default": false},
+				},
+			},
+			"hooks": map[string]any{
+				"type": "map<event, {matcher?, command, timeout?, on_error?}[]>",
+				"events": []string{
+					"before_transition",
+					"validate_done",
+					"after_transition",
+					"prepare_dispatch",
+					"prompt_dynamic",
+					"before_finish",
+					"after_finish",
+					"after_cleanup",
+				},
+				"on_error_enum": []string{"fail", "warn"},
+			},
+		},
+	}
+}
+
 // DefaultGateConfig returns the default harness configuration.
 func DefaultGateConfig() GateConfig {
 	return GateConfig{
@@ -370,6 +555,14 @@ func LoadGateConfig(root string) (GateConfig, error) {
 		}
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			return cfg, fmt.Errorf("Неверный формат %s: %w", rel, err)
+		}
+		if _, ok := raw["packs"]; ok {
+			cfg.HasPacks = true
+			normPacks, err := NormalizePacks(cfg.Packs, true)
+			if err != nil {
+				return cfg, fmt.Errorf("Неверный формат %s (packs): %w", rel, err)
+			}
+			cfg.Packs = normPacks
 		}
 		if _, ok := raw["routine_checks"]; ok {
 			cfg.HasRoutineChecks = true

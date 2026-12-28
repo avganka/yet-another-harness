@@ -114,7 +114,7 @@ func printUsage() {
 
 Подкоманды:
   yah flow <slug> <action> [arg] [--fresh|--reuse] [--runtime auto|orca|opencode|codex|claude|manual]
-  yah role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
+  yah role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--pack PACKS] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
   yah worktree <repo> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]
   yah gates install-hooks [--only-current] | check <base> [end]
   yah workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...
@@ -310,6 +310,7 @@ func cmdRole(ctx context.Context, args []string) error {
 		dispatchToken string
 		baseRef       string
 		ticket        string
+		packs         []string
 		branchName    string
 		researchSlug  string
 		runtimeFlag   string
@@ -340,6 +341,12 @@ func cmdRole(ctx context.Context, args []string) error {
 				return errors.New("--ticket требует ID")
 			}
 			ticket = args[i+1]
+			i++
+		case "--pack":
+			if i+1 >= len(args) {
+				return errors.New("--pack требует значение (например, backend или backend,frontend).")
+			}
+			packs = append(packs, args[i+1])
 			i++
 		case "--branch":
 			if i+1 >= len(args) {
@@ -418,6 +425,7 @@ func cmdRole(ctx context.Context, args []string) error {
 		Base:          baseRef,
 		Branch:        branchName,
 		Ticket:        ticket,
+		Packs:         packs,
 		ResearchSlug:  researchSlug,
 		Quick:         quick,
 		NoWorktree:    noWorktree,

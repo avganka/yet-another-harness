@@ -32,6 +32,7 @@ type FlowState struct {
 
 	Stage             string               `json:"stage,omitempty"`
 	Ticket            string               `json:"ticket,omitempty"`
+	Packs             []string             `json:"packs,omitempty"`
 	Fixes             int                  `json:"fixes,omitempty"`
 	Fallbacks         int                  `json:"fallbacks,omitempty"`
 	Spec              string               `json:"spec,omitempty"`

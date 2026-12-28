@@ -43,6 +43,7 @@ type PromptEvent struct {
 	Role            string
 	Slug            string
 	Ticket          string
+	Packs           []string
 	Branch          string
 	Root            string
 	State           *FlowState

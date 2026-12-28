@@ -4,7 +4,8 @@
 
 - **Мультирантайм:** работает одинаково в `orca`, `opencode`, `codex`, `claude` и `manual` ([подробнее](docs/runtimes.md)).
 - **Single-repo и Multi-repo (`--workspace`):** единая стейт-машина `FLOW`, параллельные гейты и работа со 100+ сервисами ([подробнее](docs/multi-repo.md)).
-- **Prefix Prompt Cache и Fresh-context:** статический префикс для кэширования промптов и чистая сессия Builder на повторных раундах `FLOW fix` ([архитектура](docs/architecture.md)).
+- **Доменные паки (`--pack` / `.yah.json` → `"packs"`):** встроенные линзы `backend`, `frontend`, `ios`, `android`, `devops` (в `//go:embed`, без лишних файлов в проектах; локальное переопределение и свои паки через `docs/agent-workflow/packs/<name>.md`; при пустом списке `[]` работает чистое базовое ядро).
+- **Prefix Prompt Cache и Fresh-context:** статический префикс для кэширования промптов (включая активные паки) и чистая сессия Builder на повторных раундах `FLOW fix` ([архитектура](docs/architecture.md)).
 - **Внешние коннекторы (`yah ext`):** универсальный интерфейс для `http`, `exec` и `mcp` с изоляцией секретов и ролевой политикой ([подробнее](docs/connectors.md)).
 - **Хуки и плагины:** проектные shell-хуки на любом языке в `.yah.json` и Go DI-плагины на `HookBus` ([подробнее](docs/plugins-and-hooks.md)).
 - **GitFlow и безопасность:** `FLOW sync`, `FLOW finish` (`local-merge` / `manual` / `pr`) и role-aware bash git-гардрейлы ([жизненный цикл](docs/lifecycle.md) · [GitFlow](docs/gitflow.md)).
@@ -68,7 +69,7 @@ yah migrate
 
 ### Оркестратор на основной ветке (`main`)
 
-При обычном диалоге в `main` без указания роли включается режим **Оркестратора** ([AGENTS.md](internal/templates/files/AGENTS.md), [role-orchestrator.md](internal/templates/files/docs/agent-workflow/role-orchestrator.md)): агент обсуждает архитектуру и читает код, не правит файлы в `main`, а перед запуском задачи открывает форму выбора режима (`Planner`, `Planner --quick`, `Researcher`, UI-аудит).
+При обычном диалоге в `main` без указания роли включается режим **Оркестратора** ([AGENTS.md](internal/templates/files/AGENTS.md), [role-orchestrator.md](internal/templates/files/docs/agent-workflow/role-orchestrator.md)): агент ведёт быстрые обсуждения и читает код без правок в `main`, определяет подходящие доменные паки (`--pack`), а перед запуском задачи открывает одно окно выбора режима (`Planner`, `Planner --quick`, `Researcher`). Глубокие исследования и спайки выносятся в `Researcher`, который всегда фиксирует проверенный отчёт в `docs/research/<slug>.md`.
 
 ### Жизненный цикл одной фичи
 
@@ -87,7 +88,7 @@ yah update [--check] [--version TAG]     # Обновление самого б�
 yah sync [target] [--dry-run]            # Синхронизация файлов харнесса в проекте с текущим yah
 yah migrate                              # Миграция старого/чужого харнесса
 yah flow <slug> <action> [arg]           # Стейт-машина фичи (FLOW)
-yah role <role> <slug> [флаги]           # Запуск роли (researcher|planner|builder|reviewer)
+yah role <role> <slug> [флаги]           # Запуск роли (researcher|planner|builder|reviewer), в т.ч. --pack backend,frontend
 yah worktree <repo> <slug> [флаги]       # Создание/поиск worktree фичи
 yah ext list|actions|schema|call|doctor  # Внешние коннекторы (HTTP / exec / MCP)
 yah secrets set|unset|list               # Хранилище секретов коннекторов

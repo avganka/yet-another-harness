@@ -219,18 +219,20 @@ func inspectServiceContext(repoPath string, info RepoEntry) serviceContext {
 	}
 	detected, _ := DetectRepoKind(repoPath, info.Kind)
 
-	var checks []string
-	if gatesCfg, err := core.LoadGateConfig(repoPath); err == nil && gatesCfg.HasRoutineChecks {
-		for _, c := range gatesCfg.RoutineChecks {
-			if strings.TrimSpace(c) != "" {
-				checks = append(checks, c)
-			}
+	rawChecks := info.RoutineChecks
+	if gatesCfg, err := core.LoadGateConfig(repoPath); err == nil {
+		if gatesCfg.HasPacks && !core.IsAutoPacks(gatesCfg.Packs) {
+			detected.Packs = gatesCfg.Packs
+			detected.IsFrontend = core.HasPack(gatesCfg.Packs, "frontend")
 		}
-	} else if len(info.RoutineChecks) > 0 {
-		for _, c := range info.RoutineChecks {
-			if strings.TrimSpace(c) != "" {
-				checks = append(checks, c)
-			}
+		if gatesCfg.HasRoutineChecks {
+			rawChecks = gatesCfg.RoutineChecks
+		}
+	}
+	var checks []string
+	for _, c := range rawChecks {
+		if strings.TrimSpace(c) != "" {
+			checks = append(checks, c)
 		}
 	}
 

@@ -76,6 +76,7 @@ type LaunchOptions struct {
 	DispatchToken string
 	Base          string
 	Ticket        string
+	Packs         []string
 	Branch        string
 	ResearchSlug  string
 	Quick         bool
@@ -125,6 +126,11 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	if err := hctx.Config.EffectiveGit().ValidateTicket(opts.Ticket); err != nil {
 		return nil, err
 	}
+	normPacks, err := core.NormalizePacks(opts.Packs, false)
+	if err != nil {
+		return nil, err
+	}
+	opts.Packs = normPacks
 	info := opts.WorktreeInfo
 	if info == nil {
 		var err error
@@ -162,20 +168,26 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 		if err := core.RememberTicket(ctx, workCtx.Store, wtRoot, slug, opts.Ticket); err != nil {
 			return nil, err
 		}
+		if err := core.RememberPacks(ctx, workCtx.Store, wtRoot, slug, opts.Packs); err != nil {
+			return nil, err
+		}
 	}
 	var state *core.FlowState
 	if opts.StateOverride != nil {
 		state = opts.StateOverride
-	} else if dispatched {
+	} else if workCtx.Store != nil && (dispatched || roleName == "planner") {
 		stPath, err := workCtx.Store.StatePath(ctx, wtRoot, slug)
 		if err != nil {
-			return nil, err
+			if dispatched {
+				return nil, err
+			}
+		} else if loaded, err := workCtx.Store.Load(stPath); err != nil {
+			if dispatched {
+				return nil, err
+			}
+		} else {
+			state = &loaded
 		}
-		loaded, err := workCtx.Store.Load(stPath)
-		if err != nil {
-			return nil, err
-		}
-		state = &loaded
 	}
 
 	if dispatched {
@@ -224,6 +236,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 			Slug:       slug,
 			Branch:     branch,
 			Ticket:     opts.Ticket,
+			Packs:      opts.Packs,
 			Root:       wtRoot,
 			State:      state,
 			Quick:      opts.Quick,

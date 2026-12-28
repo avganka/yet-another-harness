@@ -77,7 +77,7 @@ func TestLargeWorkspaceCompactPromptCacheAndFSObservation(t *testing.T) {
 	if err := hctx.Register(
 		NewPromptCorePlugin(nil),
 		NewWorkspaceContextPlugin(),
-		NewFrontendUIPlugin(nil),
+		NewDomainPacksPlugin(nil),
 		NewFreshContextPlugin(),
 		NewFSObservationPlugin(),
 	); err != nil {
