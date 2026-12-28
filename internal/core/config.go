@@ -158,9 +158,23 @@ func (g GitConfig) FetchEnabled() bool { return g.FetchBeforeBranch == nil || *g
 
 func (g GitConfig) validate() error {
 	n := g.Normalized()
-	for _, pair := range [][2]string{{g.SyncStrategy, n.SyncStrategy}, {g.PushPolicy, n.PushPolicy}, {g.FinishMode, n.FinishMode}, {g.MergeStrategy, n.MergeStrategy}, {g.CommitArtifacts, n.CommitArtifacts}, {g.CommitPreset, n.CommitPreset}, {g.provider(), n.provider()}} {
-		if pair[0] != "" && pair[0] != pair[1] {
-			return fmt.Errorf("неизвестное значение git: %q", pair[0])
+	checks := []struct {
+		field   string
+		raw     string
+		norm    string
+		allowed string
+	}{
+		{"sync_strategy", g.SyncStrategy, n.SyncStrategy, "merge, rebase"},
+		{"push_policy", g.PushPolicy, n.PushPolicy, "deny, feature-only, allow"},
+		{"finish_mode", g.FinishMode, n.FinishMode, "local-merge, pr, manual"},
+		{"merge_strategy", g.MergeStrategy, n.MergeStrategy, "no-ff, ff-only, squash"},
+		{"commit_artifacts", g.CommitArtifacts, n.CommitArtifacts, "local-only, always, never"},
+		{"commit_preset", g.CommitPreset, n.CommitPreset, "conventional"},
+		{"pr.provider", g.provider(), n.provider(), "auto, github, gitlab"},
+	}
+	for _, c := range checks {
+		if c.raw != "" && c.raw != c.norm {
+			return fmt.Errorf("неизвестное значение git.%s: %q (допустимо: %s)", c.field, c.raw, c.allowed)
 		}
 	}
 	if !regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]*$`).MatchString(n.Remote) {

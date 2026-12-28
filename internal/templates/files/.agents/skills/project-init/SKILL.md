@@ -33,4 +33,4 @@ description: "Разовый онбординг проекта после instal
 
 ## GitFlow
 
-При настройке GitFlow согласуй секцию git в .yah.json. Уточни default_branch, branch_template, ticket_pattern, требования к коммитам, push_policy, sync_strategy и finish_mode. Для pr настрой провайдера, squash, delete_branch и auto_merge. После изменения политик обнови хуки через `yah gates install-hooks`.
+При настройке GitFlow согласуй секцию `git` в `.yah.json`: `default_branch`, `branch_template`, `ticket_pattern`, требования к коммитам (`commit_preset`: `"conventional"` или `commit_pattern`), `push_policy` (`"deny"` по умолчанию | `"feature-only"` | `"allow"`), `sync_strategy` (`"merge"` по умолчанию | `"rebase"`), `finish_mode` (`"local-merge"` по умолчанию | `"pr"` | `"manual"`), `merge_strategy` (`"no-ff"` по умолчанию | `"ff-only"` | `"squash"`), `commit_artifacts` (`"local-only"` по умолчанию | `"always"` | `"never"`). Для `pr` настрой `connector`/`provider` (`"auto"` по умолчанию | `"github"` | `"gitlab"`), `squash`, `delete_branch` и `auto_merge`. После изменения политик обнови хуки через `yah gates install-hooks`.

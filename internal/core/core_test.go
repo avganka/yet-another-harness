@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -120,6 +121,36 @@ func TestLoadGateConfigDefaultsAndCustom(t *testing.T) {
 	}
 	if len(cfg.Hooks["validate_done"]) != 1 || cfg.Hooks["validate_done"][0].Command != "echo ok" {
 		t.Fatalf("unexpected hooks: %+v", cfg.Hooks)
+	}
+}
+
+func TestLoadGateConfigInvalidGitEnumIncludesFieldAndAllowedValues(t *testing.T) {
+	cases := []struct {
+		body    string
+		field   string
+		allowed string
+	}{
+		{`{"git":{"push_policy":"never"}}`, "git.push_policy", "deny, feature-only, allow"},
+		{`{"git":{"finish_mode":"merge"}}`, "git.finish_mode", "local-merge, pr, manual"},
+		{`{"git":{"sync_strategy":"fast-forward"}}`, "git.sync_strategy", "merge, rebase"},
+		{`{"git":{"merge_strategy":"rebase"}}`, "git.merge_strategy", "no-ff, ff-only, squash"},
+		{`{"git":{"commit_artifacts":"auto"}}`, "git.commit_artifacts", "local-only, always, never"},
+		{`{"git":{"commit_preset":"angular"}}`, "git.commit_preset", "conventional"},
+		{`{"git":{"pr":{"provider":"bitbucket"}}}`, "git.pr.provider", "auto, github, gitlab"},
+	}
+	for _, tc := range cases {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadGateConfig(dir)
+		if err == nil {
+			t.Fatalf("expected error for %s", tc.body)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, tc.field) || !strings.Contains(msg, tc.allowed) {
+			t.Fatalf("error %q must mention %q and allowed values %q", msg, tc.field, tc.allowed)
+		}
 	}
 }
 
