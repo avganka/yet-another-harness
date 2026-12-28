@@ -105,7 +105,7 @@ func TestLoadGateConfigDefaultsAndCustom(t *testing.T) {
 			"validate_done": [{"matcher": "builder", "command": "echo ok", "timeout": 15}]
 		}
 	}`
-	if err := os.WriteFile(filepath.Join(dir, ".agent-flow.json"), []byte(raw), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = LoadGateConfig(dir)

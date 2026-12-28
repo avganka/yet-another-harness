@@ -6,7 +6,7 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // OpenConversation starts an interactive assistant in the current checkout.

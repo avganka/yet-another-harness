@@ -26,7 +26,7 @@ type PRConfig struct {
 }
 
 // GitConfig configures GitFlow, branch/commit naming rules, tracker ticket IDs,
-// push policy, and finish/PR behavior inside .agent-flow.json ("git" section).
+// push policy, and finish/PR behavior inside .yah.json ("git" section).
 type GitConfig struct {
 	raw                    json.RawMessage
 	SyncStrategy           string    `json:"sync_strategy,omitempty"`
@@ -52,7 +52,7 @@ type GitConfig struct {
 	RulesNote              string    `json:"rules_note,omitempty"` // freeform GitFlow summary injected into prompts
 }
 
-// ShellHookConfig describes one external project shell hook in .agent-flow.json.
+// ShellHookConfig describes one external project shell hook in .yah.json.
 type ShellHookConfig struct {
 	Matcher string `json:"matcher,omitempty"`
 	Command string `json:"command"`
@@ -61,7 +61,7 @@ type ShellHookConfig struct {
 }
 
 // RoleModelConfig specifies a preferred (agent, model, effort) entry for a role
-// in Orca runtime (stored in .agent-flow.json under "role_models").
+// in Orca runtime (stored in .yah.json under "role_models").
 type RoleModelConfig struct {
 	Agent  string `json:"agent"`
 	Model  string `json:"model"`
@@ -69,7 +69,7 @@ type RoleModelConfig struct {
 }
 
 // GateConfig represents project-level harness configuration loaded from
-// .agent-flow.json or docs/agent-workflow/config.json.
+// .yah.json or docs/agent-workflow/config.json.
 type GateConfig struct {
 	RoutineChecks     []string                     `json:"routine_checks,omitempty"`
 	TimeoutSeconds    int                          `json:"timeout_seconds,omitempty"`
@@ -328,10 +328,10 @@ func DefaultGateConfig() GateConfig {
 	}
 }
 
-// LoadGateConfig reads .agent-flow.json or docs/agent-workflow/config.json if present.
+// LoadGateConfig reads .yah.json or docs/agent-workflow/config.json if present.
 func LoadGateConfig(root string) (GateConfig, error) {
 	cfg := DefaultGateConfig()
-	for _, rel := range []string{".agent-flow.json", filepath.Join("docs", "agent-workflow", "config.json")} {
+	for _, rel := range []string{".yah.json", filepath.Join("docs", "agent-workflow", "config.json")} {
 		p := filepath.Join(root, rel)
 		info, err := os.Stat(p)
 		if err != nil {

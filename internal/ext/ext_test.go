@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 var emptyArgs = json.RawMessage("{}")
@@ -136,7 +136,7 @@ func TestExecTrustPolicyRedactionAndOutput(t *testing.T) {
 		_, err := s.Call(ctx, c.Name, action, emptyArgs, "")
 		requireError(t, err, "FORBIDDEN")
 	}
-	state := filepath.Join(s.GitDir, "agent-flow-feature.json")
+	state := filepath.Join(s.GitDir, "yah-feature.json")
 	writeTestFile(t, state, `{"stage":"reviewing"}`, 0600)
 	_, err = s.Call(ctx, c.Name, "get_doc", emptyArgs, "")
 	requireError(t, err, "current flow stage")
@@ -152,7 +152,7 @@ func TestExecTrustPolicyRedactionAndOutput(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.Split(string(out), "\n")[1]), &meta); err != nil {
 		t.Fatal(err)
 	}
-	if !meta.Truncated || len(meta.Data) != 20 || filepath.Dir(meta.Path) != filepath.Join(s.GitDir, "agent-flow-ext-out") {
+	if !meta.Truncated || len(meta.Data) != 20 || filepath.Dir(meta.Path) != filepath.Join(s.GitDir, "yah-ext-out") {
 		t.Fatalf("incorrect spill %s", out)
 	}
 	full, err := os.ReadFile(meta.Path)
@@ -175,7 +175,7 @@ func TestExecTrustPolicyRedactionAndOutput(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(s.Root, "alias")); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"../outside", "alias/out", ".git/sample", ".AGENT-FLOW.JSON", filepath.Join(t.TempDir(), "out")} {
+	for _, path := range []string{"../outside", "alias/out", ".git/sample", ".YAH.JSON", filepath.Join(t.TempDir(), "out")} {
 		if _, err := s.Call(ctx, c.Name, "get_doc", emptyArgs, path); err == nil {
 			t.Errorf("accepted unsafe path %s", path)
 		}
@@ -253,12 +253,12 @@ func TestReviewerAndAmbiguousStages(t *testing.T) {
 	c.Roles = []string{"reviewer"}
 	_, err := s.identity(c)
 	requireError(t, err, "FORBIDDEN")
-	writeTestFile(t, filepath.Join(s.GitDir, "agent-flow-feature.json"), `{"stage":"reviewing"}`, 0600)
+	writeTestFile(t, filepath.Join(s.GitDir, "yah-feature.json"), `{"stage":"reviewing"}`, 0600)
 	id, err := s.identity(c)
 	if err != nil || id.Role != "reviewer" || id.Slug != "feature" {
 		t.Fatal(id, err)
 	}
-	writeTestFile(t, filepath.Join(s.GitDir, "agent-flow-other.json"), `{"stage":"building"}`, 0600)
+	writeTestFile(t, filepath.Join(s.GitDir, "yah-other.json"), `{"stage":"building"}`, 0600)
 	_, err = s.identity(c)
 	requireError(t, err, "ambiguous")
 }
@@ -294,7 +294,7 @@ func TestTrustAndStateInLinkedWorktree(t *testing.T) {
 	if _, err := linked.checkTrust(c); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(linked.GitDir, "agent-flow-feature.json"), `{"stage":"reviewing"}`, 0600)
+	writeTestFile(t, filepath.Join(linked.GitDir, "yah-feature.json"), `{"stage":"reviewing"}`, 0600)
 	id, err := linked.identity(c)
 	if err != nil || id.Role != "reviewer" {
 		t.Fatal(id, err)

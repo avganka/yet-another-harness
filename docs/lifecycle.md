@@ -48,13 +48,13 @@
 - **`.worktreeinclude`** в корне репозитория (синтаксис `.gitignore`, включая `!`-отрицания) перечисляет локальные некоммитимые файлы (`.env.local`, `local.properties`, `*.keystore`), которые автоматически копируются в каждый новый worktree без перезаписи существующих. При `FLOW cleanup` нетронутые копии удаляются, а изменённые пользователем файлы сохраняются с предупреждением.
 - **Реестр `dismissed` замечаний (`FLOW dismiss`):** спорное замечание ревью можно пометить как принятое к сведению — оно исключается из `RepeatedRejection` и передаётся в `PromptDynamic` для Reviewer (не поднимать повторно) и Builder на `fixing` (не исправлять):
   ```bash
-  agent-flow flow <slug> dismiss "Вынести helper в отдельный пакет" --reason "оставляем ради простоты"
-  agent-flow flow <slug> dismiss          # показать список в JSON
-  agent-flow flow <slug> dismiss --clear  # очистить список
+  yah flow <slug> dismiss "Вынести helper в отдельный пакет" --reason "оставляем ради простоты"
+  yah flow <slug> dismiss          # показать список в JSON
+  yah flow <slug> dismiss --clear  # очистить список
   ```
-- **Диагностический архив (`agent-flow dump`):** собирает `.tar.gz` (`state.json` без `token`, отфильтрованный `metrics.jsonl`, `agent-flow.json`, `git-info.txt`, промпты, preview-логи и с `--with-artifacts` файлы `docs/features/<slug>/*.md`) с маскированием секретов через `core.Redact`:
+- **Диагностический архив (`yah dump`):** собирает `.tar.gz` (`state.json` без `token`, отфильтрованный `metrics.jsonl`, `yah.json`, `git-info.txt`, промпты, preview-логи и с `--with-artifacts` файлы `docs/features/<slug>/*.md`) с маскированием секретов через `core.Redact`:
   ```bash
-  agent-flow dump <slug> [--with-artifacts] [-o ./dir]
+  yah dump <slug> [--with-artifacts] [-o ./dir]
   ```
 
 Настройка веток, тикетов и Git-хуков описана в [gitflow.md](gitflow.md).

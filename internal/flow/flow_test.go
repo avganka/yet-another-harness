@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/flow"
-	"github.com/alexkalmuk/ai-harness/internal/plugins"
-	"github.com/alexkalmuk/ai-harness/internal/role"
+	"yah/internal/core"
+	"yah/internal/flow"
+	"yah/internal/plugins"
+	"yah/internal/role"
 )
 
 type stubOrca struct {

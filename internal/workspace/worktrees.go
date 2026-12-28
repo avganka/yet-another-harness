@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/guardrails"
-	"github.com/alexkalmuk/ai-harness/internal/worktree"
+	"yah/internal/core"
+	"yah/internal/guardrails"
+	"yah/internal/worktree"
 )
 
 func runPool(n, limit int, fn func(i int)) {
@@ -620,7 +620,7 @@ func RemoveMountedWorktrees(
 }
 
 // InstallWorkspaceGuardrails installs git guardrails in workspace root and all registered repos,
-// honoring git.push_policy and git.protected_branches from .agent-flow.json (with workspace inheritance).
+// honoring git.push_policy and git.protected_branches from .yah.json (with workspace inheritance).
 func InstallWorkspaceGuardrails(ctx context.Context, git core.GitRunner, root string) (map[string]any, error) {
 	cfg, err := LoadConfig(ctx, git, root)
 	if err != nil {

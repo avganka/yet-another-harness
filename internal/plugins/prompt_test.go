@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/role"
+	"yah/internal/core"
+	"yah/internal/role"
 )
 
 func seedWorkflowDocs(t *testing.T, root string) {

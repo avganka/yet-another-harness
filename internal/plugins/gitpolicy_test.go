@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/plugins"
+	"yah/internal/core"
+	"yah/internal/plugins"
 )
 
 func initPolicyRepo(t *testing.T, branch string) (string, core.GitRunner, string) {
@@ -165,7 +165,7 @@ func TestGitPolicyInheritance(t *testing.T) {
 	dir := t.TempDir()
 	load := func(body string) *core.GitConfig {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, ".agent-flow.json"), []byte(body), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(body), 0644); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := core.LoadGateConfig(dir)

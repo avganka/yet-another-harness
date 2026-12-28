@@ -1,6 +1,6 @@
 package plugins
 
-import "github.com/alexkalmuk/ai-harness/internal/core"
+import "yah/internal/core"
 
 // RegisterAll registers the complete set of built-in DI plugins on ctx.
 func RegisterAll(ctx *core.Context, fallbackReadDoc func(rel string) (string, bool)) error {

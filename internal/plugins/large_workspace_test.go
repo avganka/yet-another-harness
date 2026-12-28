@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/role"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/role"
+	"yah/internal/workspace"
 )
 
 func TestLargeWorkspaceCompactPromptCacheAndFSObservation(t *testing.T) {
@@ -101,7 +101,7 @@ func TestLargeWorkspaceCompactPromptCacheAndFSObservation(t *testing.T) {
 		if s1 != s2 {
 			t.Fatalf("%s compact static prefix must be identical across features!", rName)
 		}
-		if !strings.Contains(s1, "agent-flow workspace find") || !strings.Contains(s1, "agent-flow workspace grep") {
+		if !strings.Contains(s1, "yah workspace find") || !strings.Contains(s1, "yah workspace grep") {
 			t.Fatalf("%s compact static prefix missing discovery commands:\n%s", rName, s1)
 		}
 		if strings.Contains(d1, "be-16") || strings.Contains(d1, "fe-04") {

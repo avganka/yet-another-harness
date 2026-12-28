@@ -1,3 +1,3 @@
-module github.com/alexkalmuk/ai-harness
+module yah
 
 go 1.24

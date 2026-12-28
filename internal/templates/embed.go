@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 //go:embed all:files previous-workflow.txt

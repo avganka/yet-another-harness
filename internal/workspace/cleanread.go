@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func fileExists(p string) bool {
@@ -388,7 +388,7 @@ func FormatReadFileText(res ReadFileResult) string {
 		res.Repo, res.Path, res.Ref, res.StartLine, res.EndLine, res.TotalLines))
 	b.WriteString(res.Content)
 	if res.Truncated {
-		b.WriteString(fmt.Sprintf("\n… усечено (показано до строки %d из %d; продолжение: `agent-flow workspace read %s:%s --start %d`).",
+		b.WriteString(fmt.Sprintf("\n… усечено (показано до строки %d из %d; продолжение: `yah workspace read %s:%s --start %d`).",
 			res.EndLine, res.TotalLines, res.Repo, res.Path, res.EndLine+1))
 	}
 	return b.String()

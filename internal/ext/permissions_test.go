@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func TestHTTPReadWritePermissions(t *testing.T) {
@@ -53,7 +53,7 @@ func TestHTTPReadWritePermissions(t *testing.T) {
 	if err := service.Doctor(ctx, c.Name); err == nil {
 		t.Fatal("write-only connector could run read health check")
 	}
-	state := filepath.Join(service.GitDir, "agent-flow-feature.json")
+	state := filepath.Join(service.GitDir, "yah-feature.json")
 	writeTestFile(t, state, `{"stage":"reviewing"}`, 0600)
 	_, err = service.Call(ctx, c.Name, "write", args, "")
 	requireError(t, err, "unavailable during review")

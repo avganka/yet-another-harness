@@ -2,7 +2,7 @@
 
 MCP-драйвер — встроенный JSON-RPC 2.0 клиент на стандартной библиотеке Go. Он подключает готовые MCP-серверы по трём транспортам (`stdio`, `http` Streamable HTTP и `sse`) с фильтрацией инструментов через `allow_actions` / `deny_actions`, маскированием секретов и кэшированием каталога инструментов.
 
-Один файл `<name>.json` в `~/.agent-flow/connectors/` (личный) или `.agent-flow/connectors/` (проектный) описывает один коннектор.
+Один файл `<name>.json` в `~/.yah/connectors/` (личный) или `.yah/connectors/` (проектный) описывает один коннектор.
 
 ## Параметры коннектора
 
@@ -17,9 +17,9 @@ MCP-драйвер — встроенный JSON-RPC 2.0 клиент на ст�
 | `allow_actions` | `[]string` | Да* | `[]` | Белый список имён MCP-инструментов (glob-шаблоны `path.Match`). Непопавшие инструменты скрываются даже в `ext actions`. |
 | `deny_actions` | `[]string` | Нет | `[]` | Чёрный список glob-шаблонов; имеет приоритет над `allow_actions`. |
 | `write_actions` | `[]string` | Нет | `[]` | Glob-шаблоны изменяющих инструментов (например, `["create_*", "update_*", "delete_*"]`). |
-| `secrets` | `[]string` | Нет | `[]` | Ключи из `~/.agent-flow/env.local` (для `stdio` передаются в `env`; для `http`/`sse` ключи из `auth` подтягиваются автоматически). |
+| `secrets` | `[]string` | Нет | `[]` | Ключи из `~/.yah/env.local` (для `stdio` передаются в `env`; для `http`/`sse` ключи из `auth` подтягиваются автоматически). |
 | `timeout_seconds` | `int` | Нет | `30` | Таймаут инициализации и вызова (`1..3600`). |
-| `max_output_bytes` | `int` | Нет | `12288` | Размер превью; большие ответы сохраняются в `.git/agent-flow-ext-out/`. Жёсткий предел — 64 МиБ. |
+| `max_output_bytes` | `int` | Нет | `12288` | Размер превью; большие ответы сохраняются в `.git/yah-ext-out/`. Жёсткий предел — 64 МиБ. |
 | `skill` | `string` | Нет | `""` | Относительный путь к файлу инструкции/скилла внутри проекта. |
 
 ### Специфичные поля MCP
@@ -37,7 +37,7 @@ MCP-драйвер — встроенный JSON-RPC 2.0 клиент на ст�
 
 - **Поддерживаемые версии MCP:** `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`.
 - **Ping и batch-сообщения:** клиент автоматически отвечает на серверные `ping` во всех транспортах и поддерживает пакетные JSON-RPC ответы (batch).
-- **Кэш `tools/list`:** каталог инструментов кэшируется в `~/.agent-flow/mcp-tools/` на 5 минут (ключ включает корень, имя, отпечаток конфига и секреты; значения секретов маскируются до записи). `agent-flow ext doctor` всегда обходит кэш.
+- **Кэш `tools/list`:** каталог инструментов кэшируется в `~/.yah/mcp-tools/` на 5 минут (ключ включает корень, имя, отпечаток конфига и секреты; значения секретов маскируются до записи). `yah ext doctor` всегда обходит кэш.
 - **Жизненный цикл сессии:** каждый вызов `ext call` открывает новую MCP-сессию (для Streamable HTTP при закрытии отправляется `DELETE` с `Mcp-Session-Id`). Для инструментов с браузерным OAuth или долгим состоянием между вызовами используйте нативный MCP-клиент либо [`exec`-обёртку](exec.md) над внешним мостом (например, `mcporter`).
 - **Безопасность SSE:** для `transport: "sse"` адрес из события `endpoint` обязан совпадать по origin (`scheme`, `host`, `port`) с `base_url`.
 
@@ -64,16 +64,16 @@ MCP-драйвер — встроенный JSON-RPC 2.0 клиент на ст�
 ```
 
 ```sh
-agent-flow secrets set WIKI_TOKEN
-agent-flow ext doctor
-agent-flow ext actions wiki
-agent-flow ext schema wiki get_page
-agent-flow ext call wiki get_page '{"id":"arch-overview"}'
+yah secrets set WIKI_TOKEN
+yah ext doctor
+yah ext actions wiki
+yah ext schema wiki get_page
+yah ext call wiki get_page '{"id":"arch-overview"}'
 ```
 
 ### 2. Локальный `stdio` MCP-сервер
 
-Файл `~/.agent-flow/connectors/postgres_mcp.json`:
+Файл `~/.yah/connectors/postgres_mcp.json`:
 
 ```json
 {
@@ -92,7 +92,7 @@ agent-flow ext call wiki get_page '{"id":"arch-overview"}'
 
 ### 3. Legacy SSE MCP-сервер с разделением на чтение и запись
 
-Файл `.agent-flow/connectors/linear.json`:
+Файл `.yah/connectors/linear.json`:
 
 ```json
 {
@@ -110,7 +110,7 @@ agent-flow ext call wiki get_page '{"id":"arch-overview"}'
 ```
 
 ```sh
-agent-flow secrets set LINEAR_TOKEN
-agent-flow ext trust linear
-agent-flow ext call linear get_issue '{"id":"ENG-101"}'
+yah secrets set LINEAR_TOKEN
+yah ext trust linear
+yah ext call linear get_issue '{"id":"ENG-101"}'
 ```

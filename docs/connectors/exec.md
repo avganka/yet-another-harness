@@ -2,7 +2,7 @@
 
 Exec-драйвер запускает локальный CLI или скрипт-обёртку (Bash, Python, Go, Node и т.д.). Это основной способ подключать корпоративные утилиты (`tsh`, `glab`, `psql`, `kubectl`), сложные API с пагинацией и OAuth-мосты.
 
-Один файл `<name>.json` в `~/.agent-flow/connectors/` (личный) или `.agent-flow/connectors/` (проектный) описывает один коннектор.
+Один файл `<name>.json` в `~/.yah/connectors/` (личный) или `.yah/connectors/` (проектный) описывает один коннектор.
 
 ## Параметры коннектора
 
@@ -17,9 +17,9 @@ Exec-драйвер запускает локальный CLI или скрип�
 | `allow_actions` | `[]string` | Да* | `[]` | Белый список имён действий (glob-шаблоны `path.Match`). |
 | `deny_actions` | `[]string` | Нет | `[]` | Чёрный список glob-шаблонов; имеет приоритет над `allow_actions`. |
 | `write_actions` | `[]string` | Нет | `[]` | Glob-шаблоны действий, изменяющих данные (например, `["create_*", "delete_*"]`). Harness не может угадать это по коду скрипта. |
-| `secrets` | `[]string` | Нет | `[]` | Имена ключей из `~/.agent-flow/env.local`, передаваемых в окружение процесса. Зарезервированные имена (`PATH`, `HOME`, `BASH_ENV`, `ENV`, `LD_*`, `DYLD_*`) запрещены. |
+| `secrets` | `[]string` | Нет | `[]` | Имена ключей из `~/.yah/env.local`, передаваемых в окружение процесса. Зарезервированные имена (`PATH`, `HOME`, `BASH_ENV`, `ENV`, `LD_*`, `DYLD_*`) запрещены. |
 | `timeout_seconds` | `int` | Нет | `30` | Таймаут выполнения команды в секундах (`1..3600`). |
-| `max_output_bytes` | `int` | Нет | `12288` | Размер превью; большие ответы сохраняются в `.git/agent-flow-ext-out/`. Жёсткий предел — 64 МиБ. |
+| `max_output_bytes` | `int` | Нет | `12288` | Размер превью; большие ответы сохраняются в `.git/yah-ext-out/`. Жёсткий предел — 64 МиБ. |
 | `skill` | `string` | Нет | `""` | Относительный путь к файлу инструкции/скилла внутри проекта. |
 
 ### Специфичные поля Exec
@@ -57,13 +57,13 @@ Exec-драйвер запускает локальный CLI или скрип�
 
 ## Доверие и безопасность
 
-Любой проектный `exec`-коннектор (из `.agent-flow/connectors/`) требует явного подтверждения через `agent-flow ext trust <name>`. В SHA-256 отпечаток входят конфиг, исполняемый файл, файлы-аргументы из `command`/`describe_command`/`health_command` и все пути из `trust_files`. При изменении любого из них требуется новое подтверждение.
+Любой проектный `exec`-коннектор (из `.yah/connectors/`) требует явного подтверждения через `yah ext trust <name>`. В SHA-256 отпечаток входят конфиг, исполняемый файл, файлы-аргументы из `command`/`describe_command`/`health_command` и все пути из `trust_files`. При изменении любого из них требуется новое подтверждение.
 
 ## Примеры
 
 ### 1. Локальный read-only коннектор без секретов
 
-Файл `.agent-flow/connectors/local_status.json`:
+Файл `.yah/connectors/local_status.json`:
 
 ```json
 {
@@ -76,8 +76,8 @@ Exec-драйвер запускает локальный CLI или скрип�
 ```
 
 ```sh
-agent-flow ext trust local_status
-agent-flow ext call local_status get_status
+yah ext trust local_status
+yah ext call local_status get_status
 ```
 
 ### 2. Обёртка над CLI с проверкой сессии (`AUTH_EXPIRED`)
@@ -86,7 +86,7 @@ agent-flow ext call local_status get_status
 
 ### 3. Скрипт с `secrets`, `actions`, `write_actions` и `trust_files`
 
-Файл `.agent-flow/connectors/db_readonly.json`:
+Файл `.yah/connectors/db_readonly.json`:
 
 ```json
 {
@@ -120,8 +120,8 @@ agent-flow ext call local_status get_status
 ```
 
 ```sh
-agent-flow secrets set ANALYTICS_DSN
-agent-flow ext trust db_readonly
-agent-flow ext doctor
-agent-flow ext call db_readonly describe_table '{"table":"orders"}'
+yah secrets set ANALYTICS_DSN
+yah ext trust db_readonly
+yah ext doctor
+yah ext call db_readonly describe_table '{"table":"orders"}'
 ```

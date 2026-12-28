@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/role"
-	"github.com/alexkalmuk/ai-harness/internal/templates"
+	"yah/internal/core"
+	"yah/internal/role"
+	"yah/internal/templates"
 )
 
 func BenchmarkPromptAssemblyStaticAndDynamic(b *testing.B) {

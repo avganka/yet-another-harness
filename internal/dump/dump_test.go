@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func readTarGzEntries(t *testing.T, archivePath string) map[string]string {
@@ -59,9 +59,9 @@ func TestCreateBuildsRedactedArchive(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = os.WriteFile(filepath.Join(dir, ".agent-flow.json"), []byte(`{"routine_checks":["go test ./..."]}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"routine_checks":["go test ./..."]}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, ".env.local"), []byte("APP_SECRET=my_local_super_secret_42\n"), 0o600)
-	_, _ = git.Run(ctx, dir, "add", ".agent-flow.json")
+	_, _ = git.Run(ctx, dir, "add", ".yah.json")
 	if _, err := git.Run(ctx, dir, "commit", "-m", "init"); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestCreateBuildsRedactedArchive(t *testing.T) {
 	}
 	metrics := `{"ts":1,"slug":"demo","event":"accepted","note":"ghp_1234567890abcdefghijklmnopqrstuvwxyz1234"}` + "\n" +
 		`{"ts":2,"slug":"other","event":"merged"}` + "\n"
-	_ = os.WriteFile(filepath.Join(commonDir, "agent-flow-metrics.jsonl"), []byte(metrics), 0o644)
+	_ = os.WriteFile(filepath.Join(commonDir, "yah-metrics.jsonl"), []byte(metrics), 0o644)
 
 	// Saved prompt containing a .env.local secret.
 	gitDir, err := git.Run(ctx, dir, "rev-parse", "--absolute-git-dir")
@@ -113,7 +113,7 @@ func TestCreateBuildsRedactedArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if res.SizeBytes == 0 || !strings.HasSuffix(res.ArchivePath, "agent-flow-dump-demo-20261228-160000.tar.gz") {
+	if res.SizeBytes == 0 || !strings.HasSuffix(res.ArchivePath, "yah-dump-demo-20261228-160000.tar.gz") {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 

@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/workspace"
 )
 
 const FSObservationHeading = "Проверенные файлы и контракты"

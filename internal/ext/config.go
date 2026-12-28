@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 const maxResponse = 64 << 20
@@ -30,7 +30,7 @@ var (
 	headerPattern = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_|~-]+$`)
 )
 
-// ValidRole reports whether role is one of the built-in agent-flow workflow roles.
+// ValidRole reports whether role is one of the built-in yah workflow roles.
 func ValidRole(role string) bool {
 	return slices.Contains(validRoles, role)
 }
@@ -42,14 +42,14 @@ type Connector struct {
 }
 
 func Home() (string, error) {
-	if value := os.Getenv("AGENT_FLOW_HOME"); value != "" {
+	if value := os.Getenv("YAH_HOME"); value != "" {
 		return filepath.Abs(value)
 	}
 	home, err := os.UserHomeDir()
-	return filepath.Join(home, ".agent-flow"), err
+	return filepath.Join(home, ".yah"), err
 }
 
-const projectConnectorsDir = ".agent-flow/connectors"
+const projectConnectorsDir = ".yah/connectors"
 
 // Load merges personal and project connector files. Project entries replace
 // personal entries with the same name, including their permissions and credentials.

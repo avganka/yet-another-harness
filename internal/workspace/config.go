@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 const (
@@ -20,7 +20,7 @@ const (
 	DefaultReposDir          = "repos"
 	WorkspaceRepoName        = "workspace"
 	ServicesDoc              = "docs/workspace-services.md"
-	SkillOwnerMarker         = ".agent-flow-workspace-owner"
+	SkillOwnerMarker         = ".yah-workspace-owner"
 	DefaultLargeThreshold    = 15
 	DefaultWorkerConcurrency = 8
 )
@@ -32,7 +32,7 @@ var (
 		"CODING_STANDARDS.md",
 		"GLOSSARY.md",
 		"DESIGN.md",
-		".agent-flow.json",
+		".yah.json",
 	}
 	ValidRepoKinds = []string{"frontend", "backend", "service", "auto"}
 	CoreSkillNames = map[string]bool{

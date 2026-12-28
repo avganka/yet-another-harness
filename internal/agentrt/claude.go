@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // ClaudeRuntime runs roles via `claude -p` (Claude Code CLI headless mode)
@@ -21,7 +21,7 @@ func NewClaudeRuntime(git core.GitRunner) *ClaudeRuntime {
 	if git == nil {
 		git = core.NewExecGitRunner()
 	}
-	bin := strings.TrimSpace(os.Getenv("AGENT_FLOW_CLAUDE_BIN"))
+	bin := strings.TrimSpace(os.Getenv("YAH_CLAUDE_BIN"))
 	if bin == "" {
 		bin = "claude"
 	}
@@ -81,12 +81,12 @@ func (r *ClaudeRuntime) DispatchRole(
 	if reuse {
 		args = append(args, "--resume", prevSession)
 	}
-	model := resolveRuntimeModel(hctx.Config, req.Role, "AGENT_FLOW_CLAUDE_MODEL")
+	model := resolveRuntimeModel(hctx.Config, req.Role, "YAH_CLAUDE_MODEL")
 	if model != "" {
 		args = append(args, "--model", model)
 	}
 	if req.Dispatched {
-		permMode := strings.TrimSpace(os.Getenv("AGENT_FLOW_CLAUDE_PERMISSION_MODE"))
+		permMode := strings.TrimSpace(os.Getenv("YAH_CLAUDE_PERMISSION_MODE"))
 		if permMode == "" {
 			permMode = "acceptEdits"
 		}
@@ -126,7 +126,7 @@ func (r *ClaudeRuntime) DispatchRole(
 }
 
 func (r *ClaudeRuntime) OpenConversation(ctx context.Context, root string, cfg core.GateConfig, _, prompt string) error {
-	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "AGENT_FLOW_CLAUDE_MODEL", prompt)
+	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "YAH_CLAUDE_MODEL", prompt)
 }
 
 func (r *ClaudeRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {

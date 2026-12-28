@@ -16,15 +16,15 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/alexkalmuk/ai-harness/internal/ext"
+	"yah/internal/ext"
 )
 
-const extUsage = `agent-flow ext list [--role <role>]
-agent-flow ext actions <name> [query]
-agent-flow ext schema <name> <action>
-agent-flow ext call <name> <action> ['<json>'] [--out <path>]
-agent-flow ext doctor
-agent-flow ext trust [name]`
+const extUsage = `yah ext list [--role <role>]
+yah ext actions <name> [query]
+yah ext schema <name> <action>
+yah ext call <name> <action> ['<json>'] [--out <path>]
+yah ext doctor
+yah ext trust [name]`
 
 func cmdExt(ctx context.Context, args []string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -256,7 +256,7 @@ func confirmConnectorTrustFrom(ctx context.Context, r io.Reader, w io.Writer, se
 }
 
 func cmdSecrets(ctx context.Context, args []string) error {
-	const usage = "agent-flow secrets set <KEY> | unset <KEY> | list"
+	const usage = "yah secrets set <KEY> | unset <KEY> | list"
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		fmt.Println(usage)
 		return nil

@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/ext"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/ext"
+	"yah/internal/workspace"
 )
 
 type publication struct {

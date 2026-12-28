@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const modulePrefix = "github.com/alexkalmuk/ai-harness/"
+const modulePrefix = "yah/"
 
 type packageFile struct {
 	pkg     string // e.g. "internal/core"

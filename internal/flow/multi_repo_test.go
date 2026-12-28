@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/ext"
-	"github.com/alexkalmuk/ai-harness/internal/flow"
-	"github.com/alexkalmuk/ai-harness/internal/plugins"
-	"github.com/alexkalmuk/ai-harness/internal/role"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/ext"
+	"yah/internal/flow"
+	"yah/internal/plugins"
+	"yah/internal/role"
+	"yah/internal/workspace"
 )
 
 func initNamedGitRepo(t *testing.T, dir, branch string, files map[string]string) string {
@@ -70,7 +70,7 @@ func workspaceLifecycle(t *testing.T, pr bool) {
 		"README.md": "workspace\n",
 	})
 	apiMain := initNamedGitRepo(t, filepath.Join(base, "api"), "main", map[string]string{
-		".agent-flow.json": `{"git":{"branch_template":"fix/{slug}","branch_pattern":"^fix/"}}`,
+		".yah.json": `{"git":{"branch_template":"fix/{slug}","branch_pattern":"^fix/"}}`,
 		"api.go":           "package api\nfunc Hello() string { return \"v1\" }\n",
 	})
 	webMain := initNamedGitRepo(t, filepath.Join(base, "web"), "main", map[string]string{
@@ -256,7 +256,7 @@ func workspaceLifecycle(t *testing.T, pr bool) {
 		defer server.Close()
 		publicationURL = server.URL + "/org/api/pull/42"
 		home := t.TempDir()
-		t.Setenv("AGENT_FLOW_HOME", home)
+		t.Setenv("YAH_HOME", home)
 		token := "workspace-test-token"
 		if err := ext.UpdateSecret(home, "WORKSPACE_TOKEN", &token); err != nil {
 			t.Fatal(err)

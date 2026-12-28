@@ -1,6 +1,6 @@
 # HTTP-коннекторы (`kind: "http"`)
 
-HTTP-драйвер подключает REST API декларативно, без написания скриптов. Один файл `<name>.json` в `~/.agent-flow/connectors/` (личный) или `.agent-flow/connectors/` (проектный) описывает один коннектор.
+HTTP-драйвер подключает REST API декларативно, без написания скриптов. Один файл `<name>.json` в `~/.yah/connectors/` (личный) или `.yah/connectors/` (проектный) описывает один коннектор.
 
 > Для сложной пагинации, многошаговых запросов или трансформации HTML используйте [`exec`-коннектор](exec.md).
 
@@ -16,9 +16,9 @@ HTTP-драйвер подключает REST API декларативно, бе
 | `permissions` | `object` | Нет | `{"read":true,"write":false}` | `read` и `write` (`bool`). Запись всегда блокируется на стадии `reviewing`. |
 | `allow_actions` | `[]string` | Да* | `[]` | Белый список имён действий (glob-шаблоны `path.Match`). Без совпадения вызов запрещён. |
 | `deny_actions` | `[]string` | Нет | `[]` | Чёрный список glob-шаблонов; имеет приоритет над `allow_actions`. |
-| `secrets` | `[]string` | Нет | `[]` | Дополнительные имена ключей из `~/.agent-flow/env.local` (ключи из `auth` подтягиваются автоматически). |
+| `secrets` | `[]string` | Нет | `[]` | Дополнительные имена ключей из `~/.yah/env.local` (ключи из `auth` подтягиваются автоматически). |
 | `timeout_seconds` | `int` | Нет | `30` | Общий таймаут вызова в секундах (`1..3600`). |
-| `max_output_bytes` | `int` | Нет | `12288` | Размер превью в терминале; более крупные ответы сохраняются в `.git/agent-flow-ext-out/`. Жёсткий предел — 64 МиБ. |
+| `max_output_bytes` | `int` | Нет | `12288` | Размер превью в терминале; более крупные ответы сохраняются в `.git/yah-ext-out/`. Жёсткий предел — 64 МиБ. |
 | `skill` | `string` | Нет | `""` | Относительный путь к файлу инструкции/скилла внутри проекта (без `..`). |
 
 ### Специфичные поля HTTP
@@ -57,13 +57,13 @@ HTTP-драйвер подключает REST API декларативно, бе
 
 - **Ретраи:** для `GET`/`HEAD` выполняется до 3 попыток при сетевых ошибках и ответах `5xx` в пределах `timeout_seconds`. Запросы записи (`POST`/`PUT`/`PATCH`/`DELETE`) **не повторяются**.
 - **Маскирование:** значения всех секретов (включая `Basic`-пару в base64) маскируются в выводе и ошибках.
-- **Доверие:** проектный HTTP-коннектор в `.agent-flow/connectors/` требует `agent-flow ext trust <name>`, если он использует секреты или `permissions.write: true`.
+- **Доверие:** проектный HTTP-коннектор в `.yah/connectors/` требует `yah ext trust <name>`, если он использует секреты или `permissions.write: true`.
 
 ## Примеры
 
 ### 1. Read-only корпоративная вики (Bearer-токен)
 
-Файл `~/.agent-flow/connectors/wiki.json`:
+Файл `~/.yah/connectors/wiki.json`:
 
 ```json
 {
@@ -91,14 +91,14 @@ HTTP-драйвер подключает REST API декларативно, бе
 ```
 
 ```sh
-agent-flow secrets set WIKI_TOKEN
-agent-flow ext doctor
-agent-flow ext call wiki search_pages '{"query":"payments"}'
+yah secrets set WIKI_TOKEN
+yah ext doctor
+yah ext call wiki search_pages '{"query":"payments"}'
 ```
 
 ### 2. Трекер задач с Basic Auth и записью (`body_template`)
 
-Файл `.agent-flow/connectors/tracker.json`:
+Файл `.yah/connectors/tracker.json`:
 
 ```json
 {
@@ -130,10 +130,10 @@ agent-flow ext call wiki search_pages '{"query":"payments"}'
 ```
 
 ```sh
-agent-flow secrets set TRACKER_USER
-agent-flow secrets set TRACKER_API_TOKEN
-agent-flow ext trust tracker
-agent-flow ext call tracker get_issue '{"key":"APP-42"}'
+yah secrets set TRACKER_USER
+yah secrets set TRACKER_API_TOKEN
+yah ext trust tracker
+yah ext call tracker get_issue '{"key":"APP-42"}'
 ```
 
 ### 3. Готовые шаблоны GitHub и GitLab (чтение, CI, теги, публикация `FLOW finish`)

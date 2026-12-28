@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/role"
-	"github.com/alexkalmuk/ai-harness/internal/worktree"
+	"yah/internal/core"
+	"yah/internal/role"
+	"yah/internal/worktree"
 )
 
 // OrcaRuntime implements core.Runtime with all Orca-exclusive features:

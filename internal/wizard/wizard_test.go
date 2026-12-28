@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/agentrt"
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/agentrt"
+	"yah/internal/core"
 )
 
 func initRepo(t *testing.T, dir string, files map[string]string) string {
@@ -40,8 +40,8 @@ func initRepo(t *testing.T, dir string, files map[string]string) string {
 func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
 	dir := initRepo(t, filepath.Join(t.TempDir(), "app"), map[string]string{
 		"go.mod": "module demo\ngo 1.24\n",
-		// Existing custom hook must be preserved when wizard merges .agent-flow.json!
-		".agent-flow.json": `{"hooks":{"validate_done":[{"command":"echo keep-me"}]}}`,
+		// Existing custom hook must be preserved when wizard merges .yah.json!
+		".yah.json": `{"hooks":{"validate_done":[{"command":"echo keep-me"}]}}`,
 	})
 
 	fakeModels := []agentrt.DiscoveredModel{
@@ -114,8 +114,8 @@ func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
 
-	// Verify merged .agent-flow.json kept existing hook AND wrote all wizard selections!
-	rawBytes, err := os.ReadFile(filepath.Join(dir, ".agent-flow.json"))
+	// Verify merged .yah.json kept existing hook AND wrote all wizard selections!
+	rawBytes, err := os.ReadFile(filepath.Join(dir, ".yah.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, hasHooks := saved["hooks"]; !hasHooks {
-		t.Fatalf("existing hooks in .agent-flow.json must be preserved! got: %s", string(rawBytes))
+		t.Fatalf("existing hooks in .yah.json must be preserved! got: %s", string(rawBytes))
 	}
 	cfg, err := core.LoadGateConfig(dir)
 	if err != nil {

@@ -1,15 +1,15 @@
-# Плагины и хуки `agent-flow`
+# Плагины и хуки `yah`
 
-Расширять поведение `agent-flow` можно на двух уровнях:
+Расширять поведение `yah` можно на двух уровнях:
 
-1. **Проектные shell-хуки в `.agent-flow.json`** — не требуют пересборки `agent-flow`, пишутся на любом языке (Bash, Python, Node, Go, Rust) и версионируются прямо в репозитории проекта.
-2. **Встроенные Go DI-плагины (`core.Plugin` + `core.HookBus`)** — для расширения самого бинарника `agent-flow` с полным доступом к `core.Context`, `RepoScope`, `PromptStatic` и `HookBus`.
+1. **Проектные shell-хуки в `.yah.json`** — не требуют пересборки `yah`, пишутся на любом языке (Bash, Python, Node, Go, Rust) и версионируются прямо в репозитории проекта.
+2. **Встроенные Go DI-плагины (`core.Plugin` + `core.HookBus`)** — для расширения самого бинарника `yah` с полным доступом к `core.Context`, `RepoScope`, `PromptStatic` и `HookBus`.
 
 ---
 
-## 1. Проектные shell-хуки (`.agent-flow.json`)
+## 1. Проектные shell-хуки (`.yah.json`)
 
-Секция `"hooks"` в `.agent-flow.json` (в корне проекта или сервиса) подписывает внешние команды на события жизненного цикла фичи. Команда выполняется через `sh -c` в корне worktree.
+Секция `"hooks"` в `.yah.json` (в корне проекта или сервиса) подписывает внешние команды на события жизненного цикла фичи. Команда выполняется через `sh -c` в корне worktree.
 
 ### Параметры одного хука
 
@@ -96,7 +96,7 @@
 - `prompt_append` добавляется в динамический хвост промпта (`prompt_dynamic`) или в `ev.PromptAppends` (transition-события).
 - Ненулевой код возврата блокирует операцию (если не указано `"on_error": "warn"`), а последние 8 строк `stderr` (или `stdout`, если `stderr` пуст) передаются агенту.
 
-### Пример конфигурации `.agent-flow.json`
+### Пример конфигурации `.yah.json`
 
 ```json
 {
@@ -147,7 +147,7 @@ printf '{"warnings":["OpenAPI проверен автоматически"]}\n'
 
 ### Совместимость с Git-хуками
 
-`agent-flow gates install-hooks` устанавливает bash-гардрейлы `pre-commit` (блокировка коммитов в защищённые ветки и на стадии `reviewing`) и `pre-push` (политика `push_policy`), сохраняя существующие пользовательские Git-хуки. Для одноразового обхода предусмотрены переменные `AGENT_FLOW_ALLOW_MAIN_COMMIT=1`, `AGENT_FLOW_ALLOW_REVIEW_COMMIT=1` и `AGENT_FLOW_ALLOW_PUSH=1`.
+`yah gates install-hooks` устанавливает bash-гардрейлы `pre-commit` (блокировка коммитов в защищённые ветки и на стадии `reviewing`) и `pre-push` (политика `push_policy`), сохраняя существующие пользовательские Git-хуки. Для одноразового обхода предусмотрены переменные `YAH_ALLOW_MAIN_COMMIT=1`, `YAH_ALLOW_REVIEW_COMMIT=1` и `YAH_ALLOW_PUSH=1`.
 
 ---
 
@@ -193,7 +193,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 type MyPolicyPlugin struct{}

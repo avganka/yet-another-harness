@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
-const ManagedHookMarker = "# agent-flow-git-guardrail"
+const ManagedHookMarker = "# yah-git-guardrail"
 
 func normalizeProtectedBranches(protectedBranches []string) []string {
 	seen := map[string]bool{}
@@ -53,8 +53,8 @@ func bashGlobExpr(pattern string) string {
 }
 
 // PreCommitHook returns a pure-bash (~5ms, 0 external forks on fast path) pre-commit hook that blocks:
-// 1. Direct commits to protected branches (main, master, default_branch, globs) unless AGENT_FLOW_ALLOW_MAIN_COMMIT=1.
-// 2. Commits during active "reviewing" stage in .git/agent-flow-*.json unless AGENT_FLOW_ALLOW_REVIEW_COMMIT=1.
+// 1. Direct commits to protected branches (main, master, default_branch, globs) unless YAH_ALLOW_MAIN_COMMIT=1.
+// 2. Commits during active "reviewing" stage in .git/yah-*.json unless YAH_ALLOW_REVIEW_COMMIT=1.
 func PreCommitHook(protectedBranches []string) string {
 	branches := normalizeProtectedBranches(protectedBranches)
 	checks := make([]string, len(branches))
@@ -100,7 +100,7 @@ if [[ -z "$git_dir" ]]; then
     fi
 fi
 
-if [[ "${AGENT_FLOW_ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
+if [[ "${YAH_ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
     branch=""
     if [[ -n "$git_dir" && -f "$git_dir/HEAD" ]]; then
         head_line=""
@@ -114,24 +114,24 @@ if [[ "${AGENT_FLOW_ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
         branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
     fi
     if %s; then
-        echo "agent-flow guardrail: прямые коммиты в $branch заблокированы. Используй ветку фичи или AGENT_FLOW_ALLOW_MAIN_COMMIT=1." >&2
+        echo "yah guardrail: прямые коммиты в $branch заблокированы. Используй ветку фичи или YAH_ALLOW_MAIN_COMMIT=1." >&2
         exit 1
     fi
 fi
 
-if [[ "${AGENT_FLOW_ALLOW_REVIEW_COMMIT:-0}" != "1" ]]; then
+if [[ "${YAH_ALLOW_REVIEW_COMMIT:-0}" != "1" ]]; then
     review_re='"stage"[[:space:]]*:[[:space:]]*"reviewing"'
     check_review_dir() {
         local gd="$1"
         [[ -n "$gd" && -d "$gd" ]] || return 0
         local st content
         shopt -s nullglob
-        for st in "$gd"/agent-flow-*.json; do
+        for st in "$gd"/yah-*.json; do
             [[ -r "$st" ]] || continue
             content=""
             IFS= read -r -d '' content < "$st" || true
             if [[ "$content" =~ $review_re ]]; then
-                echo "agent-flow guardrail: коммиты заблокированы на этапе reviewing ($st). Сначала заверши ревью через FLOW done или задай AGENT_FLOW_ALLOW_REVIEW_COMMIT=1." >&2
+                echo "yah guardrail: коммиты заблокированы на этапе reviewing ($st). Сначала заверши ревью через FLOW done или задай YAH_ALLOW_REVIEW_COMMIT=1." >&2
                 exit 1
             fi
         done
@@ -148,19 +148,19 @@ fi
 `, ManagedHookMarker, strings.Join(checks, " || "))
 }
 
-// PrePushHook blocks accidental git push unless AGENT_FLOW_ALLOW_PUSH=1.
+// PrePushHook blocks accidental git push unless YAH_ALLOW_PUSH=1.
 const PrePushHook = `#!/usr/bin/env bash
 ` + ManagedHookMarker + `
 set -euo pipefail
-if [[ "${AGENT_FLOW_ALLOW_PUSH:-0}" == "1" ]]; then
+if [[ "${YAH_ALLOW_PUSH:-0}" == "1" ]]; then
     exit 0
 fi
-echo "agent-flow guardrail: git push заблокирован. Для явного пуша пользователем задай AGENT_FLOW_ALLOW_PUSH=1." >&2
+echo "yah guardrail: git push заблокирован. Для явного пуша пользователем задай YAH_ALLOW_PUSH=1." >&2
 exit 1
 `
 
 // PrePushHookForPolicy returns a pure-bash pre-push hook enforcing pushPolicy:
-// - "deny" (default): blocks all pushes unless AGENT_FLOW_ALLOW_PUSH=1
+// - "deny" (default): blocks all pushes unless YAH_ALLOW_PUSH=1
 // - "feature-only": allows pushing feature branches, blocks pushing/deleting protected branches
 // - "allow": allows git push
 func PrePushHookForPolicy(pushPolicy string, protectedBranches []string) string {
@@ -181,7 +181,7 @@ exit 0
 %s
 # push_policy=feature-only
 set -euo pipefail
-if [[ "${AGENT_FLOW_ALLOW_PUSH:-0}" == "1" ]]; then
+if [[ "${YAH_ALLOW_PUSH:-0}" == "1" ]]; then
     exit 0
 fi
 while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
@@ -189,7 +189,7 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
     [[ "$remote_ref" == refs/heads/* ]] || exit 1
     branch="${remote_ref#refs/heads/}"
     if %s; then
-        echo "agent-flow guardrail: push в защищённую ветку $branch заблокирован (push_policy=feature-only). Используй ветку фичи или AGENT_FLOW_ALLOW_PUSH=1." >&2
+        echo "yah guardrail: push в защищённую ветку $branch заблокирован (push_policy=feature-only). Используй ветку фичи или YAH_ALLOW_PUSH=1." >&2
         exit 1
     fi
 done

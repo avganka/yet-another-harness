@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func fakeMigrationCLI(t *testing.T, env, script string) {
@@ -20,8 +20,8 @@ func fakeMigrationCLI(t *testing.T, env, script string) {
 }
 
 func TestMigrationConversation(t *testing.T) {
-	t.Setenv("AGENT_FLOW_CODEX_MODEL", "")
-	t.Setenv("AGENT_FLOW_CLAUDE_MODEL", "")
+	t.Setenv("YAH_CODEX_MODEL", "")
+	t.Setenv("YAH_CLAUDE_MODEL", "")
 	for _, name := range []string{"claude", "codex", "opencode"} {
 		t.Run(name, func(t *testing.T) {
 			target := t.TempDir()
@@ -30,7 +30,7 @@ func TestMigrationConversation(t *testing.T) {
 			if err := os.Mkdir(source, 0755); err != nil {
 				t.Fatal(err)
 			}
-			fakeMigrationCLI(t, "AGENT_FLOW_"+strings.ToUpper(name)+"_BIN", `
+			fakeMigrationCLI(t, "YAH_"+strings.ToUpper(name)+"_BIN", `
 if [ "$#" = 2 ]; then
   test "$1" = --prompt
   shift
@@ -92,7 +92,7 @@ printf '{"ok":true,"result":%s}' "$result"
 
 func TestMigrationReportNeverLaunchesChat(t *testing.T) {
 	dir := t.TempDir()
-	fakeMigrationCLI(t, "AGENT_FLOW_CODEX_BIN", "exit 42")
+	fakeMigrationCLI(t, "YAH_CODEX_BIN", "exit 42")
 	for _, flag := range []string{"--plan", "--prompt"} {
 		if err := cmdMigrate(context.Background(), []string{dir, "--runtime", "codex", flag}); err != nil {
 			t.Fatal(err)
@@ -104,8 +104,8 @@ func TestMigrationReportNeverLaunchesChat(t *testing.T) {
 }
 
 func TestMigrationConversationPassesRuntimeModelForCodexAndClaude(t *testing.T) {
-	t.Setenv("AGENT_FLOW_CODEX_MODEL", "")
-	t.Setenv("AGENT_FLOW_CLAUDE_MODEL", "")
+	t.Setenv("YAH_CODEX_MODEL", "")
+	t.Setenv("YAH_CLAUDE_MODEL", "")
 	for _, tc := range []struct {
 		name      string
 		wantModel bool
@@ -116,10 +116,10 @@ func TestMigrationConversationPassesRuntimeModelForCodexAndClaude(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := t.TempDir()
-			if err := os.WriteFile(filepath.Join(target, ".agent-flow.json"), []byte(`{"runtime_models":{"planner":"test-planner-model"}}`), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(target, ".yah.json"), []byte(`{"runtime_models":{"planner":"test-planner-model"}}`), 0600); err != nil {
 				t.Fatal(err)
 			}
-			fakeMigrationCLI(t, "AGENT_FLOW_"+strings.ToUpper(tc.name)+"_BIN", `printf '%s\n' "$@" > args`)
+			fakeMigrationCLI(t, "YAH_"+strings.ToUpper(tc.name)+"_BIN", `printf '%s\n' "$@" > args`)
 			if err := cmdMigrate(context.Background(), []string{target, "--runtime", tc.name}); err != nil {
 				t.Fatal(err)
 			}
@@ -137,9 +137,9 @@ func TestMigrationConversationPassesRuntimeModelForCodexAndClaude(t *testing.T) 
 }
 
 func TestMigrationWorkspaceFlagForwardedToPrompt(t *testing.T) {
-	t.Setenv("AGENT_FLOW_CODEX_MODEL", "")
+	t.Setenv("YAH_CODEX_MODEL", "")
 	target := t.TempDir()
-	fakeMigrationCLI(t, "AGENT_FLOW_CODEX_BIN", `printf '%s' "$1" > received`)
+	fakeMigrationCLI(t, "YAH_CODEX_BIN", `printf '%s' "$1" > received`)
 	if err := cmdMigrate(context.Background(), []string{target, "--runtime", "codex", "--workspace"}); err != nil {
 		t.Fatal(err)
 	}
@@ -159,11 +159,11 @@ func TestPersistEphemeralBin(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(goBuildDir) })
 
-	ephemeral := filepath.Join(goBuildDir, "agent-flow")
+	ephemeral := filepath.Join(goBuildDir, "yah")
 	if err := os.WriteFile(ephemeral, []byte("bin-data"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	dst := filepath.Join(t.TempDir(), "bin", "agent-flow")
+	dst := filepath.Join(t.TempDir(), "bin", "yah")
 	got := persistEphemeralBin(ephemeral, dst)
 	if got != dst {
 		t.Fatalf("expected persisted path %s, got %s", dst, got)
@@ -173,11 +173,11 @@ func TestPersistEphemeralBin(t *testing.T) {
 	}
 
 	// Non-ephemeral binaries and *.test binaries must not be copied.
-	normal := filepath.Join(t.TempDir(), "agent-flow")
+	normal := filepath.Join(t.TempDir(), "yah")
 	if err := os.WriteFile(normal, []byte("normal"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	otherDst := filepath.Join(t.TempDir(), "unused", "agent-flow")
+	otherDst := filepath.Join(t.TempDir(), "unused", "yah")
 	if got := persistEphemeralBin(normal, otherDst); got != normal {
 		t.Fatalf("expected normal path unchanged, got %s", got)
 	}

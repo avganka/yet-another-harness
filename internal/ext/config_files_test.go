@@ -18,7 +18,7 @@ func TestConnectorFilePrecedence(t *testing.T) {
 	}
 	const fileConfig = `{"kind":"http","base_url":"https://example.test","roles":["researcher"]}`
 	writeTestFile(t, filepath.Join(s.Home, "connectors.json"), `{"legacy":{"kind":"exec","command":["echo"]}}`, 0600)
-	writeTestFile(t, filepath.Join(s.Root, ".agent-flow.json"), `{"connectors":{"inline":{"kind":"exec","command":["echo"]}}}`, 0600)
+	writeTestFile(t, filepath.Join(s.Root, ".yah.json"), `{"connectors":{"inline":{"kind":"exec","command":["echo"]}}}`, 0600)
 	writeTestFile(t, filepath.Join(personal, "personal.json"), fileConfig, 0600)
 	writeTestFile(t, filepath.Join(personal, "shared.json"), `{"kind":"exec","command":["echo"],"secrets":["PERSONAL_TOKEN"]}`, 0600)
 	writeTestFile(t, filepath.Join(personal, "nested", "ignored.json"), "{bad json", 0600)
@@ -63,7 +63,7 @@ func TestProjectConnectorFileRequiresTrust(t *testing.T) {
 	if _, err := service.Call(ctx, "tool", "get", emptyArgs, ""); err != nil {
 		t.Fatal(err)
 	}
-	_, err = service.Call(ctx, "tool", "get", emptyArgs, ".agent-flow/connectors/new.json")
+	_, err = service.Call(ctx, "tool", "get", emptyArgs, ".yah/connectors/new.json")
 	requireError(t, err, "cannot target Git or harness configuration")
 }
 

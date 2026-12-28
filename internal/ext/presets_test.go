@@ -202,7 +202,7 @@ func TestForgePresets(t *testing.T) {
 			}
 			_, err = service.Call(ctx, c.Name, preset.calls[1].action, emptyArgs, "")
 			requireError(t, err, "missing or non-scalar HTTP parameter")
-			state := filepath.Join(service.GitDir, "agent-flow-feature.json")
+			state := filepath.Join(service.GitDir, "yah-feature.json")
 			writeTestFile(t, state, `{"stage":"reviewing"}`, 0600)
 			first := preset.calls[0]
 			_, err = service.Call(ctx, c.Name, first.action, json.RawMessage(first.args), "")

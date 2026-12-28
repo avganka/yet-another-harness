@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/agentrt"
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/flow"
-	"github.com/alexkalmuk/ai-harness/internal/plugins"
-	"github.com/alexkalmuk/ai-harness/internal/role"
-	"github.com/alexkalmuk/ai-harness/internal/templates"
+	"yah/internal/agentrt"
+	"yah/internal/core"
+	"yah/internal/flow"
+	"yah/internal/plugins"
+	"yah/internal/role"
+	"yah/internal/templates"
 )
 
 func initTestRepo(t *testing.T, dir string) (string, string, core.GitRunner) {
@@ -47,7 +47,7 @@ func TestResolveAutoDetectionByEnvironment(t *testing.T) {
 	ctx := context.Background()
 	git := core.NewExecGitRunner()
 
-	t.Setenv("AGENT_FLOW_RUNTIME", "")
+	t.Setenv("YAH_RUNTIME", "")
 	t.Setenv("ORCA_TERMINAL_HANDLE", "")
 	t.Setenv("ORCA_CLI_COMMAND", "")
 	t.Setenv("OPENCODE", "")

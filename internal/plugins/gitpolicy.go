@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // GitPolicyPlugin enforces project GitFlow rules (branch naming, commit messages,
@@ -58,7 +58,7 @@ func ResolveFeatureTicket(root, slug, branch string, state *core.FlowState, gitC
 }
 
 // ResolveTargetGitConfig returns the effective GitConfig for target by merging
-// the root workspace config with target's local .agent-flow.json (if any).
+// the root workspace config with target's local .yah.json (if any).
 func ResolveTargetGitConfig(rootCfg core.GateConfig, target core.RepoTarget) (core.GitConfig, bool, error) {
 	if target.IsWorkspaceRoot {
 		g := rootCfg.EffectiveGit()
@@ -289,7 +289,7 @@ func (p *GitPolicyPlugin) validateDone(ctx context.Context, hctx *core.Context, 
 	return nil
 }
 
-// CheckGitPolicy runs branch & commit policy checks for a standalone repo (used by `agent-flow gates check`).
+// CheckGitPolicy runs branch & commit policy checks for a standalone repo (used by `yah gates check`).
 func CheckGitPolicy(ctx context.Context, git core.GitRunner, root, baseSHA, endSHA string) error {
 	cfg, err := core.LoadGateConfig(root)
 	if err != nil {

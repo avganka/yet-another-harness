@@ -3,8 +3,8 @@ package plugins
 import (
 	"context"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/preview"
+	"yah/internal/core"
+	"yah/internal/preview"
 )
 
 // PreviewLifecyclePlugin stops active frontend preview dev servers automatically

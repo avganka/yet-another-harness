@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // Options configures diagnostic archive creation for a feature slug.
@@ -80,7 +80,7 @@ func Create(ctx context.Context, git core.GitRunner, store core.StateStore, opts
 	// 2. Telemetry metrics filtered to this slug.
 	if git != nil {
 		if commonDir, err := core.GitCommonDir(ctx, git, opts.Root); err == nil && commonDir != "" {
-			metricsPath := filepath.Join(commonDir, "agent-flow-metrics.jsonl")
+			metricsPath := filepath.Join(commonDir, "yah-metrics.jsonl")
 			if data, err := os.ReadFile(metricsPath); err == nil {
 				filtered := filterMetricsBySlug(string(data), opts.Slug)
 				if filtered != "" {
@@ -94,10 +94,10 @@ func Create(ctx context.Context, git core.GitRunner, store core.StateStore, opts
 		}
 	}
 
-	// 3. Project config (.agent-flow.json).
-	if data, err := os.ReadFile(filepath.Join(opts.Root, ".agent-flow.json")); err == nil {
+	// 3. Project config (.yah.json).
+	if data, err := os.ReadFile(filepath.Join(opts.Root, ".yah.json")); err == nil {
 		entries = append(entries, archiveEntry{
-			Name:    "agent-flow.json",
+			Name:    "yah.json",
 			Content: string(data),
 		})
 	}
@@ -128,11 +128,11 @@ func Create(ctx context.Context, git core.GitRunner, store core.StateStore, opts
 		if gitDir, err := git.Run(ctx, opts.Root, "rev-parse", "--absolute-git-dir"); err == nil && gitDir != "" {
 			promptEntries := collectGlobEntries([]string{
 				filepath.Join(gitDir, fmt.Sprintf("orca-%s-*-prompt.md", opts.Slug)),
-				filepath.Join(gitDir, fmt.Sprintf("agent-flow-%s-*-prompt.md", opts.Slug)),
+				filepath.Join(gitDir, fmt.Sprintf("yah-%s-*-prompt.md", opts.Slug)),
 			}, "prompts/")
 			logEntries := collectGlobEntries([]string{
-				filepath.Join(gitDir, fmt.Sprintf("agent-flow-preview-%s-*.log", opts.Slug)),
-				filepath.Join(gitDir, fmt.Sprintf("agent-flow-%s-*.log", opts.Slug)),
+				filepath.Join(gitDir, fmt.Sprintf("yah-preview-%s-*.log", opts.Slug)),
+				filepath.Join(gitDir, fmt.Sprintf("yah-%s-*.log", opts.Slug)),
 			}, "logs/")
 			if len(promptEntries) > 0 || len(logEntries) > 0 {
 				hasFeatureData = true
@@ -215,7 +215,7 @@ func collectGlobEntries(patterns []string, archivePrefix string) []archiveEntry 
 }
 
 func resolveOutputPath(raw, slug string, now time.Time) (string, error) {
-	defaultName := fmt.Sprintf("agent-flow-dump-%s-%s.tar.gz", slug, now.Format("20060102-150405"))
+	defaultName := fmt.Sprintf("yah-dump-%s-%s.tar.gz", slug, now.Format("20060102-150405"))
 	if strings.TrimSpace(raw) == "" {
 		return filepath.Join(os.TempDir(), defaultName), nil
 	}
@@ -252,7 +252,7 @@ func filterMetricsBySlug(raw, slug string) string {
 }
 
 func writeTarGz(outPath, slug string, entries []archiveEntry, secrets []string, modTime time.Time) (names []string, size int64, retErr error) {
-	tmp, err := os.CreateTemp(filepath.Dir(outPath), ".agent-flow-dump-*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(outPath), ".yah-dump-*.tmp")
 	if err != nil {
 		return nil, 0, err
 	}

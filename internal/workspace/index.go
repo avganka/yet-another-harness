@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 const (
 	indexVersion  = 1
-	indexFileName = "agent-flow-workspace-index.json"
+	indexFileName = "yah-workspace-index.json"
 )
 
 // RepoIndexEntry holds cached metadata auto-extracted from a registered repository.

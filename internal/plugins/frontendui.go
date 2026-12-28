@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/workspace"
 )
 
 // FrontendUIPlugin auto-detects frontend/UI repositories and splits its contribution
@@ -145,12 +145,12 @@ func (p *FrontendUIPlugin) addStaticUISkill(ctx context.Context, hctx *core.Cont
 		if totalFrontend > 0 {
 			if ev.Role == "planner" {
 				ev.AddStatic("frontend-ui-compact", 25, fmt.Sprintf(
-					"## Фронтенд и UI-контекст\nВ workspace зарегистрировано %d frontend-сервисов. Если задача затрагивает frontend — уточни его стек и наличие `DESIGN.md` через `agent-flow workspace info <name>` и прочитай `.agents/skills/ui-design/SKILL.md`; визуальные варианты/прототип до кода готовь только по явному согласию пользователя, а на `ready`/`accepted` предлагай превью через `FLOW preview`.",
+					"## Фронтенд и UI-контекст\nВ workspace зарегистрировано %d frontend-сервисов. Если задача затрагивает frontend — уточни его стек и наличие `DESIGN.md` через `yah workspace info <name>` и прочитай `.agents/skills/ui-design/SKILL.md`; визуальные варианты/прототип до кода готовь только по явному согласию пользователя, а на `ready`/`accepted` предлагай превью через `FLOW preview`.",
 					totalFrontend,
 				))
 			} else {
 				ev.AddStatic("frontend-ui-compact", 25, fmt.Sprintf(
-					"## Фронтенд и UI-контекст\nВ workspace зарегистрировано %d frontend-сервисов. Если исследование затрагивает frontend — уточни его стек и `DESIGN.md` через `agent-flow workspace info <name>`.",
+					"## Фронтенд и UI-контекст\nВ workspace зарегистрировано %d frontend-сервисов. Если исследование затрагивает frontend — уточни его стек и `DESIGN.md` через `yah workspace info <name>`.",
 					totalFrontend,
 				))
 			}

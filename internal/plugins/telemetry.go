@@ -6,10 +6,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
-// TelemetryPlugin writes compact JSONL milestone metrics into <git-common-dir>/agent-flow-metrics.jsonl.
+// TelemetryPlugin writes compact JSONL milestone metrics into <git-common-dir>/yah-metrics.jsonl.
 type TelemetryPlugin struct{}
 
 func NewTelemetryPlugin() *TelemetryPlugin { return &TelemetryPlugin{} }
@@ -34,7 +34,7 @@ func (p *TelemetryPlugin) Apply(ctx *core.Context) error {
 	return nil
 }
 
-// RecordMetric appends one compact JSONL telemetry entry into <git-common-dir>/agent-flow-metrics.jsonl.
+// RecordMetric appends one compact JSONL telemetry entry into <git-common-dir>/yah-metrics.jsonl.
 func RecordMetric(ctx context.Context, git core.GitRunner, root, slug string, state *core.FlowState, event string, ts int64) (string, error) {
 	commonDir, err := core.GitCommonDir(ctx, git, root)
 	if err != nil {
@@ -60,7 +60,7 @@ func RecordMetric(ctx context.Context, git core.GitRunner, root, slug string, st
 	if err != nil {
 		return "", err
 	}
-	metricsFile := filepath.Join(commonDir, "agent-flow-metrics.jsonl")
+	metricsFile := filepath.Join(commonDir, "yah-metrics.jsonl")
 	fh, err := os.OpenFile(metricsFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return "", err

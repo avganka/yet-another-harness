@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func TestEditGuardDetectsManualEditsWithoutTouchingRealIndex(t *testing.T) {

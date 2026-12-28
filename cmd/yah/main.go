@@ -12,20 +12,20 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/agentrt"
-	"github.com/alexkalmuk/ai-harness/internal/ask"
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/dump"
-	"github.com/alexkalmuk/ai-harness/internal/flow"
-	"github.com/alexkalmuk/ai-harness/internal/guardrails"
-	"github.com/alexkalmuk/ai-harness/internal/installer"
-	"github.com/alexkalmuk/ai-harness/internal/plugins"
-	"github.com/alexkalmuk/ai-harness/internal/preview"
-	"github.com/alexkalmuk/ai-harness/internal/role"
-	"github.com/alexkalmuk/ai-harness/internal/slop"
-	"github.com/alexkalmuk/ai-harness/internal/templates"
-	"github.com/alexkalmuk/ai-harness/internal/wizard"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/agentrt"
+	"yah/internal/ask"
+	"yah/internal/core"
+	"yah/internal/dump"
+	"yah/internal/flow"
+	"yah/internal/guardrails"
+	"yah/internal/installer"
+	"yah/internal/plugins"
+	"yah/internal/preview"
+	"yah/internal/role"
+	"yah/internal/slop"
+	"yah/internal/templates"
+	"yah/internal/wizard"
+	"yah/internal/workspace"
 )
 
 const version = "2.0.0-go"
@@ -46,7 +46,7 @@ func run(args []string) int {
 	var err error
 	switch sub {
 	case "version", "--version":
-		fmt.Println("agent-flow " + version)
+		fmt.Println("yah " + version)
 		return 0
 	case "flow":
 		err = cmdFlow(ctx, rest)
@@ -97,26 +97,26 @@ func run(args []string) int {
 }
 
 func printUsage() {
-	fmt.Print(`agent-flow — единый Go-движок ai-harness (DI + HookBus + встроенные шаблоны)
+	fmt.Print(`yah — единый Go-движок Yet Another Harness (YAH) (DI + HookBus + встроенные шаблоны)
 
 Подкоманды:
-  agent-flow flow <slug> <action> [arg] [--fresh|--reuse] [--runtime auto|orca|opencode|codex|claude|manual]
-  agent-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
-  agent-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]
-  agent-flow gates install-hooks [--only-current] | check <base> [end]
-  agent-flow workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...
-  agent-flow preview start|stop|status|serve [--runtime ...] ...
-  agent-flow ask [--confirm spec|review|sync|finish] ...
-  agent-flow slop-check <files...>
-  agent-flow dump <slug> [--with-artifacts] [-o|--output <path>]
-  agent-flow install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
-  agent-flow migrate [target]   Открыть чат с помощником по миграции
-  agent-flow setup [target]
-  agent-flow models [--runtime auto|orca|opencode|codex|claude]
-  agent-flow runtime [--runtime auto|orca|opencode|codex|claude|manual]
-  agent-flow ext list|actions|schema|call|doctor|trust ...
-  agent-flow secrets set|unset|list ...
-  agent-flow version
+  yah flow <slug> <action> [arg] [--fresh|--reuse] [--runtime auto|orca|opencode|codex|claude|manual]
+  yah role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
+  yah worktree <repo> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]
+  yah gates install-hooks [--only-current] | check <base> [end]
+  yah workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...
+  yah preview start|stop|status|serve [--runtime ...] ...
+  yah ask [--confirm spec|review|sync|finish] ...
+  yah slop-check <files...>
+  yah dump <slug> [--with-artifacts] [-o|--output <path>]
+  yah install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
+  yah migrate [target]   Открыть чат с помощником по миграции
+  yah setup [target]
+  yah models [--runtime auto|orca|opencode|codex|claude]
+  yah runtime [--runtime auto|orca|opencode|codex|claude|manual]
+  yah ext list|actions|schema|call|doctor|trust ...
+  yah secrets set|unset|list ...
+  yah version
 `)
 }
 
@@ -191,7 +191,7 @@ func cmdDump(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) != 1 {
-		return errors.New("Использование: agent-flow dump <slug> [--with-artifacts] [-o|--output <path>]")
+		return errors.New("Использование: yah dump <slug> [--with-artifacts] [-o|--output <path>]")
 	}
 	root, err := gitTopLevel(ctx)
 	if err != nil {
@@ -248,7 +248,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) < 2 || len(positional) > 3 {
-		return errors.New("Использование: agent-flow flow <slug> <action> [arg] [--fresh|--reuse] [--reason ...] [--clear] [--runtime ...]")
+		return errors.New("Использование: yah flow <slug> <action> [arg] [--fresh|--reuse] [--reason ...] [--clear] [--runtime ...]")
 	}
 	slug := positional[0]
 	action := positional[1]
@@ -271,7 +271,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 		Reason:     reasonFlag,
 		Clear:      clearFlag,
 		FreshMode:  freshMode,
-		BinaryName: "agent-flow",
+		BinaryName: "yah",
 	})
 }
 
@@ -361,7 +361,7 @@ func cmdRole(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) != 2 {
-		return errors.New("Использование: agent-flow role <researcher|planner|builder|reviewer> <slug> [флаги]")
+		return errors.New("Использование: yah role <researcher|planner|builder|reviewer> <slug> [флаги]")
 	}
 	roleName, slug := positional[0], positional[1]
 	root, err := gitTopLevel(ctx)
@@ -459,7 +459,7 @@ func cmdWorktree(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) != 2 {
-		return errors.New("Использование: agent-flow worktree <repository> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]")
+		return errors.New("Использование: yah worktree <repository> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]")
 	}
 	git := core.NewExecGitRunner()
 	orca := core.NewExecOrcaClient()
@@ -519,7 +519,7 @@ func cmdWorktree(ctx context.Context, args []string) error {
 
 func cmdGates(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("Использование: agent-flow gates install-hooks [--only-current] | check <base> [end]")
+		return errors.New("Использование: yah gates install-hooks [--only-current] | check <base> [end]")
 	}
 	root, err := gitTopLevel(ctx)
 	if err != nil {
@@ -549,7 +549,7 @@ func cmdGates(ctx context.Context, args []string) error {
 
 	case "check":
 		if len(args) < 2 {
-			return errors.New("Использование: agent-flow gates check <base> [end]")
+			return errors.New("Использование: yah gates check <base> [end]")
 		}
 		baseSHA := args[1]
 		endSHA := "HEAD"
@@ -574,7 +574,7 @@ func cmdGates(ctx context.Context, args []string) error {
 
 func cmdWorkspace(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("Использование: agent-flow workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...")
+		return errors.New("Использование: yah workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...")
 	}
 	git := core.NewExecGitRunner()
 	sub := args[0]
@@ -664,7 +664,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			paths = append(paths, discovered...)
 		}
 		if len(paths) == 0 {
-			return errors.New("Использование: agent-flow workspace register <path...> [--from-dir DIR] [--name NAME] [--default-branch BRANCH] [--kind KIND] [--domain DOMAIN] [--summary TEXT] [--with-hooks]")
+			return errors.New("Использование: yah workspace register <path...> [--from-dir DIR] [--name NAME] [--default-branch BRANCH] [--kind KIND] [--domain DOMAIN] [--summary TEXT] [--with-hooks]")
 		}
 		if len(paths) > 1 || fromDir != "" {
 			res, err := workspace.AddReposBulk(ctx, git, root, paths, workspace.AddRepoOptions{
@@ -698,7 +698,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 		}
 		if name == "" {
-			return errors.New("Использование: agent-flow workspace unregister <name> [--remove-hooks]")
+			return errors.New("Использование: yah workspace unregister <name> [--remove-hooks]")
 		}
 		res, err := workspace.RemoveRepo(ctx, git, root, name, removeHooks)
 		if err != nil {
@@ -805,7 +805,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 		}
 		if len(names) == 0 {
-			return errors.New("Использование: agent-flow workspace info <repo1> [repo2...] [--with-deps] [--json]")
+			return errors.New("Использование: yah workspace info <repo1> [repo2...] [--with-deps] [--json]")
 		}
 		cfg, err := workspace.LoadConfig(ctx, git, root)
 		if err != nil {
@@ -894,7 +894,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 		}
 		pattern := strings.Join(patternParts, " ")
 		if strings.TrimSpace(pattern) == "" {
-			return errors.New("Использование: agent-flow workspace grep <pattern> [--domain D] [--kind K] [--lang L] [--repo r1,r2] [--count|--files-only] [-i] [-F] [--limit N] [--json]")
+			return errors.New("Использование: yah workspace grep <pattern> [--domain D] [--kind K] [--lang L] [--repo r1,r2] [--count|--files-only] [-i] [-F] [--limit N] [--json]")
 		}
 		cfg, err := workspace.LoadConfig(ctx, git, root)
 		if err != nil {
@@ -969,7 +969,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 		}
 		if spec == "" {
-			return errors.New("Использование: agent-flow workspace read <repo>:<path> [--ref R] [--start L] [--end L] [--json]")
+			return errors.New("Использование: yah workspace read <repo>:<path> [--ref R] [--start L] [--end L] [--json]")
 		}
 		if pathArg != "" {
 			repoArg = spec
@@ -1038,7 +1038,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 		}
 		if repoArg == "" {
-			return errors.New("Использование: agent-flow workspace ls <repo> [subdir] [--ref R] [-r|--recursive] [--limit N] [--json]")
+			return errors.New("Использование: yah workspace ls <repo> [subdir] [--ref R] [-r|--recursive] [--limit N] [--json]")
 		}
 		if idx := strings.Index(repoArg, ":"); idx > 0 && subdir == "" {
 			subdir = repoArg[idx+1:]
@@ -1141,7 +1141,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 		}
 		if len(mountNames) == 0 {
-			return errors.New("Использование: agent-flow workspace mount <repo1> [repo2...] [--fetch] [--remote origin]")
+			return errors.New("Использование: yah workspace mount <repo1> [repo2...] [--fetch] [--remote origin]")
 		}
 		mounted, err := workspace.MountReadonlyWithOptions(ctx, git, root, mountNames, workspace.MountOptions{
 			Fetch:  fetchFlag,
@@ -1192,7 +1192,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 		}
 		if pathArg == "" {
-			return errors.New("Использование: agent-flow workspace migrate <path> [флаги]")
+			return errors.New("Использование: yah workspace migrate <path> [флаги]")
 		}
 		if wsRoot == "" {
 			wsRoot = root
@@ -1220,7 +1220,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 
 func cmdPreview(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("Использование: agent-flow preview start|stop|status|serve ...")
+		return errors.New("Использование: yah preview start|stop|status|serve ...")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -1343,7 +1343,7 @@ func cmdAsk(ctx context.Context, args []string) error {
 
 func cmdSlopCheck(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Использование: agent-flow slop-check <files...>")
+		fmt.Fprintln(os.Stderr, "Использование: yah slop-check <files...>")
 		return 2
 	}
 	total := 0
@@ -1372,7 +1372,7 @@ func cmdMigrate(ctx context.Context, args []string) error {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
 		case "-h", "--help":
-			fmt.Println(`agent-flow migrate [target] — обсудить перенос харнесса в чате.
+			fmt.Println(`yah migrate [target] — обсудить перенос харнесса в чате.
 В терминале откроется помощник. Уточните пожелания и подтвердите план прямо в разговоре.
 В уже открытом чате после установки вызовите $migrate.
 
@@ -1465,27 +1465,27 @@ func migrationChat(ctx context.Context, opts installer.MigrationOptions, runtime
 	if opts.Profile != "" {
 		args = append(args, "--profile", opts.Profile)
 	}
-	prompt := "Помоги перенести харнесс проекта в agent-flow и донастроить недостающие части нового FLOW. Сначала изучи проект и обсуди со мной план. До моего согласия ничего не меняй. Для начала выполни в каталоге проекта команду и следуй инструкции из её вывода:\n" + core.ShellJoin(args)
+	prompt := "Помоги перенести харнесс проекта в yah и донастроить недостающие части нового FLOW. Сначала изучи проект и обсуди со мной план. До моего согласия ничего не меняй. Для начала выполни в каталоге проекта команду и следуй инструкции из её вывода:\n" + core.ShellJoin(args)
 	return agentrt.OpenConversation(ctx, rt, root, cfg, "Миграция · "+filepath.Base(root), prompt)
 }
 
 func defaultEphemeralCacheBinPath() string {
 	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
-		return filepath.Join(cacheDir, "agent-flow", "agent-flow")
+		return filepath.Join(cacheDir, "yah", "yah")
 	}
-	if custom := strings.TrimSpace(os.Getenv("AGENT_FLOW_BIN")); custom != "" {
+	if custom := strings.TrimSpace(os.Getenv("YAH_BIN")); custom != "" {
 		return custom
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".local", "bin", "agent-flow")
+	return filepath.Join(home, ".local", "bin", "yah")
 }
 
 func persistEphemeralBin(exe, dst string) string {
 	base := filepath.Base(exe)
-	if dst == "" || (base != "agent-flow" && base != "agent-flow.exe") {
+	if dst == "" || (base != "yah" && base != "yah.exe") {
 		return exe
 	}
 	cleanExe := core.ResolveClean(exe)

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // WriteZonesPlugin enforces strict write-zone boundaries uniformly across

@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/plugins"
+	"yah/internal/core"
+	"yah/internal/plugins"
 )
 
 func TestConnectorCatalogIsStaticAndRoleFiltered(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("AGENT_FLOW_HOME", t.TempDir())
-	dir := filepath.Join(root, ".agent-flow", "connectors")
+	t.Setenv("YAH_HOME", t.TempDir())
+	dir := filepath.Join(root, ".yah", "connectors")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -56,8 +56,8 @@ func TestConnectorCatalogIsStaticAndRoleFiltered(t *testing.T) {
 
 func TestConnectorCatalogIgnoresBrokenConfig(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("AGENT_FLOW_HOME", t.TempDir())
-	dir := filepath.Join(root, ".agent-flow", "connectors")
+	t.Setenv("YAH_HOME", t.TempDir())
+	dir := filepath.Join(root, ".yah", "connectors")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

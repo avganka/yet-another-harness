@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/workspace"
 )
 
 func initRepo(t *testing.T, dir string, files map[string]string) (string, string) {
@@ -149,7 +149,7 @@ func TestProjectGateAndExternalShellHooks(t *testing.T) {
 	dir, base := initRepo(t, t.TempDir(), map[string]string{"app.go": "package app\n"})
 	end := commitFile(t, dir, "app.go", "package app\n// v2\n", "v2")
 
-	// Write .agent-flow.json with routine check + external hooks (one appending prompt, one failing on warn, one failing hard).
+	// Write .yah.json with routine check + external hooks (one appending prompt, one failing on warn, one failing hard).
 	hookScript := filepath.Join(dir, "check.sh")
 	scriptBody := `#!/usr/bin/env bash
 input=$(cat)
@@ -173,7 +173,7 @@ echo '{"warnings":["custom warning"],"prompt_append":"EXTRA HOOK CONTEXT"}'
 			]
 		}
 	}`
-	if err := os.WriteFile(filepath.Join(dir, ".agent-flow.json"), []byte(cfgRaw), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(cfgRaw), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -343,7 +343,7 @@ func TestTelemetryPluginAppendsJSONL(t *testing.T) {
 		t.Fatal(err)
 	}
 	commonDir, _ := core.GitCommonDir(context.Background(), git, dir)
-	data, err := os.ReadFile(filepath.Join(commonDir, "agent-flow-metrics.jsonl"))
+	data, err := os.ReadFile(filepath.Join(commonDir, "yah-metrics.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}

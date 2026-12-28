@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
-	"github.com/alexkalmuk/ai-harness/internal/worktree"
+	"yah/internal/core"
+	"yah/internal/workspace"
+	"yah/internal/worktree"
 )
 
 func checkClean(ctx context.Context, git core.GitRunner, root string, extraArgs ...string) error {
@@ -631,7 +631,7 @@ func mergeSingleRepo(ctx context.Context, git core.GitRunner, repoMain, message,
 		if staged, err := git.Run(ctx, repoMain, "diff", "--cached", "--name-only"); err != nil {
 			return "", err
 		} else if staged != "" {
-			_, stderr, _, err := git.RunWithEnv(ctx, repoMain, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", message)
+			_, stderr, _, err := git.RunWithEnv(ctx, repoMain, []string{"YAH_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", message)
 			if err != nil {
 				_, _ = git.Run(ctx, repoMain, "reset", "--merge", preMergeHead)
 				return "", fmt.Errorf("squash: %w %s", err, stderr)
@@ -683,7 +683,7 @@ func syncWorkspaceAfterMerge(ctx context.Context, git core.GitRunner, mainPath, 
 		return "", false, err
 	}
 	commitArgs := append([]string{"commit", "-m", fmt.Sprintf("Sync workspace services after %s", slug), "--"}, syncPaths...)
-	stdout, stderr, code, err := git.RunWithEnv(ctx, mainPath, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "", commitArgs...)
+	stdout, stderr, code, err := git.RunWithEnv(ctx, mainPath, []string{"YAH_ALLOW_MAIN_COMMIT=1"}, "", commitArgs...)
 	if err != nil || code != 0 {
 		detail := strings.TrimSpace(stderr)
 		if detail == "" {

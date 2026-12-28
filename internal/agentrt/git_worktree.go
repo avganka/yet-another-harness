@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
-	"github.com/alexkalmuk/ai-harness/internal/worktree"
+	"yah/internal/core"
+	"yah/internal/workspace"
+	"yah/internal/worktree"
 )
 
 // gitWorktreeManager provides pure `git worktree` lifecycle operations for
@@ -89,7 +89,7 @@ func (m gitWorktreeManager) PrepareWorktree(ctx context.Context, req core.Worktr
 		if err != nil {
 			mainPath = top
 		}
-		wtBaseDir := strings.TrimSpace(os.Getenv("AGENT_FLOW_WORKTREE_DIR"))
+		wtBaseDir := strings.TrimSpace(os.Getenv("YAH_WORKTREE_DIR"))
 		if wtBaseDir == "" {
 			wtBaseDir = filepath.Join(filepath.Dir(mainPath), filepath.Base(mainPath)+"--worktrees")
 		}
@@ -247,7 +247,7 @@ func appendLocalEvent(ctx context.Context, git core.GitRunner, root, slug, messa
 			"message": message,
 		}
 		if data, merr := json.Marshal(row); merr == nil {
-			logPath := filepath.Join(gitDir, fmt.Sprintf("agent-flow-%s-events.jsonl", slug))
+			logPath := filepath.Join(gitDir, fmt.Sprintf("yah-%s-events.jsonl", slug))
 			if fh, ferr := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); ferr == nil {
 				_, _ = fh.Write(append(data, '\n'))
 				_ = fh.Close()
@@ -260,9 +260,9 @@ func appendLocalEvent(ctx context.Context, git core.GitRunner, root, slug, messa
 	return nil
 }
 
-// openSystemBrowser opens url in the OS default browser unless AGENT_FLOW_NO_OPEN=1.
+// openSystemBrowser opens url in the OS default browser unless YAH_NO_OPEN=1.
 func openSystemBrowser(url string) (bool, string, string) {
-	if os.Getenv("AGENT_FLOW_NO_OPEN") == "1" {
+	if os.Getenv("YAH_NO_OPEN") == "1" {
 		return false, "", ""
 	}
 	var cmd *exec.Cmd
@@ -283,14 +283,14 @@ func openSystemBrowser(url string) (bool, string, string) {
 	return true, "", ""
 }
 
-// cliSessionStore persists role session IDs in <git-dir>/agent-flow-cli-sessions.json
+// cliSessionStore persists role session IDs in <git-dir>/yah-cli-sessions.json
 // so OpenCode / Codex / Claude CLI runtimes can natively resume sessions per (runtime, role, slug).
 func cliSessionPath(ctx context.Context, git core.GitRunner, root string) string {
 	gitDir, err := git.Run(ctx, root, "rev-parse", "--absolute-git-dir")
 	if err != nil || gitDir == "" {
 		return ""
 	}
-	return filepath.Join(gitDir, "agent-flow-cli-sessions.json")
+	return filepath.Join(gitDir, "yah-cli-sessions.json")
 }
 
 func loadCLISession(ctx context.Context, git core.GitRunner, root, key string) string {
@@ -336,7 +336,7 @@ func writePromptArtifact(ctx context.Context, git core.GitRunner, root, slug, ro
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(gitDir, fmt.Sprintf("agent-flow-%s-%s-prompt.md", slug, roleName))
+	path := filepath.Join(gitDir, fmt.Sprintf("yah-%s-%s-prompt.md", slug, roleName))
 	if err := os.WriteFile(path, []byte(prompt), 0o644); err != nil {
 		return "", err
 	}

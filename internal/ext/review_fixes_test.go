@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func TestLoadRejectsUnknownConnectorFields(t *testing.T) {
@@ -139,7 +139,7 @@ func TestDoctorAllowsOtherRolesOutsideActiveFeatureButBlocksDuringReviewing(t *t
 	}
 
 	// During reviewing stage, doctor must block non-reviewer connectors.
-	writeTestFile(t, filepath.Join(s.GitDir, "agent-flow-feat.json"), `{"stage":"reviewing"}`, 0600)
+	writeTestFile(t, filepath.Join(s.GitDir, "yah-feat.json"), `{"stage":"reviewing"}`, 0600)
 	err := s.Doctor(ctx, builderConn.Name)
 	requireError(t, err, "FORBIDDEN")
 	if err := s.Doctor(ctx, reviewerConn.Name); err != nil {

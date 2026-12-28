@@ -12,10 +12,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/guardrails"
-	"github.com/alexkalmuk/ai-harness/internal/templates"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/guardrails"
+	"yah/internal/templates"
+	"yah/internal/workspace"
 )
 
 const maxReviewPerGroup = 200
@@ -24,6 +24,7 @@ var legacyConfigPaths = []string{
 	".orca-gates.json",
 	"docs/agent-workflow/gates.json",
 	".orca-flow.json",
+	".agent-flow.json",
 }
 
 type MigrationOptions struct {
@@ -234,7 +235,7 @@ func reviewGroup(name string) string {
 	case ".github", ".husky", ".githooks", "hooks", ".pre-commit-config.yaml", "lefthook.yml",
 		".gitlab-ci.yml", "Makefile", "package.json", "Taskfile.yml", "justfile", "scripts":
 		return "checks"
-	case ".orca-gates.json", ".orca-flow.json", ".agent-flow.json", "workspace.json", ".gitmodules", "workflow", "workflows":
+	case ".orca-gates.json", ".orca-flow.json", ".yah.json", "workspace.json", ".gitmodules", "workflow", "workflows":
 		return "workflow"
 	case "docs", "adr", "adrs", "decisions", "architecture", "rfcs", "specs":
 		return "docs"
@@ -245,7 +246,7 @@ func reviewGroup(name string) string {
 	return ""
 }
 
-// inspectMissing records standard agent-flow setup items not yet configured in target.
+// inspectMissing records standard yah setup items not yet configured in target.
 // Never exposes file contents or config values.
 func (r *migrationReport) inspectMissing() {
 	var missing []string
@@ -346,7 +347,7 @@ func findNestedRepos(root string) ([]string, int) {
 }
 
 func targetConfigHasKey(root, want string) bool {
-	_, raw, _, err := firstConfig(root, ".agent-flow.json", "docs/agent-workflow/config.json")
+	_, raw, _, err := firstConfig(root, ".yah.json", "docs/agent-workflow/config.json")
 	if err != nil || len(raw) == 0 {
 		return false
 	}
@@ -368,16 +369,16 @@ type configEdit struct {
 	digest string
 }
 
-// Preserve the active fallback in place. Creating a partial .agent-flow.json
+// Preserve the active fallback in place. Creating a partial .yah.json
 // would silently shadow git policies, hooks and other existing settings.
 func (r *migrationReport) configChange() (configEdit, error) {
 	var edit configEdit
-	sourceCandidates := append(append([]string(nil), legacyConfigPaths...), ".agent-flow.json", "docs/agent-workflow/config.json")
+	sourceCandidates := append(append([]string(nil), legacyConfigPaths...), ".yah.json", "docs/agent-workflow/config.json")
 	src, raw, _, err := firstConfig(r.Source, sourceCandidates...)
 	if err != nil {
 		return edit, err
 	}
-	dst, existing, mode, err := firstConfig(r.Target, ".agent-flow.json", "docs/agent-workflow/config.json")
+	dst, existing, mode, err := firstConfig(r.Target, ".yah.json", "docs/agent-workflow/config.json")
 	if err != nil {
 		return edit, err
 	}
@@ -391,7 +392,7 @@ func (r *migrationReport) configChange() (configEdit, error) {
 		return edit, nil
 	}
 	if dst == "" {
-		dst = ".agent-flow.json"
+		dst = ".yah.json"
 		mode = 0o644
 	}
 	r.ConfigSource, r.ConfigTarget = src, dst

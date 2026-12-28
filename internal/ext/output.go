@@ -32,7 +32,7 @@ func outputPath(root, requested string) (string, error) {
 		return "", errors.New("output path cannot target harness configuration")
 	}
 	for _, component := range strings.Split(filepath.ToSlash(clean), "/") {
-		if strings.EqualFold(component, ".git") || strings.EqualFold(component, ".agent-flow.json") || strings.EqualFold(component, ".agent-flow") {
+		if strings.EqualFold(component, ".git") || strings.EqualFold(component, ".yah.json") || strings.EqualFold(component, ".yah") {
 			return "", errors.New("output path cannot target Git or harness configuration")
 		}
 	}
@@ -123,7 +123,7 @@ func (s *Service) publish(c Connector, action, requested string, dir *os.Root, d
 		}
 		result.Path = filepath.Join(s.Root, requested)
 	case len(data) > c.outputLimit():
-		const spillDir = "agent-flow-ext-out"
+		const spillDir = "yah-ext-out"
 		git, err := os.OpenRoot(s.GitDir)
 		if err != nil {
 			return nil, err

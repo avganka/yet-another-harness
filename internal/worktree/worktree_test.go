@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func TestPurgeDisposableIgnoredRemovesCacheAndKeepsEnv(t *testing.T) {

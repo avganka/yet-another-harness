@@ -13,21 +13,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/ext"
+	"yah/internal/core"
+	"yah/internal/ext"
 )
 
 func TestExtCLI(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
 	home := t.TempDir()
-	t.Setenv("AGENT_FLOW_HOME", home)
+	t.Setenv("YAH_HOME", home)
 	if output, err := exec.Command("git", "init", "-q").CombinedOutput(); err != nil {
 		t.Fatal(err, string(output))
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("external reply")) }))
 	defer server.Close()
-	dir := filepath.Join(".agent-flow", "connectors")
+	dir := filepath.Join(".yah", "connectors")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestExtCLI(t *testing.T) {
 	if body, err := os.ReadFile("response.txt"); err != nil || string(body) != "external reply" {
 		t.Fatal(string(body), err)
 	}
-	if err := os.WriteFile(filepath.Join(".git", "agent-flow-feature.json"), []byte(`{"stage":"reviewing"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(".git", "yah-feature.json"), []byte(`{"stage":"reviewing"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmdExt(ctx, []string{"call", "source", "get"}); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") {
@@ -89,7 +89,7 @@ func TestExtCLIUsesConfiguredWorkspaceMountsForReviewPolicy(t *testing.T) {
 	git := core.NewExecGitRunner()
 	workspaceRoot := t.TempDir()
 	home := t.TempDir()
-	t.Setenv("AGENT_FLOW_HOME", home)
+	t.Setenv("YAH_HOME", home)
 	mountDir := filepath.Join(workspaceRoot, "services", "checkouts")
 	mounted := filepath.Join(mountDir, "api")
 	unregistered := filepath.Join(mountDir, "other")

@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func TestForgeCreateTag(t *testing.T) {
@@ -124,7 +124,7 @@ func TestForgeCreateTag(t *testing.T) {
 			review := c
 			review.Roles = append(slices.Clone(c.Roles), "reviewer")
 			service.Connectors[c.Name] = review
-			state := filepath.Join(service.GitDir, "agent-flow-review.json")
+			state := filepath.Join(service.GitDir, "yah-review.json")
 			writeTestFile(t, state, `{"stage":"reviewing"}`, 0600)
 			_, err = service.Call(ctx, c.Name, createTag, args(tag, sha), "")
 			requireError(t, err, "unavailable during review")

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 var roleSkills = map[string][]string{
@@ -30,14 +30,14 @@ type PromptCorePlugin struct {
 	// FallbackReadDoc optionally loads embedded markdown files when a repo doesn't have
 	// a local copy in docs/agent-workflow/ (e.g. minimal profile or clean test fixtures).
 	FallbackReadDoc func(rel string) (string, bool)
-	// BinaryName defaults to "agent-flow".
+	// BinaryName defaults to "yah".
 	BinaryName string
 }
 
 func NewPromptCorePlugin(fallback func(string) (string, bool)) *PromptCorePlugin {
 	return &PromptCorePlugin{
 		FallbackReadDoc: fallback,
-		BinaryName:      "agent-flow",
+		BinaryName:      "yah",
 	}
 }
 
@@ -131,7 +131,7 @@ func (p *PromptCorePlugin) addStaticInstructions(_ context.Context, hctx *core.C
 func (p *PromptCorePlugin) addDynamicRoutingAndTask(_ context.Context, hctx *core.Context, ev *core.PromptEvent) error {
 	bin := p.BinaryName
 	if bin == "" {
-		bin = "agent-flow"
+		bin = "yah"
 	}
 	var meta strings.Builder
 	meta.WriteString(fmt.Sprintf("Текущий slug фичи: `%s` (везде в инструкциях подставляй `%s` вместо `<slug>`, папка артефактов `docs/features/%s/`).", ev.Slug, ev.Slug, ev.Slug))

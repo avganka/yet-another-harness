@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func initPreviewRepo(t *testing.T, dir string, files map[string]string) string {
@@ -38,9 +38,9 @@ func initPreviewRepo(t *testing.T, dir string, files map[string]string) string {
 }
 
 func TestResolvePreviewCommandStrategies(t *testing.T) {
-	// 1. Explicit preview_command in .agent-flow.json takes priority.
+	// 1. Explicit preview_command in .yah.json takes priority.
 	d1 := t.TempDir()
-	_ = os.WriteFile(filepath.Join(d1, ".agent-flow.json"), []byte(`{"preview_command":"custom --port {port}","preview_url":"http://127.0.0.1:{port}/app","preview_ready_timeout":15}`), 0o644)
+	_ = os.WriteFile(filepath.Join(d1, ".yah.json"), []byte(`{"preview_command":"custom --port {port}","preview_url":"http://127.0.0.1:{port}/app","preview_ready_timeout":15}`), 0o644)
 	cmd, u, timeout, err := ResolvePreviewCommand(d1, 4123, nil)
 	if err != nil || cmd != "custom --port 4123" || u != "http://127.0.0.1:4123/app" || timeout != 15 {
 		t.Fatalf("unexpected explicit config: cmd=%q url=%q timeout=%d err=%v", cmd, u, timeout, err)
@@ -69,7 +69,7 @@ func TestPreviewStartReuseStatusAndStopLifecycle(t *testing.T) {
 	mainDir := initPreviewRepo(t, filepath.Join(base, "app-main"), map[string]string{
 		"package.json": `{"name":"demo"}`,
 		// Tiny shell HTTP responder using Go itself via a one-line custom preview_command:
-		".agent-flow.json": `{"preview_command":"python3 -m http.server {port} --bind 127.0.0.1","preview_ready_timeout":10}`,
+		".yah.json": `{"preview_command":"python3 -m http.server {port} --bind 127.0.0.1","preview_ready_timeout":10}`,
 		"index.html":       "<h1>Preview OK</h1>",
 	})
 	// Simulate node_modules in main checkout so worktree symlinks it and cleans up on Stop!

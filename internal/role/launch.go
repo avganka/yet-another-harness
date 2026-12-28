@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
-	"github.com/alexkalmuk/ai-harness/internal/worktree"
+	"yah/internal/core"
+	"yah/internal/workspace"
+	"yah/internal/worktree"
 )
 
 // AssemblePrompt runs the 2-phase HookBus prompt assembly (PromptStatic -> PromptDynamic)

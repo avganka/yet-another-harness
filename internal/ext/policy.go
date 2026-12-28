@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/workspace"
 )
 
 type identity struct{ Role, Slug string }
@@ -75,7 +75,7 @@ func activeIdentity(store core.StateStore, gitDir string) (identity, error) {
 	}
 	var active identity
 	for _, entry := range entries {
-		slug, ok := strings.CutPrefix(entry.Name(), "agent-flow-")
+		slug, ok := strings.CutPrefix(entry.Name(), "yah-")
 		if !ok || !strings.HasSuffix(slug, ".json") {
 			continue
 		}

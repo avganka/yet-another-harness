@@ -9,13 +9,13 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // IncludeFileName is the gitignore-syntax file listing local files to copy into new worktrees.
 const IncludeFileName = ".worktreeinclude"
 
-const includedManifestFile = "agent-flow-worktreeinclude.json"
+const includedManifestFile = "yah-worktreeinclude.json"
 
 // IncludedPaths returns sorted relative paths in sourceRoot matched by .worktreeinclude.
 // Patterns follow gitignore syntax (including negations) and match both tracked and ignored files.

@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 type rpcRequest struct {
@@ -89,7 +89,7 @@ func (s *Service) startMCP(ctx context.Context, c Connector, secrets map[string]
 	if err := m.request("initialize", map[string]any{
 		"protocolVersion": "2025-03-26",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]string{"name": "agent-flow", "version": "2"},
+		"clientInfo":      map[string]string{"name": "yah", "version": "2"},
 	}, &init); err != nil {
 		m.close()
 		return nil, err

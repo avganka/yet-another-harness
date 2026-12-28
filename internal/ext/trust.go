@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func (c Connector) NeedsTrust() bool {
@@ -203,5 +203,5 @@ func (s *Service) checkTrust(c Connector) (*trustedRun, error) {
 			return run, nil
 		}
 	}
-	return nil, fmt.Errorf("FORBIDDEN: project connector %q needs fresh trust from the user (agent-flow ext trust %s)", c.Name, c.Name)
+	return nil, fmt.Errorf("FORBIDDEN: project connector %q needs fresh trust from the user (yah ext trust %s)", c.Name, c.Name)
 }

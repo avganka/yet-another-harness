@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func migrationFile(t *testing.T, root, rel, content string) {
@@ -41,7 +41,7 @@ func TestMigrationUpgrade(t *testing.T) {
 	write := func(rel, data string) { migrationFile(t, dir, rel, data) }
 	write(".orca-gates.json", `{"routine_checks":["touch PRIVATE"],"preview_command":"serve {port}","preview_ready_timeout":5,"timeout_seconds":10,"hooks":{"validate_done":[{"command":"touch PRIVATE"}]}}`)
 	write("docs/agent-workflow/gates.json", `{"timeout_seconds":900}`)
-	write(".agent-flow.json", `{"timeout_seconds":45,"custom":9007199254740993,"git":{"fetch_before_branch":false}}`)
+	write(".yah.json", `{"timeout_seconds":45,"custom":9007199254740993,"git":{"fetch_before_branch":false}}`)
 	write("AGENTS.md", "house rules")
 	write("docs/agent-workflow/flow.py", "legacy")
 	write("docs/agent-workflow/gates.py", "custom")
@@ -67,7 +67,7 @@ func TestMigrationUpgrade(t *testing.T) {
 			t.Fatalf("unexpected %s", rel)
 		}
 	}
-	for rel, want := range map[string]string{"AGENTS.md": "house rules", "docs/agent-workflow/gates.py": "custom", ".agent-flow.json": "9007199254740993"} {
+	for rel, want := range map[string]string{"AGENTS.md": "house rules", "docs/agent-workflow/gates.py": "custom", ".yah.json": "9007199254740993"} {
 		b, err := os.ReadFile(filepath.Join(dir, rel))
 		if err != nil || !strings.Contains(string(b), want) {
 			t.Fatalf("%s: %v", rel, err)
@@ -124,7 +124,7 @@ func TestMigrateExternalProject(t *testing.T) {
 	opts.Prompt = false
 	opts.Apply = r.Fingerprint
 	report(t, opts)
-	for _, p := range []string{filepath.Join(dst, ".agents"), filepath.Join(dst, ".agent-flow.json"), filepath.Join(src, ".agent-flow.json")} {
+	for _, p := range []string{filepath.Join(dst, ".agents"), filepath.Join(dst, ".yah.json"), filepath.Join(src, ".yah.json")} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("unexpected %s", p)
 		}
@@ -160,7 +160,7 @@ func TestMigrationPreflight(t *testing.T) {
 	if err := Migrate(opts, io.Discard); err == nil {
 		t.Fatal("accepted conflict")
 	}
-	for _, p := range []string{"AGENTS.md", ".agent-flow.json"} {
+	for _, p := range []string{"AGENTS.md", ".yah.json"} {
 		if _, err := os.Stat(filepath.Join(dir, p)); !os.IsNotExist(err) {
 			t.Fatal("partial migration")
 		}
@@ -291,13 +291,13 @@ func TestMigratePreservesShellOperatorsAndFileModeAndWorktreeHooks(t *testing.T)
 	if !report(t, opts).Applied {
 		t.Fatal("apply failed")
 	}
-	cfgPath := filepath.Join(dir, ".agent-flow.json")
+	cfgPath := filepath.Join(dir, ".yah.json")
 	info, err := os.Stat(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != 0o644 {
-		t.Fatalf("expected .agent-flow.json mode 0644, got %o", info.Mode().Perm())
+		t.Fatalf("expected .yah.json mode 0644, got %o", info.Mode().Perm())
 	}
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {

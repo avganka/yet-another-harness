@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func initTestRepo(t *testing.T, branch string) (string, core.GitRunner) {
@@ -73,9 +73,9 @@ func TestGuardrailsBlockMainAndReviewingAndPreserveCustom(t *testing.T) {
 	if _, _, code, _ := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "blocked"); code == 0 {
 		t.Fatalf("expected commit on main to be blocked")
 	}
-	// Bypass via AGENT_FLOW_ALLOW_MAIN_COMMIT=1 works.
-	if _, stderr, code, _ := git.RunWithEnv(ctx, dir, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", "allowed"); code != 0 {
-		t.Fatalf("expected commit with AGENT_FLOW_ALLOW_MAIN_COMMIT=1 to pass, stderr=%s", stderr)
+	// Bypass via YAH_ALLOW_MAIN_COMMIT=1 works.
+	if _, stderr, code, _ := git.RunWithEnv(ctx, dir, []string{"YAH_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", "allowed"); code != 0 {
+		t.Fatalf("expected commit with YAH_ALLOW_MAIN_COMMIT=1 to pass, stderr=%s", stderr)
 	}
 
 	// Feature branch allows commits normally...
@@ -95,7 +95,7 @@ func TestGuardrailsBlockMainAndReviewingAndPreserveCustom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateFile := filepath.Join(gitDir, "agent-flow-demo.json")
+	stateFile := filepath.Join(gitDir, "yah-demo.json")
 	if err := os.WriteFile(stateFile, []byte(`{"stage":"reviewing","fixes":0}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -108,9 +108,9 @@ func TestGuardrailsBlockMainAndReviewingAndPreserveCustom(t *testing.T) {
 	} else if !strings.Contains(stderr, "reviewing") {
 		t.Fatalf("expected reviewing error message, got: %s", stderr)
 	}
-	// Bypass via AGENT_FLOW_ALLOW_REVIEW_COMMIT=1 works.
-	if _, stderr, code, _ := git.RunWithEnv(ctx, dir, []string{"AGENT_FLOW_ALLOW_REVIEW_COMMIT=1"}, "", "commit", "-m", "override"); code != 0 {
-		t.Fatalf("expected commit with AGENT_FLOW_ALLOW_REVIEW_COMMIT=1 to succeed, stderr=%s", stderr)
+	// Bypass via YAH_ALLOW_REVIEW_COMMIT=1 works.
+	if _, stderr, code, _ := git.RunWithEnv(ctx, dir, []string{"YAH_ALLOW_REVIEW_COMMIT=1"}, "", "commit", "-m", "override"); code != 0 {
+		t.Fatalf("expected commit with YAH_ALLOW_REVIEW_COMMIT=1 to succeed, stderr=%s", stderr)
 	}
 
 	// Uninstall removes only managed pre-commit, keeps custom pre-push.
@@ -163,7 +163,7 @@ func TestGuardrailsWorktreeDetachedHeadAndMultiRepoReviewing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(wsWTGitDir, "agent-flow-ws.json"), []byte("{\n  \"stage\": \"reviewing\"\n}\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(wsWTGitDir, "yah-ws.json"), []byte("{\n  \"stage\": \"reviewing\"\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(childWT, "blocked.txt"), []byte("no\n"), 0o644)
@@ -188,7 +188,7 @@ func TestGuardrailsWorktreeDetachedHeadAndMultiRepoReviewing(t *testing.T) {
 }
 
 func TestProtectedPushRefs(t *testing.T) {
-	t.Setenv("AGENT_FLOW_ALLOW_PUSH", "0")
+	t.Setenv("YAH_ALLOW_PUSH", "0")
 	for _, ref := range []string{"refs/heads/feature/APP-1", "refs/heads/develop", "refs/heads/release/v1", "refs/tags/demo", "refs/heads/main"} {
 		cmd := exec.Command("bash", "-c", PrePushHookForPolicy("feature-only", []string{"develop", "release/*"}))
 		cmd.Stdin = strings.NewReader("HEAD 111 " + ref + " 222\n")
@@ -201,8 +201,8 @@ func TestProtectedPushRefs(t *testing.T) {
 func TestConfiguredProtectedBranches(t *testing.T) {
 	dir, g := initTestRepo(t, "develop")
 	ctx := context.Background()
-	t.Setenv("AGENT_FLOW_ALLOW_MAIN_COMMIT", "0")
-	if err := os.WriteFile(filepath.Join(dir, ".agent-flow.json"), []byte(`{"git":{"default_branch":"develop","protected_branches":["release/*"]}}`), 0644); err != nil {
+	t.Setenv("YAH_ALLOW_MAIN_COMMIT", "0")
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"git":{"default_branch":"develop","protected_branches":["release/*"]}}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Install(ctx, g, dir, nil); err != nil {

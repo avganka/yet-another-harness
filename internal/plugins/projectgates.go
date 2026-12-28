@@ -13,11 +13,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // ProjectGatesPlugin runs deterministic routine_checks in parallel across RepoScope
-// targets AND bridges language-agnostic external shell hooks from .agent-flow.json
+// targets AND bridges language-agnostic external shell hooks from .yah.json
 // onto the typed HookBus.
 type ProjectGatesPlugin struct{}
 
@@ -101,7 +101,7 @@ func (p *ProjectGatesPlugin) runRoutineChecks(ctx context.Context, hctx *core.Co
 	return nil
 }
 
-// CheckProjectGate runs deterministic routine_checks configured in .agent-flow.json (or fallbackChecks).
+// CheckProjectGate runs deterministic routine_checks configured in .yah.json (or fallbackChecks).
 func CheckProjectGate(ctx context.Context, root string, fallbackChecks []string, fallbackTimeout int) error {
 	cfg, err := core.LoadGateConfig(root)
 	if err != nil {

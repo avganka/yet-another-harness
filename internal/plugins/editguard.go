@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // ManualEdit represents a single file change detected between snapshots.
@@ -157,7 +157,7 @@ func (p *EditGuardPlugin) cleanupAfterFinish(ctx context.Context, hctx *core.Con
 func removeSnapshotIndexes(ctx context.Context, hctx *core.Context, state *core.FlowState, slug string) {
 	for _, target := range editGuardTargets(hctx, state) {
 		if gitDir, err := hctx.Git.Run(ctx, target.Path, "rev-parse", "--absolute-git-dir"); err == nil && gitDir != "" {
-			_ = os.Remove(filepath.Join(gitDir, fmt.Sprintf("agent-flow-%s.snapshot.index", slug)))
+			_ = os.Remove(filepath.Join(gitDir, fmt.Sprintf("yah-%s.snapshot.index", slug)))
 		}
 	}
 }
@@ -193,7 +193,7 @@ func TakeWorktreeSnapshot(ctx context.Context, git core.GitRunner, root, slug st
 	if err != nil || gitDir == "" {
 		return "", false
 	}
-	indexPath := filepath.Join(gitDir, fmt.Sprintf("agent-flow-%s.snapshot.index", slug))
+	indexPath := filepath.Join(gitDir, fmt.Sprintf("yah-%s.snapshot.index", slug))
 	env := []string{"GIT_INDEX_FILE=" + indexPath}
 
 	if _, statErr := os.Stat(indexPath); os.IsNotExist(statErr) {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func createGitRepo(t *testing.T, dir, branch string, files map[string]string) string {
@@ -128,7 +128,7 @@ func TestWorkspaceRegisterSyncWorktreesScopeAndUnregister(t *testing.T) {
 
 	// Commit workspace config so feature worktree sees workspace.json.
 	_, _ = git.Run(ctx, wsDir, "add", ".")
-	_, _, _, _ = git.RunWithEnv(ctx, wsDir, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", "ws setup")
+	_, _, _, _ = git.RunWithEnv(ctx, wsDir, []string{"YAH_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", "ws setup")
 
 	// Default mount_mode for <= 15 repos is "eager" (auto): PrepareReadonly mounts all repos cleanly.
 	mounted, err := PrepareReadonly(ctx, git, wsDir, nil)

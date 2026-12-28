@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // CodexRuntime runs roles via `codex exec` / `codex exec resume` with pure git worktrees.
@@ -20,7 +20,7 @@ func NewCodexRuntime(git core.GitRunner) *CodexRuntime {
 	if git == nil {
 		git = core.NewExecGitRunner()
 	}
-	bin := strings.TrimSpace(os.Getenv("AGENT_FLOW_CODEX_BIN"))
+	bin := strings.TrimSpace(os.Getenv("YAH_CODEX_BIN"))
 	if bin == "" {
 		bin = "codex"
 	}
@@ -76,7 +76,7 @@ func (r *CodexRuntime) DispatchRole(
 		return core.DispatchResult{}, err
 	}
 
-	model := resolveRuntimeModel(hctx.Config, req.Role, "AGENT_FLOW_CODEX_MODEL")
+	model := resolveRuntimeModel(hctx.Config, req.Role, "YAH_CODEX_MODEL")
 	var args []string
 	if reuse {
 		args = []string{"exec", "resume", "--json"}
@@ -86,7 +86,7 @@ func (r *CodexRuntime) DispatchRole(
 		args = append(args, prevSession, "-")
 	} else {
 		args = []string{"exec", "--json"}
-		if req.Dispatched && os.Getenv("AGENT_FLOW_CODEX_FULL_AUTO") != "0" {
+		if req.Dispatched && os.Getenv("YAH_CODEX_FULL_AUTO") != "0" {
 			if req.Role == "reviewer" {
 				args = append(args, "-s", "read-only")
 			} else {
@@ -132,7 +132,7 @@ func (r *CodexRuntime) DispatchRole(
 }
 
 func (r *CodexRuntime) OpenConversation(ctx context.Context, root string, cfg core.GateConfig, _, prompt string) error {
-	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "AGENT_FLOW_CODEX_MODEL", prompt)
+	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "YAH_CODEX_MODEL", prompt)
 }
 
 func (r *CodexRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {

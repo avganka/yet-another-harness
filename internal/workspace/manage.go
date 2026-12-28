@@ -11,8 +11,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/guardrails"
+	"yah/internal/core"
+	"yah/internal/guardrails"
 )
 
 // ListServiceSkills returns synced workspace skill directory names owned by serviceName.
@@ -307,8 +307,8 @@ func renderCompactServicesDoc(idx Index) []string {
 	lines := []string{
 		"# Зарегистрированные сервисы workspace",
 		"",
-		"<!-- Автогенерируемый компактный каталог: обновляется через agent-flow workspace sync -->",
-		fmt.Sprintf("Всего сервисов: **%d** (frontend: %d, backend/service: %d). Для поиска и деталей используй `agent-flow workspace find`, `agent-flow workspace grep`, `agent-flow workspace info <repo...>`.",
+		"<!-- Автогенерируемый компактный каталог: обновляется через yah workspace sync -->",
+		fmt.Sprintf("Всего сервисов: **%d** (frontend: %d, backend/service: %d). Для поиска и деталей используй `yah workspace find`, `yah workspace grep`, `yah workspace info <repo...>`.",
 			len(idx.Repos), feCount, beCount),
 		"",
 	}
@@ -356,7 +356,7 @@ func renderDetailedServicesDoc(idx Index) []string {
 	lines := []string{
 		"# Зарегистрированные сервисы workspace",
 		"",
-		"<!-- Автогенерируемый файл: обновляется через agent-flow install --register / --sync / --unregister -->",
+		"<!-- Автогенерируемый файл: обновляется через yah install --register / --sync / --unregister -->",
 		"",
 	}
 	names := make([]string, 0, len(idx.Repos))
@@ -995,7 +995,7 @@ func ListRepos(ctx context.Context, git core.GitRunner, root string, includeStat
 			"languages":        r.Languages,
 			"has_design_doc":   r.HasDesignDoc,
 			"has_architecture": exists && isFile(filepath.Join(info.MainPath, "ARCHITECTURE.md")),
-			"has_gates": exists && (isFile(filepath.Join(info.MainPath, ".agent-flow.json")) ||
+			"has_gates": exists && (isFile(filepath.Join(info.MainPath, ".yah.json")) ||
 				isFile(filepath.Join(info.MainPath, "docs", "agent-workflow", "gates.json")) ||
 				len(info.RoutineChecks) > 0),
 		}

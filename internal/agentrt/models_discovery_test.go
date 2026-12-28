@@ -3,8 +3,8 @@ package agentrt
 import (
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/role"
+	"yah/internal/core"
+	"yah/internal/role"
 )
 
 func TestParseOrcaAndOpenCodeModels(t *testing.T) {

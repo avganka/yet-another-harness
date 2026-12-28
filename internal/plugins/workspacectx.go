@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/workspace"
 )
 
 // WorkspaceContextPlugin injects multi-repo workspace context across PromptStatic
@@ -60,11 +60,11 @@ func (p *WorkspaceContextPlugin) addStaticWorkspaceContext(ctx context.Context, 
 		}
 		lines = append(lines,
 			"Для последовательной разведки и чистого чтения любых сервисов (напрямую из `origin/<default_branch>` / `<default_branch>`, игнорируя грязные правки в `MainPath`) используй:",
-			"- `agent-flow workspace find [запрос] [--domain D] [--kind frontend|backend] [--lang L]` — поиск сервисов по индексу;",
-			"- `agent-flow workspace grep <шаблон> [--count|--files-only] [--domain D] [--kind K]` — параллельный `git grep` по чистой основной ветке всех сервисов;",
-			"- `agent-flow workspace info <repo1> [repo2...] [--with-deps]` — стек, контракты (`openapi`/`proto`), `ARCHITECTURE.md`, чистый ref и статус `MainPath`;",
-			"- `agent-flow workspace read <repo>:<path> [--start L] [--end L]` и `workspace ls <repo> [dir]` — чтение файлов и структуры из чистой основной ветки без монтирования;",
-			"- `agent-flow workspace fetch [repo...]` / `workspace mount <repo...> [--fetch]` — обновление `origin` и точечное read-only монтирование detached worktree при необходимости.",
+			"- `yah workspace find [запрос] [--domain D] [--kind frontend|backend] [--lang L]` — поиск сервисов по индексу;",
+			"- `yah workspace grep <шаблон> [--count|--files-only] [--domain D] [--kind K]` — параллельный `git grep` по чистой основной ветке всех сервисов;",
+			"- `yah workspace info <repo1> [repo2...] [--with-deps]` — стек, контракты (`openapi`/`proto`), `ARCHITECTURE.md`, чистый ref и статус `MainPath`;",
+			"- `yah workspace read <repo>:<path> [--start L] [--end L]` и `workspace ls <repo> [dir]` — чтение файлов и структуры из чистой основной ветки без монтирования;",
+			"- `yah workspace fetch [repo...]` / `workspace mount <repo...> [--fetch]` — обновление `origin` и точечное read-only монтирование detached worktree при необходимости.",
 		)
 		if ev.Role == "planner" {
 			lines = append(lines, fmt.Sprintf(
@@ -81,7 +81,7 @@ func (p *WorkspaceContextPlugin) addStaticWorkspaceContext(ctx context.Context, 
 			"## Multi-repo режим (правила Builder)",
 			"Работай и коммить изменения ТОЛЬКО в перечисленных ниже затронутых репозиториях в их ветках фичи (не в основную ветку, без push).",
 			"Учитывай локальные правила, профиль и дизайн каждого затронутого сервиса (`ARCHITECTURE.md`, `AGENTS.md`, `DESIGN.md` внутри `repos/<name>/`, если есть).",
-			"Для сверки внешних контрактов в любых остальных read-only сервисах используй `agent-flow workspace read <name>:<path>`, `workspace grep <шаблон>`, `workspace info <name>` или `workspace mount <name>` (НЕ правь и не коммить их).",
+			"Для сверки внешних контрактов в любых остальных read-only сервисах используй `yah workspace read <name>:<path>`, `workspace grep <шаблон>`, `workspace info <name>` или `workspace mount <name>` (НЕ правь и не коммить их).",
 			"В `implementation.md` оставь `- Базовый SHA всей фичи — ` из `analysis.md`, а в `- Итоговый SHA кода — ` укажи пары `repo:<полный_SHA>`; в разделе `## Проверенные файлы и контракты` можно указывать и `affected`, и прочитанные read-only сервисы в формате `repo:path`.",
 		)
 
@@ -94,7 +94,7 @@ func (p *WorkspaceContextPlugin) addStaticWorkspaceContext(ctx context.Context, 
 				"(`repos/<name>/AGENTS.md`, `CODING_STANDARDS.md`, `CONTRIBUTING.md`, `ARCHITECTURE.md`, `DESIGN.md`, `GLOSSARY.md`, при наличии) "+
 				"и помечая замечания префиксом `[<name>]`. "+
 				"На крупных диффах (≥250 строк суммарно) при 2+ затронутых репозиториях запускай 1 общий субагент `Spec` и по 1 субагенту `Standards` на каждый затронутый сервис. "+
-				"Для сверки контрактов в других сервисах используй `agent-flow workspace info` / `grep` (только чтение). "+
+				"Для сверки контрактов в других сервисах используй `yah workspace info` / `grep` (только чтение). "+
 				"Не изменяй файлы ни в корне workspace, ни в `repos/`. "+
 				"В `review.md` перенеси точные поля `- Базовый SHA всей фичи — ` и `- Итоговый SHA кода — ` из `implementation.md`.",
 		)
@@ -119,7 +119,7 @@ func (p *WorkspaceContextPlugin) addDynamicWorkspaceContext(ctx context.Context,
 	if len(cfg.Repos) == 0 {
 		lines := []string{
 			"## Multi-repo режим (workspace.json)",
-			"В workspace.json пока нет зарегистрированных репозиториев. Зарегистрируй сервисы через `agent-flow workspace register <путь>`.",
+			"В workspace.json пока нет зарегистрированных репозиториев. Зарегистрируй сервисы через `yah workspace register <путь>`.",
 		}
 		ev.AddDynamic("workspace-context", 30, strings.Join(lines, "\n"))
 		return nil
@@ -161,7 +161,7 @@ func (p *WorkspaceContextPlugin) addDynamicWorkspaceContext(ctx context.Context,
 
 	case "planner":
 		if cfg.EffectiveMountMode() == "lazy" {
-			lines = append(lines, "Зарегистрированные репозитории (режим `lazy`; для гарантированно чистого чтения из `origin/<default_branch>` / `<default_branch>` используй `agent-flow workspace read <repo>:<path>`, `workspace grep` или `workspace mount`):"+servicesDocNote)
+			lines = append(lines, "Зарегистрированные репозитории (режим `lazy`; для гарантированно чистого чтения из `origin/<default_branch>` / `<default_branch>` используй `yah workspace read <repo>:<path>`, `workspace grep` или `workspace mount`):"+servicesDocNote)
 		} else {
 			lines = append(lines, fmt.Sprintf("Все зарегистрированные репозитории доступны для чтения в `%s/`:%s", reposDir, servicesDocNote))
 		}

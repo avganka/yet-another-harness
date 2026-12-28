@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // DiscoveredModel describes one live model discovered from an installed host/CLI.

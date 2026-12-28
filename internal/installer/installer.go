@@ -13,13 +13,13 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/guardrails"
-	"github.com/alexkalmuk/ai-harness/internal/templates"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/guardrails"
+	"yah/internal/templates"
+	"yah/internal/workspace"
 )
 
-// Options configures an `agent-flow install` invocation.
+// Options configures an `yah install` invocation.
 type Options struct {
 	Target        string
 	Profile       string // "", "minimal", "standard", "full"
@@ -359,18 +359,18 @@ func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled 
 	var hints []string
 	if wsMode {
 		hints = append(hints,
-			fmt.Sprintf("Зарегистрировать сервис: agent-flow install %s --register <путь-к-сервису> [--default-branch main] [--with-hooks]", target),
-			fmt.Sprintf("Обновить подтянутые профили и скиллы сервисов: agent-flow install %s --sync", target),
-			fmt.Sprintf("Отвязать сервис: agent-flow install %s --unregister <имя>", target),
+			fmt.Sprintf("Зарегистрировать сервис: yah install %s --register <путь-к-сервису> [--default-branch main] [--with-hooks]", target),
+			fmt.Sprintf("Обновить подтянутые профили и скиллы сервисов: yah install %s --sync", target),
+			fmt.Sprintf("Отвязать сервис: yah install %s --unregister <имя>", target),
 		)
 	}
 	if isGit && !hooksInstalled {
-		hints = append(hints, "Git-гардрейлы: agent-flow gates install-hooks (или перезапусти install с --with-hooks)")
+		hints = append(hints, "Git-гардрейлы: yah gates install-hooks (или перезапусти install с --with-hooks)")
 	}
 	if _, err := os.Stat(filepath.Join(target, "ARCHITECTURE.md")); os.IsNotExist(err) {
 		hints = append(hints, "Профиль проекта (экономит контекст): cp docs/agent-workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
 	}
-	_, mainErr := os.Stat(filepath.Join(target, ".agent-flow.json"))
+	_, mainErr := os.Stat(filepath.Join(target, ".yah.json"))
 	_, fallbackErr := os.Stat(filepath.Join(target, "docs", "agent-workflow", "config.json"))
 	if os.IsNotExist(mainErr) && os.IsNotExist(fallbackErr) {
 		hasLegacy := false
@@ -381,9 +381,9 @@ func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled 
 			}
 		}
 		if hasLegacy {
-			hints = append(hints, "Найдены старые проверки. Запусти $migrate или agent-flow migrate для переноса настроек.")
+			hints = append(hints, "Найдены старые проверки. Запусти $migrate или yah migrate для переноса настроек.")
 		} else if !wsMode && !wsExisted {
-			hints = append(hints, `Быстрые проверки до Reviewer: создай .agent-flow.json с {"routine_checks": ["..."]}`)
+			hints = append(hints, `Быстрые проверки до Reviewer: создай .yah.json с {"routine_checks": ["..."]}`)
 		}
 	}
 	if data, err := os.ReadFile(filepath.Join(target, "AGENTS.md")); err == nil {
@@ -456,7 +456,7 @@ func runWorkspaceAction(ctx context.Context, git core.GitRunner, absTarget strin
 
 	case "register":
 		if !workspace.IsWorkspace(absTarget) {
-			return fmt.Errorf("Папка %s не инициализирована как workspace. Сначала выполни: agent-flow install %s --workspace", absTarget, absTarget)
+			return fmt.Errorf("Папка %s не инициализирована как workspace. Сначала выполни: yah install %s --workspace", absTarget, absTarget)
 		}
 		res, err := workspace.AddRepo(ctx, git, absTarget, opts.RegisterPath, workspace.AddRepoOptions{
 			Name:          opts.RegisterName,
@@ -540,7 +540,7 @@ func writeAtomic(dst string, data []byte) error {
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(parent, ".agent-flow-install.*")
+	tmp, err := os.CreateTemp(parent, ".yah-install.*")
 	if err != nil {
 		return err
 	}
@@ -609,7 +609,7 @@ func commitManagedFiles(ctx context.Context, git core.GitRunner, target string, 
 	} else {
 		commitArgs = append([]string{"commit", "-m", msg, "--"}, dirtyPaths...)
 	}
-	stdout, stderr, code, err := git.RunWithEnv(ctx, target, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "", commitArgs...)
+	stdout, stderr, code, err := git.RunWithEnv(ctx, target, []string{"YAH_ALLOW_MAIN_COMMIT=1"}, "", commitArgs...)
 	if err != nil || code != 0 {
 		detail := strings.TrimSpace(stderr)
 		if detail == "" {

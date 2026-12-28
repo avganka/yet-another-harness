@@ -16,7 +16,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 const minSecretRedactLen = 4

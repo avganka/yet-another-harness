@@ -1,4 +1,4 @@
-# Рантаймы и CLI `agent-flow`
+# Рантаймы и CLI `yah`
 
 Базовое ядро (`flow`, `RepoScope`, все DI-плагины, Prompt Cache, `fresh-context`, `fs-observation`, `editguard`, гейты и `finish`) **не зависит от Orca**. Специфика каждой среды вынесена в адаптер [internal/agentrt](../internal/agentrt/resolve.go) через декларацию `Capabilities`.
 
@@ -15,36 +15,36 @@
 ### Порядок выбора рантайма
 
 1. Флаг `--runtime <name>`
-2. Переменная окружения `AGENT_FLOW_RUNTIME`
-3. Поле `"runtime"` в `.agent-flow.json`
+2. Переменная окружения `YAH_RUNTIME`
+3. Поле `"runtime"` в `.yah.json`
 4. Автоопределение (`ORCA_TERMINAL_HANDLE` → `orca`, `OPENCODE` → `opencode`, `CLAUDECODE` → `claude`, `CODEX_THREAD_ID`/`CODEX_SANDBOX` → `codex`, иначе первый доступный CLI или `manual`)
 
-Для CLI-рантаймов можно задать модели ролей через `"runtime_models": {"builder": "...", "reviewer": "..."}` в `.agent-flow.json`.
+Для CLI-рантаймов можно задать модели ролей через `"runtime_models": {"builder": "...", "reviewer": "..."}` в `.yah.json`.
 
 Проверить активный рантайм и доступные возможности:
 
 ```bash
-agent-flow runtime
-agent-flow runtime --runtime opencode
+yah runtime
+yah runtime --runtime opencode
 ```
 
-## Справочник CLI `agent-flow`
+## Справочник CLI `yah`
 
 | Подкоманда | Назначение |
 |---|---|
-| `agent-flow flow <slug> <action> [arg] [--fresh\|--reuse] [--reason ...] [--clear] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `dismiss`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
-| `agent-flow role <role> <slug> [флаги] [--runtime ...]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`) в активном рантайме |
-| `agent-flow worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`, с автокопированием по `.worktreeinclude`) |
-| `agent-flow ext list\|actions\|schema\|call\|doctor\|trust ...` | Внешние коннекторы (HTTP, exec, MCP) — см. [connectors.md](connectors.md) |
-| `agent-flow secrets set\|unset\|list ...` | Управление секретами коннекторов в `~/.agent-flow/env.local` |
-| `agent-flow runtime [--runtime ...]` | Показывает активный рантайм, установленные адаптеры и матрицу `Capabilities` |
-| `agent-flow gates install-hooks [--only-current] \| check <base> [end]` | Установка bash git-гардрейлов и ручной прогон гейтов |
-| `agent-flow workspace init \| register \| unregister \| sync \| list \| status \| find \| info \| grep \| read \| ls \| fetch \| mount \| migrate ...` | Управление multi-repo контейнером (`workspace.json`) и чтение/разведка — см. [multi-repo.md](multi-repo.md) |
-| `agent-flow preview start \| stop \| status \| serve ...` | Локальный dev-сервер (плюс встроенный HTTP-сервер статики) и вкладка Orca Browser |
-| `agent-flow ask [--confirm spec\|review\|sync\|finish] ...` | Системный диалог macOS при отсутствии встроенной формы |
-| `agent-flow slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
-| `agent-flow dump <slug> [--with-artifacts] [-o path]` | Сбор диагностического `.tar.gz` архива фичи с маскированием секретов (`core.Redact`) |
-| `agent-flow install [target] [-i] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям (или интерактивный мастер с `-i`) |
-| `agent-flow migrate` | Открыть чат с помощником по миграции — см. [migration.md](migration.md) |
-| `agent-flow setup [target]` | Интерактивный мастер: single/multi-repo, профиль, рантайм, живой выбор моделей и `effort` по ролям, политики, `.agent-flow.json` |
-| `agent-flow models [--runtime ...]` | Живой список доступных моделей на машине (`orca agent models` / `opencode models`) |
+| `yah flow <slug> <action> [arg] [--fresh\|--reuse] [--reason ...] [--clear] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `dismiss`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
+| `yah role <role> <slug> [флаги] [--runtime ...]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`) в активном рантайме |
+| `yah worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`, с автокопированием по `.worktreeinclude`) |
+| `yah ext list\|actions\|schema\|call\|doctor\|trust ...` | Внешние коннекторы (HTTP, exec, MCP) — см. [connectors.md](connectors.md) |
+| `yah secrets set\|unset\|list ...` | Управление секретами коннекторов в `~/.yah/env.local` |
+| `yah runtime [--runtime ...]` | Показывает активный рантайм, установленные адаптеры и матрицу `Capabilities` |
+| `yah gates install-hooks [--only-current] \| check <base> [end]` | Установка bash git-гардрейлов и ручной прогон гейтов |
+| `yah workspace init \| register \| unregister \| sync \| list \| status \| find \| info \| grep \| read \| ls \| fetch \| mount \| migrate ...` | Управление multi-repo контейнером (`workspace.json`) и чтение/разведка — см. [multi-repo.md](multi-repo.md) |
+| `yah preview start \| stop \| status \| serve ...` | Локальный dev-сервер (плюс встроенный HTTP-сервер статики) и вкладка Orca Browser |
+| `yah ask [--confirm spec\|review\|sync\|finish] ...` | Системный диалог macOS при отсутствии встроенной формы |
+| `yah slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
+| `yah dump <slug> [--with-artifacts] [-o path]` | Сбор диагностического `.tar.gz` архива фичи с маскированием секретов (`core.Redact`) |
+| `yah install [target] [-i] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям (или интерактивный мастер с `-i`) |
+| `yah migrate` | Открыть чат с помощником по миграции — см. [migration.md](migration.md) |
+| `yah setup [target]` | Интерактивный мастер: single/multi-repo, профиль, рантайм, живой выбор моделей и `effort` по ролям, политики, `.yah.json` |
+| `yah models [--runtime ...]` | Живой список доступных моделей на машине (`orca agent models` / `opencode models`) |

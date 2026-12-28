@@ -1,22 +1,22 @@
-# Архитектура Go-движка `agent-flow`
+# Архитектура Go-движка `yah`
 
-`agent-flow` написан на чистой стандартной библиотеке Go (0 внешних зависимостей, встроенные `.md`-шаблоны через `//go:embed`). В целевых проектах нет `.py`-файлов и не требуется установленный Python.
+`yah` написан на чистой стандартной библиотеке Go (0 внешних зависимостей, встроенные `.md`-шаблоны через `//go:embed`). В целевых проектах нет `.py`-файлов и не требуется установленный Python.
 
 ## Как устроен движок
 
 - **Тонкое ядро + DI-плагины (`internal/core`, `internal/plugins`):** стейт-машина `internal/flow` работает через общий `RepoScope` (single-repo и multi-repo без дублирования) и типизированную шину `HookBus` (`BeforeTransition`, `ValidateDone`, `AfterTransition`, `PrepareDispatch`, `PromptStatic`, `PromptDynamic`, `BeforeFinish`, `AfterFinish`, `AfterCleanup`). Подробнее: [Плагины и хуки](plugins-and-hooks.md).
 - **Параллельные multi-repo проверки:** `secrets`, `writezones`, `routine_checks` и `git merge-tree` в `finish-plan` выполняются параллельно по затронутым репозиториям.
 - **Prefix Prompt Cache:** сборка промптов разделена на неизменный `Static Prefix` (скиллы, `role-*.md` без подстановки `<slug>`, шаблоны `feature.md`, `ui-design/SKILL.md`, каталог внешних коннекторов для роли) и `Dynamic Tail` (`slug`, ветка, `HEAD`, команды, multi-repo контекст, задача).
-- **Fresh-context для Builder:** на 2-м и 3-м раунде `FLOW fix` по умолчанию запускается чистая сессия Builder (`Builder · <slug> (round-N)`) с прогретым static prefix и компактным handoff (`review.md` + `git diff --stat`). Переопределяется флагами `--fresh` / `--reuse` или полем `fresh_builder_on_fix` (`auto` | `always` | `never`) в `.agent-flow.json`.
+- **Fresh-context для Builder:** на 2-м и 3-м раунде `FLOW fix` по умолчанию запускается чистая сессия Builder (`Builder · <slug> (round-N)`) с прогретым static prefix и компактным handoff (`review.md` + `git diff --stat`). Переопределяется флагами `--fresh` / `--reuse` или полем `fresh_builder_on_fix` (`auto` | `always` | `never`) в `.yah.json`.
 - **Контроль `fs-observation`:** в multi-repo (или везде при `"fs_observation": "always"`) проверяет наличие и реальность путей в разделе `## Проверенные файлы и контракты` в `implementation.md`.
 - **`EditGuard` на приватном `git index` (`write-tree`):** отслеживает ручные правки пользователя между этапами по всему `RepoScope` без изменения ветки, staging area или stash и передаёт агенту в `PromptDynamic` заметку «учитывай и не откатывай».
 - **Role-aware git-гардрейлы:** чистый `bash` `pre-commit` (~5 мс) блокирует прямые коммиты в защищённые ветки и любые коммиты во время активного этапа `reviewing`.
-- **Диагностика (`agent-flow dump`) и `core.Redact`:** сбор `.tar.gz` архива состояния фичи с 3-слойным маскированием секретов (env/`.env*`, приватные ключи, `Authorization`, пароли в URL, токены).
+- **Диагностика (`yah dump`) и `core.Redact`:** сбор `.tar.gz` архива состояния фичи с 3-слойным маскированием секретов (env/`.env*`, приватные ключи, `Authorization`, пароли в URL, токены).
 
 ## Структура пакетов
 
 ```text
-cmd/agent-flow/          # CLI-роутер и Composition Root
+cmd/yah/          # CLI-роутер и Composition Root
 internal/
 ├── architecture_test.go # AST-проверка границ слоёв и запрета прямого exec.Command("git")
 ├── core/               # DI-контейнер (Context), Runtime/Capabilities, HookBus, Plugin, RepoScope, GitRunner, OrcaClient, StateStore, GateConfig, Redact
@@ -34,7 +34,7 @@ internal/
 ├── dump/               # Сбор диагностических .tar.gz архивов фичи с маскированием секретов (core.Redact)
 ├── templates/          # //go:embed шаблонов .md/.yaml и previous-workflow.txt
 ├── installer/          # Установка/обновление по профилям, уборка legacy .py, автокоммит
-├── wizard/             # Интерактивный мастер agent-flow setup
+├── wizard/             # Интерактивный мастер yah setup
 └── plugins/            # Встроенные DI-плагины (writezones, editguard, secrets, gitpolicy, projectgates, reviewpolicy, fsobservation, previewlifecycle, telemetry, promptcore, extctx, frontendui, workspacectx, freshcontext)
 ```
 

@@ -11,11 +11,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/agentrt"
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/installer"
-	"github.com/alexkalmuk/ai-harness/internal/role"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/agentrt"
+	"yah/internal/core"
+	"yah/internal/installer"
+	"yah/internal/role"
+	"yah/internal/workspace"
 )
 
 // Options configures the interactive setup wizard (injectable IO/discovery for tests).
@@ -213,7 +213,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 
 	u := newUI(opts.In, opts.Out)
 	fmt.Fprintf(u.out, "\n%s\n%s\n",
-		u.bold("Интерактивная настройка ai-harness (agent-flow)"),
+		u.bold("Интерактивная настройка Yet Another Harness (YAH)"),
 		u.dim("Нажми Enter в любом шаге, чтобы принять рекомендуемое значение."),
 	)
 
@@ -488,7 +488,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 				connector = "github"
 			}
 			plan.Git["pr"] = map[string]string{"connector": connector}
-			fmt.Fprintln(u.out, "Настройте коннектор и его токен перед FLOW finish (см. docs/connectors.md в ai-harness).")
+			fmt.Fprintln(u.out, "Настройте коннектор и его токен перед FLOW finish (см. docs/connectors.md в Yet Another Harness).")
 		}
 		policies := []choiceOption{{Value: "feature-only", Label: "Только незащищённые ветки"}, {Value: "allow", Label: "Разрешить push"}}
 		if mode != "pr" {
@@ -734,7 +734,7 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 		}
 	}
 
-	// Write/merge .agent-flow.json when non-default settings or models were chosen.
+	// Write/merge .yah.json when non-default settings or models were chosen.
 	wroteGates, err := writeMergedGateConfig(plan)
 	if err != nil {
 		return err
@@ -763,11 +763,11 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 		fmt.Fprintf(out, "Зарегистрирован сервис — %v (%v)\n", res["name"], res["path"])
 	}
 
-	// Commit .agent-flow.json (and workspace registry updates) if autoCommit is enabled.
+	// Commit .yah.json (and workspace registry updates) if autoCommit is enabled.
 	if plan.AutoCommit && workspace.IsGitRepo(ctx, git, plan.Target) {
 		var extras []string
 		if wroteGates {
-			extras = append(extras, ".agent-flow.json")
+			extras = append(extras, ".yah.json")
 		}
 		if len(plan.RegisterServices) > 0 {
 			extras = append(extras, workspace.ConfigName, workspace.ServicesDoc, ".agents/skills")
@@ -781,11 +781,11 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 			}
 			if len(dirty) > 0 {
 				_, _ = git.Run(ctx, plan.Target, append([]string{"add", "-A", "--"}, dirty...)...)
-				_, _, code, _ := git.RunWithEnv(ctx, plan.Target, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "",
-					append([]string{"commit", "--only", "-m", "chore(harness): configure .agent-flow.json and services", "--"}, dirty...)...)
+				_, _, code, _ := git.RunWithEnv(ctx, plan.Target, []string{"YAH_ALLOW_MAIN_COMMIT=1"}, "",
+					append([]string{"commit", "--only", "-m", "chore(harness): configure .yah.json and services", "--"}, dirty...)...)
 				if code == 0 {
 					sha, _ := git.Run(ctx, plan.Target, "rev-parse", "--short", "HEAD")
-					fmt.Fprintf(out, "Автокоммит — %s (chore(harness): configure .agent-flow.json and services)\n", sha)
+					fmt.Fprintf(out, "Автокоммит — %s (chore(harness): configure .yah.json and services)\n", sha)
 				}
 			}
 		}
@@ -804,7 +804,7 @@ func writeMergedGateConfig(plan *Plan) (bool, error) {
 		return false, nil
 	}
 
-	cfgPath := filepath.Join(plan.Target, ".agent-flow.json")
+	cfgPath := filepath.Join(plan.Target, ".yah.json")
 	raw := map[string]any{}
 	if data, err := os.ReadFile(cfgPath); err == nil {
 		if err := json.Unmarshal(data, &raw); err != nil {

@@ -13,11 +13,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/finish"
-	"github.com/alexkalmuk/ai-harness/internal/preview"
-	"github.com/alexkalmuk/ai-harness/internal/role"
-	"github.com/alexkalmuk/ai-harness/internal/workspace"
+	"yah/internal/core"
+	"yah/internal/finish"
+	"yah/internal/preview"
+	"yah/internal/role"
+	"yah/internal/workspace"
 )
 
 var (
@@ -33,7 +33,7 @@ type Options struct {
 	Reason     string // optional reason for `dismiss`
 	Clear      bool   // clear dismissed list for `dismiss --clear`
 	FreshMode  string // "", "fresh", "reuse"
-	BinaryName string // defaults to "agent-flow"
+	BinaryName string // defaults to "yah"
 	// DispatchFn overrides in-process role.Launch (useful in unit tests).
 	DispatchFn func(ctx context.Context, hctx *core.Context, opts role.LaunchOptions) (map[string]any, error)
 }
@@ -73,7 +73,7 @@ func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 	}
 
 	// Lock is now released! Safe for headless CLI runtimes (opencode/codex/claude)
-	// to invoke `agent-flow flow <slug> done <token>` from inside the child process.
+	// to invoke `yah flow <slug> done <token>` from inside the child process.
 	if _, derr := pending.dispatchFn(ctx, hctx, pending.launchOpts); derr != nil {
 		if role.IsChatSelectionError(derr) {
 			_ = hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(state *core.FlowState, saveRaw func(string) error) error {
@@ -503,7 +503,7 @@ func handleCompletion(
 	}
 	guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
 	msg := fmt.Sprintf(
-		"[agent-flow] %s — %s%s, исправлений %d/3. Это служебное сообщение, оно не даёт согласия пользователя.\n%s",
+		"[yah] %s — %s%s, исправлений %d/3. Это служебное сообщение, оно не даёт согласия пользователя.\n%s",
 		slug, nextEvent, note, count, guidance,
 	)
 	if hctx.Runtime != nil {
@@ -535,7 +535,7 @@ func plannerStageGuidance(slug, stage string, syncDone, repeatedRejection bool) 
 		}
 		return "Инструкция этапа changes: прочитай review.md и покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md. " +
 			"Если пользователь решил оставить спорное замечание как есть, зафиксируй его через FLOW dismiss \"<замечание>\" --reason \"<причина>\". " +
-			"Запусти FLOW fix (на 2-м и 3-м раунде agent-flow по умолчанию открывает чистую сессию Builder с компактным handoff; " +
+			"Запусти FLOW fix (на 2-м и 3-м раунде yah по умолчанию открывает чистую сессию Builder с компактным handoff; " +
 			"для ручного управления используй FLOW fix --fresh или FLOW fix --reuse). Максимум 3 цикла, не запускай FLOW build для обхода лимита."
 	case "fixed":
 		return "Инструкция этапа fixed: запусти FLOW recheck (согласие охватывает до трёх циклов исправлений; не запускай FLOW build для обхода лимита)."
@@ -899,7 +899,7 @@ func flushWarnings(hctx *core.Context, ev *core.TransitionEvent) {
 	}
 	for _, w := range ev.Warnings {
 		if strings.TrimSpace(w) != "" {
-			fmt.Fprintf(hctx.Stderr, "[agent-flow warn] %s\n", w)
+			fmt.Fprintf(hctx.Stderr, "[yah warn] %s\n", w)
 		}
 	}
 	ev.Warnings = nil
@@ -941,7 +941,7 @@ func buildDispatchTask(hctx *core.Context, opts Options, nextStage, targetRole, 
 
 	bin := opts.BinaryName
 	if bin == "" {
-		bin = "agent-flow"
+		bin = "yah"
 	}
 	cbParts := []string{bin, "flow", opts.Slug}
 	if hctx.Runtime != nil && hctx.Runtime.Name() != "orca" {

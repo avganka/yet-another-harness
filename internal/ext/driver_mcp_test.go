@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 func mockRPC(req rpcRequest) any {

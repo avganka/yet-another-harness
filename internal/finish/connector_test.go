@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
-	"github.com/alexkalmuk/ai-harness/internal/ext"
-	"github.com/alexkalmuk/ai-harness/internal/finish"
+	"yah/internal/core"
+	"yah/internal/ext"
+	"yah/internal/finish"
 )
 
 type publicationRemote struct {
@@ -42,7 +42,7 @@ func TestFinishViaPublicationConnector(t *testing.T) {
 				}
 			}
 			home := t.TempDir()
-			t.Setenv("AGENT_FLOW_HOME", home)
+			t.Setenv("YAH_HOME", home)
 			t.Setenv("PATH", t.TempDir()+string(os.PathListSeparator)+os.Getenv("PATH"))
 			prefix, endpoint, urlSuffix := "/api/v3", "/repos/team/app/pulls", "/pull/1"
 			if provider == "gitlab" {
@@ -213,7 +213,7 @@ func TestFinishSSHRemoteWithNonStandardPort(t *testing.T) {
 		}
 	}
 	home := t.TempDir()
-	t.Setenv("AGENT_FLOW_HOME", home)
+	t.Setenv("YAH_HOME", home)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "[]")
 	}))

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/alexkalmuk/ai-harness/internal/core"
+	"yah/internal/core"
 )
 
 // FindOptions configures fast indexed search across workspace repositories.
@@ -297,7 +297,7 @@ func InspectRepos(idx Index, root string, cfg Config, names []string, withDeps b
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return nil, fmt.Errorf("Неизвестные репозитории: %s. Проверь %s или используй `agent-flow workspace find`.", strings.Join(unknown, ", "), ConfigName)
+		return nil, fmt.Errorf("Неизвестные репозитории: %s. Проверь %s или используй `yah workspace find`.", strings.Join(unknown, ", "), ConfigName)
 	}
 
 	var reverseDeps map[string][]string
@@ -631,7 +631,7 @@ func FormatInfoText(details []RepoDetail) string {
 			if d.MainDirty {
 				reasons = append(reasons, "есть несохранённые правки")
 			}
-			b.WriteString(fmt.Sprintf("- ⚠ MainPath (%s) — читай файлы через `agent-flow workspace read %s:<path>` или `agent-flow workspace mount %s`\n",
+			b.WriteString(fmt.Sprintf("- ⚠ MainPath (%s) — читай файлы через `yah workspace read %s:<path>` или `yah workspace mount %s`\n",
 				strings.Join(reasons, ", "), d.Name, d.Name))
 		}
 
