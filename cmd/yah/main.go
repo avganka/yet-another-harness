@@ -24,11 +24,16 @@ import (
 	"yah/internal/role"
 	"yah/internal/slop"
 	"yah/internal/templates"
+	"yah/internal/updater"
 	"yah/internal/wizard"
 	"yah/internal/workspace"
 )
 
-const version = "2.0.0-go"
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -46,7 +51,11 @@ func run(args []string) int {
 	var err error
 	switch sub {
 	case "version", "--version":
-		fmt.Println("yah " + version)
+		if commit != "none" && date != "unknown" {
+			fmt.Printf("yah %s (%s, %s)\n", version, commit, date)
+		} else {
+			fmt.Println("yah " + version)
+		}
 		return 0
 	case "flow":
 		err = cmdFlow(ctx, rest)
@@ -70,6 +79,10 @@ func run(args []string) int {
 		err = cmdMigrate(ctx, rest)
 	case "install":
 		err = cmdInstall(ctx, rest)
+	case "sync":
+		err = cmdSync(ctx, rest)
+	case "update":
+		err = cmdUpdate(ctx, rest)
 	case "setup":
 		err = cmdSetup(ctx, rest)
 	case "models":
@@ -110,6 +123,8 @@ func printUsage() {
   yah slop-check <files...>
   yah dump <slug> [--with-artifacts] [-o|--output <path>]
   yah install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
+  yah sync [target] [--profile minimal|standard|full] [--with-hooks] [--dry-run] [--no-commit]
+  yah update [--check] [--version TAG] [--force] [--repo OWNER/REPO]
   yah migrate [target]   Открыть чат с помощником по миграции
   yah setup [target]
   yah models [--runtime auto|orca|opencode|codex|claude]
@@ -1624,6 +1639,93 @@ func cmdInstall(ctx context.Context, args []string) error {
 		}
 	}
 	return installer.Run(ctx, core.NewExecGitRunner(), opts)
+}
+
+func cmdSync(ctx context.Context, args []string) error {
+	var opts installer.SyncOptions
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Print(`Использование: yah sync [путь-к-проекту] [флаги]
+
+Синхронизирует файлы харнесса в проекте (или multi-repo workspace) с текущей версией бинарника yah.
+Профиль (minimal|standard|full) определяется автоматически по установленному манифесту.
+
+Флаги:
+  --profile minimal|standard|full   Переопределить профиль шаблонов
+  --with-hooks                      Установить/обновить git-гардрейлы
+  --dry-run                         Показать план изменений без записи
+  --no-commit                       Не создавать автоматический коммит
+`)
+			return nil
+		case "--dry-run":
+			opts.DryRun = true
+		case "--with-hooks":
+			opts.WithHooks = true
+		case "--no-commit":
+			opts.NoCommit = true
+		case "--profile":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --profile требует значение (minimal|standard|full).")
+			}
+			opts.Profile = args[i+1]
+			i++
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("Неизвестный параметр: %s", arg)
+			}
+			if opts.Target != "" {
+				return errors.New("Укажи только одну папку проекта.")
+			}
+			opts.Target = arg
+		}
+	}
+	return installer.Sync(ctx, core.NewExecGitRunner(), opts)
+}
+
+func cmdUpdate(ctx context.Context, args []string) error {
+	opts := updater.Options{
+		CurrentVersion: version,
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "-h", "--help":
+			fmt.Print(`Использование: yah update [флаги]
+
+Обновляет бинарник yah до последнего (или указанного) релиза из GitHub Releases.
+Опционально использует YAH_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN или gh auth token (для лимитов API или приватных форков).
+
+Флаги:
+  --check             Только проверить наличие новой версии, не обновлять
+  --version TAG       Установить конкретную версию (например, v0.1.0)
+  --force             Переустановить даже если версия совпадает
+  --repo OWNER/REPO   Переопределить GitHub-репозиторий (по умолчанию avganka/yet-another-harness)
+`)
+			return nil
+		case "--check":
+			opts.CheckOnly = true
+		case "--force":
+			opts.Force = true
+		case "--version":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --version требует значение (например, v0.1.0).")
+			}
+			opts.TargetVersion = args[i+1]
+			i++
+		case "--repo":
+			if i+1 >= len(args) {
+				return errors.New("Флаг --repo требует значение в формате owner/repo.")
+			}
+			opts.Repo = args[i+1]
+			i++
+		default:
+			return fmt.Errorf("Неизвестный параметр: %s", arg)
+		}
+	}
+	_, err := updater.Run(ctx, opts)
+	return err
 }
 
 func cmdRuntime(ctx context.Context, args []string) error {

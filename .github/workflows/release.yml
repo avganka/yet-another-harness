@@ -1,0 +1,164 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build release archives
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${INPUT_TAG}"
+            [[ "$TAG" == v* ]] || TAG="v${TAG}"
+          fi
+          VERSION="${TAG#v}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X main.version=${TAG} -X main.commit=${COMMIT} -X main.date=${DATE}"
+
+          mkdir -p dist
+          targets=(
+            "darwin/arm64"
+            "darwin/amd64"
+            "linux/amd64"
+            "linux/arm64"
+            "windows/amd64"
+            "windows/arm64"
+          )
+
+          for target in "${targets[@]}"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            bin="yah"
+            if [[ "$GOOS" == "windows" ]]; then
+              bin="yah.exe"
+            fi
+
+            stage="$(mktemp -d)"
+            echo "Building ${GOOS}/${GOARCH} (${TAG})..."
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+              go build -trimpath -ldflags "$LDFLAGS" -o "${stage}/${bin}" ./cmd/yah
+
+            if [[ "$GOOS" == "windows" ]]; then
+              archive="yah_${VERSION}_${GOOS}_${GOARCH}.zip"
+              (cd "$stage" && zip -q "${OLDPWD}/dist/${archive}" "$bin")
+            else
+              archive="yah_${VERSION}_${GOOS}_${GOARCH}.tar.gz"
+              tar -C "$stage" -czf "dist/${archive}" "$bin"
+            fi
+            rm -rf "$stage"
+          done
+
+          (cd dist && sha256sum yah_* > checksums.txt)
+          ls -lh dist/
+          cat dist/checksums.txt
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Generate release notes
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG}"
+          VER="${TAG#v}"
+          NOTES="dist/release-notes.md"
+
+          # Extract section "## [X.Y.Z]" or "## [vX.Y.Z]" from CHANGELOG.md if present.
+          BODY=""
+          if [[ -f CHANGELOG.md ]]; then
+            BODY="$(awk -v ver="$VER" -v tag="$TAG" '
+              BEGIN { in_sec = 0 }
+              /^## \[/ {
+                if (in_sec) exit
+                if ($0 ~ "^## \\[" ver "\\]" || $0 ~ "^## \\[" tag "\\]") {
+                  in_sec = 1
+                  next
+                }
+              }
+              /^\[.*\]: / { if (in_sec) exit }
+              in_sec { print }
+            ' CHANGELOG.md)"
+          fi
+
+          if [[ -n "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]]; then
+            printf '%s\n' "$BODY" > "$NOTES"
+          else
+            PREV_TAG="$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n1 || true)"
+            if [[ -n "$PREV_TAG" ]]; then
+              printf '### Изменения с %s\n\n' "$PREV_TAG" > "$NOTES"
+              git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:'- %s (%h)' >> "$NOTES"
+              printf '\n' >> "$NOTES"
+            else
+              printf '### Изменения\n\n' > "$NOTES"
+              git log -n 30 --no-merges --pretty=format:'- %s (%h)' >> "$NOTES"
+              printf '\n' >> "$NOTES"
+            fi
+          fi
+
+          cat >> "$NOTES" <<'EOF'
+
+          ---
+
+          ### Установка и обновление
+
+          **macOS / Linux:**
+          ```bash
+          curl -fsSL https://raw.githubusercontent.com/avganka/yet-another-harness/master/install.sh | bash -s -- --bin-only
+          ```
+
+          **Windows (PowerShell):**
+          ```powershell
+          irm https://raw.githubusercontent.com/avganka/yet-another-harness/master/install.ps1 | iex
+          ```
+
+          **Обновление уже установленного `yah`:**
+          ```bash
+          yah update   # обновить бинарник
+          yah sync     # синхронизировать харнесс в проекте
+          ```
+          EOF
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ASSETS=(dist/yah_* dist/checksums.txt)
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber
+            gh release edit "${RELEASE_TAG}" --notes-file dist/release-notes.md
+          else
+            gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
+              --title "yah ${RELEASE_TAG}" \
+              --notes-file dist/release-notes.md
+          fi

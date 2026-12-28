@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 
 	"yah/internal/core"
 )
@@ -61,7 +60,7 @@ func executableDigest(path string) (string, os.FileInfo, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	f, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	f, err := openReadNoFollow(resolved)
 	if err != nil {
 		return "", nil, err
 	}

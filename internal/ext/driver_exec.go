@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -70,14 +69,7 @@ func isolatedCommand(ctx context.Context, root string, argv []string, secrets ma
 	for _, key := range slices.Sorted(maps.Keys(secrets)) {
 		cmd.Env = append(cmd.Env, key+"="+secrets[key])
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
+	configureExecProcGroup(cmd)
 	cmd.WaitDelay = time.Second
 	return cmd, nil
 }

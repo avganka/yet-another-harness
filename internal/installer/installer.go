@@ -42,6 +42,116 @@ type Options struct {
 	Stderr io.Writer
 }
 
+// SyncOptions configures `yah sync` — synchronizing harness files in an existing project or workspace.
+type SyncOptions struct {
+	Target    string
+	Profile   string // optional override; auto-detected from installed-files.txt when empty
+	DryRun    bool
+	WithHooks bool
+	NoCommit  bool
+	Stdout    io.Writer
+	Stderr    io.Writer
+}
+
+// Sync updates harness files in an already-initialized project (or multi-repo workspace)
+// to match the templates embedded in the current yah binary.
+func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
+	if git == nil {
+		git = core.NewExecGitRunner()
+	}
+	targetDir := strings.TrimSpace(opts.Target)
+	if targetDir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		targetDir = wd
+		if top, err := git.Run(ctx, wd, "rev-parse", "--show-toplevel"); err == nil && strings.TrimSpace(top) != "" {
+			targetDir = strings.TrimSpace(top)
+		}
+	}
+	absTarget, err := filepath.Abs(targetDir)
+	if err != nil {
+		return err
+	}
+	if resolved, err := filepath.EvalSymlinks(absTarget); err == nil {
+		absTarget = resolved
+	}
+	if info, err := os.Stat(absTarget); err != nil || !info.IsDir() {
+		return fmt.Errorf("Папка проекта недоступна: %s", targetDir)
+	}
+
+	wsMode := workspace.IsWorkspace(absTarget)
+	if !wsMode && !hasInstalledHarness(absTarget) {
+		return fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah setup (или yah install).", absTarget)
+	}
+
+	profile := strings.TrimSpace(opts.Profile)
+	if profile == "" {
+		profile = detectInstalledProfile(absTarget, wsMode)
+	}
+
+	withHooks := opts.WithHooks
+	if !withHooks && workspace.IsGitRepo(ctx, git, absTarget) && guardrails.HasManagedHooks(ctx, git, absTarget) {
+		withHooks = true
+	}
+
+	if err := Run(ctx, git, Options{
+		Target:        absTarget,
+		Profile:       profile,
+		DryRun:        opts.DryRun,
+		WithHooks:     withHooks,
+		WorkspaceMode: wsMode,
+		NoCommit:      opts.NoCommit,
+		Stdout:        opts.Stdout,
+		Stderr:        opts.Stderr,
+	}); err != nil {
+		return err
+	}
+
+	if wsMode && !opts.DryRun {
+		return Run(ctx, git, Options{
+			Target:   absTarget,
+			Action:   "sync",
+			NoCommit: opts.NoCommit,
+			Stdout:   opts.Stdout,
+			Stderr:   opts.Stderr,
+		})
+	}
+	return nil
+}
+
+func hasInstalledHarness(absTarget string) bool {
+	for _, rel := range []string{
+		"docs/agent-workflow/installed-files.txt",
+		"docs/agent-workflow",
+		".yah.json",
+	} {
+		if _, err := os.Stat(filepath.Join(absTarget, filepath.FromSlash(rel))); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func detectInstalledProfile(absTarget string, wsMode bool) string {
+	if wsMode {
+		return string(templates.ProfileFull)
+	}
+	data, err := os.ReadFile(filepath.Join(absTarget, "docs", "agent-workflow", "installed-files.txt"))
+	if err != nil {
+		return string(templates.ProfileStandard)
+	}
+	text := string(data)
+	if strings.Contains(text, "docs/agent-workflow/workspace-services-guide.md") {
+		return string(templates.ProfileFull)
+	}
+	if strings.Contains(text, "docs/agent-workflow/ADR-FORMAT.md") {
+		return string(templates.ProfileStandard)
+	}
+	return string(templates.ProfileMinimal)
+}
+
 // Run executes template installation, upgrade, or workspace management actions.
 func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	if git == nil {

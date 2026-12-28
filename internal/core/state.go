@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 // RepoState holds per-repository state inside multi-repo FlowState.
@@ -154,10 +153,10 @@ func (s *FileStateStore) WithLock(ctx context.Context, root, slug string, fn fun
 	}
 	defer lockFile.Close()
 
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+	if err := FlockExclusive(lockFile); err != nil {
 		return err
 	}
-	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	defer FlockUnlock(lockFile)
 
 	state, err := s.Load(path)
 	if err != nil {

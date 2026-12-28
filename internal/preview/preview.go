@@ -8,13 +8,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"yah/internal/core"
@@ -127,17 +125,6 @@ func saveState(root, slug string, st previewState) error {
 		return err
 	}
 	return core.WriteFileAtomic(sf, data, 0o600)
-}
-
-func pidAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	if err == nil {
-		return true
-	}
-	return errors.Is(err, syscall.EPERM)
 }
 
 func pickFreePort() (int, error) {
@@ -426,24 +413,7 @@ func stopEntry(entry *serviceEntry) map[string]any {
 		pgid = entry.PID
 	}
 	if wasRunning && pgid > 0 {
-		for _, step := range []struct {
-			sig  syscall.Signal
-			wait time.Duration
-		}{
-			{syscall.SIGTERM, 2 * time.Second},
-			{syscall.SIGKILL, 500 * time.Millisecond},
-		} {
-			if err := syscall.Kill(-pgid, step.sig); err != nil {
-				_ = syscall.Kill(entry.PID, step.sig)
-			}
-			deadline := time.Now().Add(step.wait)
-			for time.Now().Before(deadline) && pidAlive(entry.PID) {
-				time.Sleep(50 * time.Millisecond)
-			}
-			if !pidAlive(entry.PID) {
-				break
-			}
-		}
+		stopProcessGroup(entry.PID, pgid)
 	}
 	removedSymlink := false
 	if entry.SymlinkedNodeModules && entry.Cwd != "" {
@@ -550,12 +520,12 @@ func Start(ctx context.Context, git core.GitRunner, orca core.OrcaClient, root, 
 			return nil, err
 		}
 
-		cmd := exec.Command("sh", "-c", cmdStr)
+		cmd := shellCommand(cmdStr)
 		cmd.Dir = cwd
 		cmd.Env = append(os.Environ(), fmt.Sprintf("PORT=%d", port), "HOST=127.0.0.1", "BROWSER=none")
 		cmd.Stdout = logFH
 		cmd.Stderr = logFH
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		detachProcess(cmd)
 		if err := cmd.Start(); err != nil {
 			_ = logFH.Close()
 			if symlinked {

@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"yah/internal/core"
@@ -209,9 +208,9 @@ func runShellHook(ctx context.Context, root string, hook core.ShellHookConfig, p
 }
 
 func runShellInProcessGroup(ctx context.Context, dir, cmdStr string, stdin []byte, _ bool) (string, error) {
-	cmd := exec.Command("sh", "-c", cmdStr)
+	cmd := shellCommand(cmdStr)
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcGroup(cmd)
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -227,18 +226,16 @@ func runShellInProcessGroup(ctx context.Context, dir, cmdStr string, stdin []byt
 	case err := <-done:
 		return combined.String(), err
 	case <-ctx.Done():
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
+		killProcGroup(cmd)
 		<-done
 		return combined.String(), ctx.Err()
 	}
 }
 
 func runShellSplitInProcessGroup(ctx context.Context, dir, cmdStr string, stdin []byte) (string, string, error) {
-	cmd := exec.Command("sh", "-c", cmdStr)
+	cmd := shellCommand(cmdStr)
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcGroup(cmd)
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -254,9 +251,7 @@ func runShellSplitInProcessGroup(ctx context.Context, dir, cmdStr string, stdin 
 	case err := <-done:
 		return stdoutBuf.String(), stderrBuf.String(), err
 	case <-ctx.Done():
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
+		killProcGroup(cmd)
 		<-done
 		return stdoutBuf.String(), stderrBuf.String(), ctx.Err()
 	}

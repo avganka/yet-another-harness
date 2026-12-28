@@ -45,6 +45,8 @@ yah runtime --runtime opencode
 | `yah slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
 | `yah dump <slug> [--with-artifacts] [-o path]` | Сбор диагностического `.tar.gz` архива фичи с маскированием секретов (`core.Redact`) |
 | `yah install [target] [-i] [флаги]` | Установка/обновление встроенных `.md`-шаблонов по профилям (или интерактивный мастер с `-i`) |
+| `yah sync [target] [--profile ...] [--dry-run] [--with-hooks] [--no-commit]` | Синхронизация файлов харнесса в проекте (или workspace) с установленной версией `yah` |
+| `yah update [--check] [--version TAG] [--force]` | Самообновление бинарника `yah` из GitHub Releases (macOS / Linux / Windows) |
 | `yah migrate` | Открыть чат с помощником по миграции — см. [migration.md](migration.md) |
 | `yah setup [target]` | Интерактивный мастер: single/multi-repo, профиль, рантайм, живой выбор моделей и `effort` по ролям, политики, `.yah.json` |
 | `yah models [--runtime ...]` | Живой список доступных моделей на машине (`orca agent models` / `opencode models`) |

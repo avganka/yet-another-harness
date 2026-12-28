@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"yah/internal/core"
 )
@@ -27,12 +26,12 @@ type secretPolicyRule struct {
 }
 
 func readPrivate(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openReadNoFollow(path)
 	if err != nil {
 		return nil, err
 	}
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if err != nil || !st.Mode().IsRegular() || !isPrivateFilePerm(st) {
 		f.Close()
 		return nil, errors.New("private store must be a regular file with permissions 0600 or stricter")
 	}
@@ -163,14 +162,15 @@ func withStoreLock(home, name string, work func() error) error {
 	if err := os.MkdirAll(home, 0700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(home, name+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	f, err := openLockFile(filepath.Join(home, name+".lock"))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := core.FlockExclusive(f); err != nil {
 		return err
 	}
+	defer core.FlockUnlock(f)
 	return work()
 }
 

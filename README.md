@@ -10,24 +10,51 @@
 - **GitFlow и безопасность:** `FLOW sync`, `FLOW finish` (`local-merge` / `manual` / `pr`) и role-aware bash git-гардрейлы ([жизненный цикл](docs/lifecycle.md) · [GitFlow](docs/gitflow.md)).
 - **Защита правок и диагностика:** `EditGuard` сохраняет ручные правки между этапами, `FLOW dismiss` фиксирует принятые замечания ревью, `.worktreeinclude` переносит локальные файлы в worktree, а `yah dump` собирает диагностический `.tar.gz` архив с маскированием секретов (`core.Redact`).
 
-## Установка
+## Установка и обновление
 
-Для сборки бинарника `yah` в `~/.local/bin/yah` нужен Go 1.24+.
+Готовые бинарники `yah` собираются в GitHub Releases для **macOS** (`arm64`/`amd64`), **Linux** (`amd64`/`arm64`) и **Windows** (`amd64`/`arm64`) — локальный Go не требуется.
+
+### 1. Установка бинарника `yah`
+
+**macOS / Linux:**
 
 ```bash
-# Интерактивный мастер настройки (single/multi-repo, рантайм, модели, политики, git-хуки):
-bash /путь/к/yet-another-harness/install.sh -i
-# или после установки бинарника:
+# Установка последней версии из GitHub Releases в ~/.local/bin/yah:
+curl -fsSL https://raw.githubusercontent.com/avganka/yet-another-harness/master/install.sh | bash -s -- --bin-only
+
+# Сборка локально из исходников (нужен Go 1.24+):
+bash /путь/к/yet-another-harness/install.sh --from-source --bin-only
+```
+
+**Windows (PowerShell):**
+
+```powershell
+# Установка последней версии из GitHub Releases в %LOCALAPPDATA%\yah\bin\yah.exe (+ User PATH):
+irm https://raw.githubusercontent.com/avganka/yet-another-harness/master/install.ps1 | iex
+
+# Сборка локально из исходников (нужен Go 1.24+):
+.\install.ps1 -FromSource
+```
+
+> При использовании приватного форка или при лимитах GitHub API установщик и `yah update` автоматически подхватят `GH_TOKEN` / `GITHUB_TOKEN` (или `gh auth token`).
+
+### 2. Настройка проекта и обновления
+
+```bash
+# Первичная интерактивная настройка проекта (single/multi-repo, рантайм, модели, политики, git-хуки):
 yah setup [путь-к-проекту]
 
 # Неинтерактивная установка (для скриптов/CI):
-bash /путь/к/yet-another-harness/install.sh /путь/к/репозиторию [--profile minimal|standard|full] [--with-hooks] [--workspace] [--no-commit]
+yah install [путь-к-проекту] [--profile minimal|standard|full] [--with-hooks] [--workspace] [--no-commit]
 
-# Только собрать/обновить глобальный бинарник ~/.local/bin/yah:
-bash /путь/к/yet-another-harness/install.sh --build-only
+# Обновить сам бинарник yah из GitHub Releases:
+yah update                  # или yah update --check / yah update --version v0.1.0
+
+# Синхронизировать файлы харнесса в проекте с текущей версией бинарника yah:
+yah sync [путь-к-проекту]   # автоопределяет профиль и multi-repo workspace
 ```
 
-Установщик добавляет `.agents/skills/` и `.md`-инструкции в `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`, и автоматически коммитит только управляемые файлы харнесса (`--no-commit` отключает автокоммит).
+Установщик и `yah sync` добавляют/обновляют `.agents/skills/` и `.md`-инструкции в `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`, и автоматически коммитят только управляемые файлы харнесса (`--no-commit` отключает автокоммит).
 
 Если в проекте уже есть правила Cursor / старый харнесс / собственные хуки, запустите помощника по миграции:
 
@@ -56,6 +83,8 @@ yah migrate
 
 ```bash
 yah setup [target]                       # Интерактивная настройка проекта
+yah update [--check] [--version TAG]     # Обновление самого бинарника yah из GitHub Releases
+yah sync [target] [--dry-run]            # Синхронизация файлов харнесса в проекте с текущим yah
 yah migrate                              # Миграция старого/чужого харнесса
 yah flow <slug> <action> [arg]           # Стейт-машина фичи (FLOW)
 yah role <role> <slug> [флаги]           # Запуск роли (researcher|planner|builder|reviewer)

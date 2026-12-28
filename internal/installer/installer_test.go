@@ -147,3 +147,43 @@ func TestUpgradeFromLegacyPythonHarnessRemovesUntouchedPyAndKeepsCustom(t *testi
 		t.Fatalf("existing AGENTS.md must be preserved")
 	}
 }
+
+func TestSyncRequiresInstalledHarness(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	err := Sync(context.Background(), nil, SyncOptions{
+		Target:   dir,
+		NoCommit: true,
+		Stdout:   &buf,
+		Stderr:   &buf,
+	})
+	if err == nil || !strings.Contains(err.Error(), "Харнесс не установлен") {
+		t.Fatalf("expected not-installed error, got: %v", err)
+	}
+}
+
+func TestSyncPreservesMinimalProfile(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	if err := Run(context.Background(), nil, Options{
+		Target:   dir,
+		Profile:  "minimal",
+		NoCommit: true,
+		Stdout:   &buf,
+		Stderr:   &buf,
+	}); err != nil {
+		t.Fatalf("initial minimal install failed: %v", err)
+	}
+	buf.Reset()
+	if err := Sync(context.Background(), nil, SyncOptions{
+		Target:   dir,
+		NoCommit: true,
+		Stdout:   &buf,
+		Stderr:   &buf,
+	}); err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs", "agent-workflow", "ADR-FORMAT.md")); err == nil {
+		t.Fatalf("Sync should have preserved minimal profile and not added standard-only ADR-FORMAT.md")
+	}
+}

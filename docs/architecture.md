@@ -33,7 +33,8 @@ internal/
 ├── slop/               # Детектор текстового AI-slop
 ├── dump/               # Сбор диагностических .tar.gz архивов фичи с маскированием секретов (core.Redact)
 ├── templates/          # //go:embed шаблонов .md/.yaml и previous-workflow.txt
-├── installer/          # Установка/обновление по профилям, уборка legacy .py, автокоммит
+├── installer/          # Установка/обновление по профилям (yah install / yah sync), уборка legacy .py, автокоммит
+├── updater/            # Самообновление бинарника yah update из GitHub Releases (macOS / Linux / Windows)
 ├── wizard/             # Интерактивный мастер yah setup
 └── plugins/            # Встроенные DI-плагины (writezones, editguard, secrets, gitpolicy, projectgates, reviewpolicy, fsobservation, previewlifecycle, telemetry, promptcore, extctx, frontendui, workspacectx, freshcontext)
 ```

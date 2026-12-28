@@ -191,6 +191,24 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/finish",
 			"internal/ext",
 		},
+		"internal/updater": {
+			"internal/core",
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/finish",
+			"internal/ext",
+			"internal/installer",
+			"internal/wizard",
+			"internal/workspace",
+			"internal/worktree",
+			"internal/preview",
+			"internal/guardrails",
+			"internal/dump",
+			"internal/ask",
+			"internal/slop",
+		},
 	}
 
 	for _, f := range scanInternalFiles(t) {
