@@ -70,15 +70,16 @@ type DispatchRequest struct {
 
 // DispatchResult captures the outcome of launching or messaging a role session.
 type DispatchResult struct {
-	SessionID      string `json:"session"`
-	Reused         bool   `json:"reused"`
-	RequestedModel any    `json:"requested_model"`
-	Delivery       string `json:"delivery"` // "sent" | "submitted" | "delivered" | "queued" | "completed" | "printed"
-	ArchivedID     string `json:"archived_session,omitempty"`
-	FallbackFrom   string `json:"fallback_from,omitempty"`
-	FreshContext   bool   `json:"fresh_context,omitempty"`
-	PromptFile     string `json:"prompt_file,omitempty"`
-	Output         string `json:"output,omitempty"`
+	SessionID      string      `json:"session"`
+	Reused         bool        `json:"reused"`
+	RequestedModel any         `json:"requested_model"`
+	Delivery       string      `json:"delivery"` // "sent" | "submitted" | "delivered" | "queued" | "completed" | "printed"
+	ArchivedID     string      `json:"archived_session,omitempty"`
+	FallbackFrom   string      `json:"fallback_from,omitempty"`
+	FreshContext   bool        `json:"fresh_context,omitempty"`
+	PromptFile     string      `json:"prompt_file,omitempty"`
+	Output         string      `json:"output,omitempty"`
+	Usage          *TokenUsage `json:"usage,omitempty"`
 }
 
 // Runtime abstracts host-specific execution (Orca, OpenCode CLI, Codex CLI, Claude Code CLI, or Manual).

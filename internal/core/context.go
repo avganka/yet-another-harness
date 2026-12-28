@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -36,8 +37,9 @@ type Context struct {
 	Hooks    *HookBus
 	Stdout   io.Writer
 	Stderr   io.Writer
-	Now      func() time.Time
-	Services map[string]any
+	Now           func() time.Time
+	UsageSnapshot func(ctx context.Context, root, slug string) any
+	Services      map[string]any
 
 	registered map[string]bool
 }

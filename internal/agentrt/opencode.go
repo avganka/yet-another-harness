@@ -111,15 +111,17 @@ func (r *OpenCodeRuntime) DispatchRole(
 		saveCLISession(ctx, r.git, req.Worktree.Path, sessionKey, sid)
 	}
 
+	model := resolveRuntimeModel(hctx.Config, req.Role, "YAH_OPENCODE_MODEL")
 	res := core.DispatchResult{
 		SessionID:      sid,
 		Reused:         reuse,
-		RequestedModel: resolveRuntimeModel(hctx.Config, req.Role, "YAH_OPENCODE_MODEL"),
+		RequestedModel: model,
 		Delivery:       "completed",
 		PromptFile:     promptFile,
 		FreshContext:   prevSession != "" && !reuse && req.Fresh,
 		Output:         trimOutputTail(stdout, 2000),
 	}
+	attachDispatchUsage(ctx, r.git, req, "opencode", sid, model, parseOpenCodeUsage(stdout), &res)
 	if prevSession != "" && !reuse {
 		res.ArchivedID = prevSession
 	}

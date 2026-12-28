@@ -32,6 +32,7 @@ internal/
 ├── ask/                # Интерактивные диалоги macOS (osascript с argv)
 ├── slop/               # Детектор текстового AI-slop
 ├── dump/               # Сбор диагностических .tar.gz архивов фичи с маскированием секретов (core.Redact)
+├── usage/              # Подсчёт токенов и cache hit % по задаче (Antigravity, Codex, Claude Code, OpenCode + история yah-metrics.jsonl)
 ├── templates/          # //go:embed шаблонов .md/.yaml и previous-workflow.txt
 ├── installer/          # Установка/обновление по профилям (yah install / yah sync), уборка legacy .py, автокоммит
 ├── updater/            # Самообновление бинарника yah update из GitHub Releases (macOS / Linux / Windows)

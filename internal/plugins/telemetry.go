@@ -19,14 +19,22 @@ func (p *TelemetryPlugin) Apply(ctx *core.Context) error {
 	ctx.Hooks.OnAfterTransition(90, func(c context.Context, h *core.Context, ev *core.TransitionEvent) error {
 		switch ev.NextStage {
 		case "accepted", "limit", "blocked":
-			_, err := RecordMetric(c, h.Git, h.Root, ev.Slug, ev.State, ev.NextStage, h.Now().Unix())
+			var usageSnap any
+			if h.UsageSnapshot != nil {
+				usageSnap = h.UsageSnapshot(c, h.Root, ev.Slug)
+			}
+			_, err := RecordMetricWithUsage(c, h.Git, h.Root, ev.Slug, ev.State, ev.NextStage, h.Now().Unix(), usageSnap)
 			return err
 		}
 		return nil
 	})
 	ctx.Hooks.OnAfterFinish(90, func(c context.Context, h *core.Context, ev *core.FinishEvent) error {
 		if ev.Action == "merge" {
-			_, err := RecordMetric(c, h.Git, h.Root, ev.Slug, ev.State, "merged", h.Now().Unix())
+			var usageSnap any
+			if h.UsageSnapshot != nil {
+				usageSnap = h.UsageSnapshot(c, h.Root, ev.Slug)
+			}
+			_, err := RecordMetricWithUsage(c, h.Git, h.Root, ev.Slug, ev.State, "merged", h.Now().Unix(), usageSnap)
 			return err
 		}
 		return nil
@@ -36,6 +44,11 @@ func (p *TelemetryPlugin) Apply(ctx *core.Context) error {
 
 // RecordMetric appends one compact JSONL telemetry entry into <git-common-dir>/yah-metrics.jsonl.
 func RecordMetric(ctx context.Context, git core.GitRunner, root, slug string, state *core.FlowState, event string, ts int64) (string, error) {
+	return RecordMetricWithUsage(ctx, git, root, slug, state, event, ts, nil)
+}
+
+// RecordMetricWithUsage appends one compact JSONL telemetry entry with an optional usage snapshot.
+func RecordMetricWithUsage(ctx context.Context, git core.GitRunner, root, slug string, state *core.FlowState, event string, ts int64, usageSnap any) (string, error) {
 	commonDir, err := core.GitCommonDir(ctx, git, root)
 	if err != nil {
 		return "", err
@@ -55,6 +68,9 @@ func RecordMetric(ctx context.Context, git core.GitRunner, root, slug string, st
 		"fixes":              fixes,
 		"fallbacks":          fallbacks,
 		"repeated_rejection": repeated,
+	}
+	if usageSnap != nil {
+		entry["usage"] = usageSnap
 	}
 	line, err := json.Marshal(entry)
 	if err != nil {

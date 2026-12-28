@@ -125,6 +125,7 @@ func (r *CodexRuntime) DispatchRole(
 		FreshContext:   prevSession != "" && !reuse && req.Fresh,
 		Output:         trimOutputTail(stdout, 2000),
 	}
+	attachDispatchUsage(ctx, r.git, req, "codex", sid, model, parseCodexUsage(stdout), &res)
 	if prevSession != "" && !reuse {
 		res.ArchivedID = prevSession
 	}

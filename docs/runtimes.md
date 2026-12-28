@@ -50,3 +50,4 @@ yah runtime --runtime opencode
 | `yah migrate` | Открыть чат с помощником по миграции — см. [migration.md](migration.md) |
 | `yah setup [target]` | Интерактивный мастер: single/multi-repo, профиль, рантайм, живой выбор моделей и `effort` по ролям, политики, `.yah.json` |
 | `yah models [--runtime ...]` | Живой список доступных моделей на машине (`orca agent models` / `opencode models`) |
+| `yah usage [<slug>] [--all] [--worktree <path>] [--json]` | Подсчёт токенов и cache hit % по задаче (Antigravity, Codex, Claude, OpenCode и история `yah-metrics.jsonl`) |

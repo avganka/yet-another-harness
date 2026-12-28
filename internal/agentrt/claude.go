@@ -119,6 +119,7 @@ func (r *ClaudeRuntime) DispatchRole(
 		FreshContext:   prevSession != "" && !reuse && req.Fresh,
 		Output:         trimOutputTail(stdout, 2000),
 	}
+	attachDispatchUsage(ctx, r.git, req, "claude", sid, model, parseClaudeUsage(stdout), &res)
 	if prevSession != "" && !reuse {
 		res.ArchivedID = prevSession
 	}

@@ -25,6 +25,7 @@ import (
 	"yah/internal/slop"
 	"yah/internal/templates"
 	"yah/internal/updater"
+	"yah/internal/usage"
 	"yah/internal/wizard"
 	"yah/internal/workspace"
 )
@@ -75,6 +76,8 @@ func run(args []string) int {
 		return cmdSlopCheck(rest)
 	case "dump":
 		err = cmdDump(ctx, rest)
+	case "usage":
+		err = cmdUsage(ctx, rest)
 	case "migrate":
 		err = cmdMigrate(ctx, rest)
 	case "install":
@@ -122,6 +125,7 @@ func printUsage() {
   yah ask [--confirm spec|review|sync|finish] ...
   yah slop-check <files...>
   yah dump <slug> [--with-artifacts] [-o|--output <path>]
+  yah usage [<slug>] [--all] [--worktree <path>] [--json]
   yah install [target] [-i|--interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
   yah sync [target] [--profile minimal|standard|full] [--with-hooks] [--dry-run] [--no-commit]
   yah update [--check] [--version TAG] [--force] [--repo OWNER/REPO]
@@ -160,6 +164,13 @@ func buildHarnessContext(ctx context.Context, root, runtimeFlag string) (*core.C
 	store := core.NewFileStateStore(git)
 	hctx := core.NewContext(root, git, orca, scope, store, cfg)
 	hctx.Runtime = rt
+	hctx.UsageSnapshot = func(c context.Context, r, slug string) any {
+		rep, uerr := usage.Collect(c, git, r, usage.Options{Slug: slug})
+		if uerr != nil || rep.Total.IsZero() {
+			return nil
+		}
+		return rep.ToMetricsSnapshot()
+	}
 	if err := plugins.RegisterAll(hctx, templates.ReadDoc); err != nil {
 		return nil, err
 	}
@@ -228,6 +239,88 @@ func cmdDump(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Println(string(encoded))
+	return nil
+}
+
+func cmdUsage(ctx context.Context, args []string) error {
+	var (
+		positional []string
+		allFlag    bool
+		jsonFlag   bool
+		wtPath     string
+	)
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-h", "--help":
+			fmt.Println("Использование: yah usage [<slug>] [--all] [--worktree <path>] [--json]")
+			return nil
+		case "--all":
+			allFlag = true
+		case "--json":
+			jsonFlag = true
+		case "--worktree":
+			if i+1 >= len(args) {
+				return errors.New("--worktree требует путь.")
+			}
+			wtPath = args[i+1]
+			i++
+		default:
+			if strings.HasPrefix(args[i], "-") {
+				return fmt.Errorf("Неизвестный флаг: %s", args[i])
+			}
+			positional = append(positional, args[i])
+		}
+	}
+	if len(positional) > 1 || (allFlag && len(positional) > 0) {
+		return errors.New("Использование: yah usage [<slug>] [--all] [--worktree <path>] [--json]")
+	}
+
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		return err
+	}
+	git := core.NewExecGitRunner()
+
+	if allFlag {
+		summaries, err := usage.LoadMetricsSummaries(ctx, git, root)
+		if err != nil {
+			return err
+		}
+		if jsonFlag {
+			if summaries == nil {
+				summaries = []usage.TaskSummary{}
+			}
+			encoded, err := json.MarshalIndent(summaries, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(encoded))
+			return nil
+		}
+		fmt.Print(usage.FormatAllSummaries(summaries))
+		return nil
+	}
+
+	slug := ""
+	if len(positional) == 1 {
+		slug = positional[0]
+	}
+	rep, err := usage.Collect(ctx, git, root, usage.Options{
+		Slug:     slug,
+		Worktree: wtPath,
+	})
+	if err != nil {
+		return err
+	}
+	if jsonFlag {
+		encoded, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(encoded))
+		return nil
+	}
+	fmt.Print(usage.FormatReport(rep))
 	return nil
 }
 

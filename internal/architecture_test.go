@@ -101,6 +101,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/finish",
 			"internal/installer",
 			"internal/wizard",
+			"internal/usage",
 		},
 		"internal/flow": {
 			"internal/plugins",
@@ -148,6 +149,18 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/workspace",
 			"internal/finish",
 			"internal/ext",
+		},
+		"internal/usage": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/workspace",
+			"internal/finish",
+			"internal/ext",
+			"internal/dump",
+			"internal/installer",
+			"internal/wizard",
 		},
 		"internal/ext": {
 			"internal/flow",
