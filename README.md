@@ -70,7 +70,7 @@ agent-flow migrate
 | `agent-flow worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`) |
 | `agent-flow runtime [--runtime ...]` | Показывает активный рантайм, установленные адаптеры и матрицу `Capabilities` |
 | `agent-flow gates install-hooks [--only-current] \| check <base> [end]` | Установка bash git-гардрейлов и ручной прогон гейтов |
-| `agent-flow workspace init \| register \| unregister \| sync \| list \| status \| migrate ...` | Управление multi-repo контейнером (`workspace.json`) |
+| `agent-flow workspace init \| register \| unregister \| sync \| list \| status \| find \| info \| grep \| read \| ls \| fetch \| mount \| migrate ...` | Управление multi-repo контейнером (`workspace.json`) и чистое реалтайм-чтение/разведка (100+ репо, без зависимости от грязного `MainPath`) |
 | `agent-flow preview start \| stop \| status \| serve ...` | Локальный dev-сервер (плюс встроенный HTTP-сервер статики) и вкладка Orca Browser |
 | `agent-flow ask [--confirm spec\|review\|sync\|finish] ...` | Системный диалог macOS при отсутствии встроенной формы |
 | `agent-flow slop-check <files...>` | Локальный детектор текстового AI-slop (RU/EN) |
@@ -252,6 +252,16 @@ agent-flow install ./agent-harness --unregister movie-api
 # 5. Миграция из single-repo харнесса:
 agent-flow install ./agent-harness --migrate-from ./movie-api --dry-run
 agent-flow install ./agent-harness --migrate-from ./movie-api --with-hooks
+
+# 6. Multi-repo (при ≤15 репо — eager mount; при >15 репо — авто lazy + compact; чтение/поиск всегда по чистому origin/main):
+agent-flow workspace register --from-dir ../services --domain checkout --with-hooks
+agent-flow workspace fetch --domain checkout
+agent-flow workspace find --domain checkout --kind backend
+agent-flow workspace grep "/api/v2/orders/cancel" --count
+agent-flow workspace info svc-orders web-checkout --with-deps
+agent-flow workspace read svc-orders:api/openapi.yaml
+agent-flow workspace ls svc-orders api
+agent-flow workspace mount svc-billing --fetch   # опциональное read-only монтирование свежего detached worktree
 ```
 
 ## Архитектура Go-движка и разработка

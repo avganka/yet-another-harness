@@ -259,11 +259,26 @@ func inspectServiceContext(repoPath string, info RepoEntry) serviceContext {
 // RenderServicesDoc regenerates docs/workspace-services.md from workspace.json.
 func RenderServicesDoc(ctx context.Context, git core.GitRunner, workspaceRoot string) (string, error) {
 	resolved := resolveClean(workspaceRoot)
-	docPath := filepath.Join(resolved, ServicesDoc)
 	cfg, err := LoadConfig(ctx, git, resolved)
 	if err != nil {
 		return "", err
 	}
+	if len(cfg.Repos) == 0 {
+		docPath := filepath.Join(resolved, ServicesDoc)
+		if isFile(docPath) {
+			_ = os.Remove(docPath)
+		}
+		return "", nil
+	}
+	idx, err := BuildIndex(ctx, git, resolved, cfg)
+	if err != nil {
+		return "", err
+	}
+	return renderServicesDocFromIndex(resolved, cfg, idx)
+}
+
+func renderServicesDocFromIndex(resolved string, cfg Config, idx Index) (string, error) {
+	docPath := filepath.Join(resolved, ServicesDoc)
 	if len(cfg.Repos) == 0 {
 		if isFile(docPath) {
 			_ = os.Remove(docPath)
@@ -271,84 +286,11 @@ func RenderServicesDoc(ctx context.Context, git core.GitRunner, workspaceRoot st
 		return "", nil
 	}
 
-	lines := []string{
-		"# Зарегистрированные сервисы workspace",
-		"",
-		"<!-- Автогенерируемый файл: обновляется через agent-flow install --register / --sync / --unregister -->",
-		"",
-	}
-	names := make([]string, 0, len(cfg.Repos))
-	for name := range cfg.Repos {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	for _, name := range names {
-		info := cfg.Repos[name]
-		lines = append(lines, "## "+name, "")
-		lines = append(lines, fmt.Sprintf("- Путь — `%s`", info.Path))
-		lines = append(lines, fmt.Sprintf("- Основная ветка — `%s`", info.DefaultBranch))
-		if IsGitRepo(ctx, git, info.MainPath) {
-			sctx := inspectServiceContext(info.MainPath, info)
-			if sctx.IsFrontend {
-				details := strings.Join(sctx.UIStack, ", ")
-				if details == "" {
-					if sctx.HasDesignDoc {
-						details = "DESIGN.md"
-					} else {
-						details = "задан в workspace.json"
-					}
-				}
-				lines = append(lines, fmt.Sprintf("- Тип сервиса — `frontend` (%s)", details))
-				if !sctx.HasDesignDoc {
-					lines = append(lines, "- Дизайн-система — `DESIGN.md` отсутствует (рекомендуется `$project-init` или фиксация в первой фиче)")
-				}
-				lines = append(lines, "- Фронтовые скиллы — `$ui-design`, `$de-slop`")
-				if len(sctx.BrowserTools) > 0 {
-					tools := make([]string, len(sctx.BrowserTools))
-					for i, t := range sctx.BrowserTools {
-						tools[i] = "`" + t + "`"
-					}
-					lines = append(lines, "- Браузерные проверки — "+strings.Join(tools, ", "))
-				}
-			} else if sctx.Kind == "backend" {
-				lines = append(lines, "- Тип сервиса — `backend`")
-			}
-			filesText := "нет"
-			if len(sctx.ProfileFiles) > 0 {
-				wrapped := make([]string, len(sctx.ProfileFiles))
-				for i, f := range sctx.ProfileFiles {
-					wrapped[i] = "`" + f + "`"
-				}
-				filesText = strings.Join(wrapped, ", ")
-			}
-			lines = append(lines, "- Локальные файлы сервиса — "+filesText)
-			if len(sctx.RoutineChecks) > 0 {
-				wrapped := make([]string, len(sctx.RoutineChecks))
-				for i, c := range sctx.RoutineChecks {
-					wrapped[i] = "`" + c + "`"
-				}
-				lines = append(lines, "- Быстрые проверки — "+strings.Join(wrapped, "; "))
-			}
-			owned := ListServiceSkills(resolved, name)
-			if len(owned) > 0 {
-				wrapped := make([]string, len(owned))
-				for i, s := range owned {
-					wrapped[i] = "`$" + s + "`"
-				}
-				lines = append(lines, "- Подтянутые скиллы — "+strings.Join(wrapped, ", "))
-			}
-			if len(sctx.ArchDigest) > 0 {
-				lines = append(lines, "- Кратко из `ARCHITECTURE.md`:")
-				for _, item := range sctx.ArchDigest {
-					clean := strings.TrimLeft(strings.TrimLeft(item, "- "), "# ")
-					lines = append(lines, "  - "+clean)
-				}
-			}
-		} else {
-			lines = append(lines, fmt.Sprintf("- Статус — репозиторий недоступен по пути `%s`", info.MainPath))
-		}
-		lines = append(lines, "")
+	var lines []string
+	if cfg.EffectivePromptMode() == "compact" {
+		lines = renderCompactServicesDoc(idx)
+	} else {
+		lines = renderDetailedServicesDoc(idx)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(docPath), 0o755); err != nil {
@@ -360,11 +302,149 @@ func RenderServicesDoc(ctx context.Context, git core.GitRunner, workspaceRoot st
 	return ServicesDoc, nil
 }
 
+func renderCompactServicesDoc(idx Index) []string {
+	feCount, beCount := FrontendBackendCounts(idx)
+	lines := []string{
+		"# Зарегистрированные сервисы workspace",
+		"",
+		"<!-- Автогенерируемый компактный каталог: обновляется через agent-flow workspace sync -->",
+		fmt.Sprintf("Всего сервисов: **%d** (frontend: %d, backend/service: %d). Для поиска и деталей используй `agent-flow workspace find`, `agent-flow workspace grep`, `agent-flow workspace info <repo...>`.",
+			len(idx.Repos), feCount, beCount),
+		"",
+	}
+	byDomain := map[string][]RepoIndexEntry{}
+	for _, r := range idx.Repos {
+		dom := strings.TrimSpace(r.Domain)
+		if dom == "" {
+			dom = "general"
+		}
+		byDomain[dom] = append(byDomain[dom], r)
+	}
+	domains := make([]string, 0, len(byDomain))
+	for d := range byDomain {
+		domains = append(domains, d)
+	}
+	sort.Strings(domains)
+	for _, dom := range domains {
+		group := byDomain[dom]
+		sort.Slice(group, func(i, j int) bool { return group[i].Name < group[j].Name })
+		lines = append(lines, fmt.Sprintf("## %s (%d)", dom, len(group)), "")
+		lines = append(lines, "| Сервис | Тип | Стек | Ветка | Описание |")
+		lines = append(lines, "|---|---|---|---|---|")
+		for _, r := range group {
+			stack := append([]string(nil), r.Languages...)
+			if len(r.UIStack) > 0 {
+				stack = append(stack, r.UIStack...)
+			}
+			stackStr := strings.Join(stack, ", ")
+			if stackStr == "" {
+				stackStr = "—"
+			}
+			summary := strings.ReplaceAll(r.Summary, "|", "/")
+			if summary == "" {
+				summary = "—"
+			}
+			lines = append(lines, fmt.Sprintf("| `%s` | `%s` | %s | `%s` | %s |",
+				r.Name, r.Kind, stackStr, r.DefaultBranch, summary))
+		}
+		lines = append(lines, "")
+	}
+	return lines
+}
+
+func renderDetailedServicesDoc(idx Index) []string {
+	lines := []string{
+		"# Зарегистрированные сервисы workspace",
+		"",
+		"<!-- Автогенерируемый файл: обновляется через agent-flow install --register / --sync / --unregister -->",
+		"",
+	}
+	names := make([]string, 0, len(idx.Repos))
+	for name := range idx.Repos {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		r := idx.Repos[name]
+		lines = append(lines, "## "+name, "")
+		lines = append(lines, fmt.Sprintf("- Путь — `%s`", r.Path))
+		lines = append(lines, fmt.Sprintf("- Основная ветка — `%s`", r.DefaultBranch))
+		if r.Domain != "" {
+			lines = append(lines, fmt.Sprintf("- Домен — `%s`", r.Domain))
+		}
+		if r.Exists {
+			if r.IsFrontend {
+				details := strings.Join(r.UIStack, ", ")
+				if details == "" {
+					if r.HasDesignDoc {
+						details = "DESIGN.md"
+					} else {
+						details = "задан в workspace.json"
+					}
+				}
+				lines = append(lines, fmt.Sprintf("- Тип сервиса — `frontend` (%s)", details))
+				if !r.HasDesignDoc {
+					lines = append(lines, "- Дизайн-система — `DESIGN.md` отсутствует (рекомендуется `$project-init` или фиксация в первой фиче)")
+				}
+				lines = append(lines, "- Фронтовые скиллы — `$ui-design`, `$de-slop`")
+				if len(r.BrowserTools) > 0 {
+					tools := make([]string, len(r.BrowserTools))
+					for i, t := range r.BrowserTools {
+						tools[i] = "`" + t + "`"
+					}
+					lines = append(lines, "- Браузерные проверки — "+strings.Join(tools, ", "))
+				}
+			} else if r.Kind == "backend" {
+				lines = append(lines, "- Тип сервиса — `backend`")
+			}
+			filesText := "нет"
+			if len(r.ProfileFiles) > 0 {
+				wrapped := make([]string, len(r.ProfileFiles))
+				for i, f := range r.ProfileFiles {
+					wrapped[i] = "`" + f + "`"
+				}
+				filesText = strings.Join(wrapped, ", ")
+			}
+			lines = append(lines, "- Локальные файлы сервиса — "+filesText)
+			if len(r.RoutineChecks) > 0 {
+				wrapped := make([]string, len(r.RoutineChecks))
+				for i, c := range r.RoutineChecks {
+					wrapped[i] = "`" + c + "`"
+				}
+				lines = append(lines, "- Быстрые проверки — "+strings.Join(wrapped, "; "))
+			}
+			if len(r.SyncedSkills) > 0 {
+				wrapped := make([]string, len(r.SyncedSkills))
+				for i, s := range r.SyncedSkills {
+					wrapped[i] = "`$" + s + "`"
+				}
+				lines = append(lines, "- Подтянутые скиллы — "+strings.Join(wrapped, ", "))
+			}
+			if len(r.ArchDigest) > 0 {
+				lines = append(lines, "- Кратко из `ARCHITECTURE.md`:")
+				for _, item := range r.ArchDigest {
+					clean := strings.TrimLeft(strings.TrimLeft(item, "- "), "# ")
+					lines = append(lines, "  - "+clean)
+				}
+			}
+		} else {
+			lines = append(lines, fmt.Sprintf("- Статус — репозиторий недоступен по пути `%s`", r.MainPath))
+		}
+		lines = append(lines, "")
+	}
+	return lines
+}
+
 // AddRepoOptions configures workspace repository registration.
 type AddRepoOptions struct {
 	Name          string
 	DefaultBranch string
 	Kind          string
+	Domain        string
+	Summary       string
+	Tags          []string
+	DependsOn     []string
 	WithHooks     bool
 }
 
@@ -433,6 +513,18 @@ func AddRepo(ctx context.Context, git core.GitRunner, workspaceRoot, repoPath st
 	} else if validatedKind != "" {
 		entry["kind"] = validatedKind
 	}
+	if strings.TrimSpace(opts.Domain) != "" {
+		entry["domain"] = strings.TrimSpace(opts.Domain)
+	}
+	if strings.TrimSpace(opts.Summary) != "" {
+		entry["summary"] = strings.TrimSpace(opts.Summary)
+	}
+	if len(opts.Tags) > 0 {
+		entry["tags"] = opts.Tags
+	}
+	if len(opts.DependsOn) > 0 {
+		entry["depends_on"] = opts.DependsOn
+	}
 
 	var hooksResult map[string]string
 	if opts.WithHooks {
@@ -466,9 +558,12 @@ func AddRepo(ctx context.Context, git core.GitRunner, workspaceRoot, repoPath st
 		return nil, err
 	}
 
-	syncedSkills, err := syncServiceSkills(resolvedWS, repoName, resolvedRepo)
-	if err != nil {
-		return nil, err
+	var syncedSkills []string
+	if cfgNow, cerr := LoadConfig(ctx, git, resolvedWS); cerr == nil && cfgNow.EffectiveSyncServiceSkills() {
+		syncedSkills, err = syncServiceSkills(resolvedWS, repoName, resolvedRepo)
+		if err != nil {
+			return nil, err
+		}
 	}
 	sctx := inspectServiceContext(resolvedRepo, RepoEntry{
 		Name:          repoName,
@@ -507,7 +602,181 @@ func AddRepo(ctx context.Context, git core.GitRunner, workspaceRoot, repoPath st
 	return out, nil
 }
 
-// SyncWorkspace re-syncs service skills and docs/workspace-services.md for all registered repos.
+// AddReposBulk registers multiple repositories in one batch, performing a single
+// index rebuild and docs/workspace-services.md render at the end.
+func AddReposBulk(ctx context.Context, git core.GitRunner, workspaceRoot string, repoPaths []string, opts AddRepoOptions) (map[string]any, error) {
+	resolvedWS := resolveClean(workspaceRoot)
+	target := ConfigPath(resolvedWS)
+	if !isFile(target) {
+		if _, _, _, err := InitWorkspaceFile(resolvedWS, false); err != nil {
+			return nil, err
+		}
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return nil, err
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	if _, ok := raw["repos_dir"]; !ok {
+		raw["repos_dir"] = DefaultReposDir
+	}
+	reposMap, _ := raw["repos"].(map[string]any)
+	if reposMap == nil {
+		reposMap = map[string]any{}
+		raw["repos"] = reposMap
+	}
+	validatedKind, err := ValidateRepoKind(opts.Kind)
+	if err != nil {
+		return nil, err
+	}
+	var wsGateCfg core.GateConfig
+	if opts.WithHooks {
+		wsGateCfg, err = core.LoadGateConfig(resolvedWS)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	type bulkItem struct {
+		name      string
+		resolved  string
+		rel       string
+		branch    string
+		hooksRes  map[string]string
+		hooksUsed bool
+		skipped   bool
+		err       error
+	}
+	items := make([]bulkItem, len(repoPaths))
+	runPool(len(repoPaths), DefaultWorkerConcurrency, func(i int) {
+		resolvedRepo := resolveClean(expandUser(repoPaths[i]))
+		if resolvedRepo == resolvedWS || !IsGitRepo(ctx, git, resolvedRepo) {
+			items[i] = bulkItem{resolved: resolvedRepo, skipped: true}
+			return
+		}
+		repoName, verr := validateRepoName(strings.ToLower(filepath.Base(resolvedRepo)), false)
+		if verr != nil {
+			items[i] = bulkItem{resolved: resolvedRepo, err: verr}
+			return
+		}
+		branch := strings.TrimSpace(opts.DefaultBranch)
+		if branch == "" {
+			branch = DetectDefaultBranch(ctx, git, resolvedRepo)
+		}
+		rel, rerr := filepath.Rel(resolvedWS, resolvedRepo)
+		if rerr != nil {
+			rel = resolvedRepo
+		}
+		rel = filepath.ToSlash(rel)
+		item := bulkItem{name: repoName, resolved: resolvedRepo, rel: rel, branch: branch}
+		if opts.WithHooks {
+			localCfg, lerr := core.LoadGateConfig(resolvedRepo)
+			if lerr != nil {
+				items[i] = bulkItem{resolved: resolvedRepo, err: lerr}
+				return
+			}
+			g := core.MergeGitConfig(wsGateCfg.Git, localCfg.Git)
+			hres, herr := guardrails.InstallWithPolicy(ctx, git, resolvedRepo, g.PushPolicy, append([]string{branch}, g.EffectiveProtectedBranches()...))
+			if herr != nil {
+				items[i] = bulkItem{resolved: resolvedRepo, err: herr}
+				return
+			}
+			item.hooksRes = hres
+			for _, v := range hres {
+				if v == "installed" {
+					item.hooksUsed = true
+					break
+				}
+			}
+		}
+		items[i] = item
+	})
+
+	var registered []string
+	var skipped []string
+	for _, item := range items {
+		if item.err != nil {
+			return nil, item.err
+		}
+		if item.skipped {
+			skipped = append(skipped, item.resolved)
+			continue
+		}
+		entry := map[string]any{}
+		if prev, ok := reposMap[item.name].(map[string]any); ok {
+			for k, v := range prev {
+				entry[k] = v
+			}
+		}
+		entry["path"] = item.rel
+		entry["default_branch"] = item.branch
+		if validatedKind == "auto" {
+			delete(entry, "kind")
+		} else if validatedKind != "" {
+			entry["kind"] = validatedKind
+		}
+		if strings.TrimSpace(opts.Domain) != "" {
+			entry["domain"] = strings.TrimSpace(opts.Domain)
+		}
+		if item.hooksUsed {
+			entry["hooks_managed"] = true
+		}
+		reposMap[item.name] = entry
+		registered = append(registered, item.name)
+	}
+	sort.Strings(registered)
+
+	encoded, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(target, append(encoded, '\n'), 0o644); err != nil {
+		return nil, err
+	}
+
+	syncRes, err := SyncWorkspace(ctx, git, resolvedWS)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"registered":   registered,
+		"count":        len(registered),
+		"skipped":      skipped,
+		"services_doc": syncRes["services_doc"],
+	}, nil
+}
+
+// DiscoverGitReposInDir returns sorted immediate subdirectories of dir that are Git repositories.
+func DiscoverGitReposInDir(ctx context.Context, git core.GitRunner, dir string) ([]string, error) {
+	resolved := resolveClean(expandUser(dir))
+	entries, err := os.ReadDir(resolved)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			dirs = append(dirs, filepath.Join(resolved, e.Name()))
+		}
+	}
+	isRepo := make([]bool, len(dirs))
+	runPool(len(dirs), DefaultWorkerConcurrency, func(i int) {
+		isRepo[i] = IsGitRepo(ctx, git, dirs[i])
+	})
+	var found []string
+	for i, d := range dirs {
+		if isRepo[i] {
+			found = append(found, d)
+		}
+	}
+	sort.Strings(found)
+	return found, nil
+}
+
+// SyncWorkspace re-syncs service skills (per policy), cached metadata index, and docs/workspace-services.md.
 func SyncWorkspace(ctx context.Context, git core.GitRunner, workspaceRoot string) (map[string]any, error) {
 	resolved := resolveClean(workspaceRoot)
 	cfg, err := LoadConfig(ctx, git, resolved)
@@ -520,36 +789,54 @@ func SyncWorkspace(ctx context.Context, git core.GitRunner, workspaceRoot string
 	}
 	sort.Strings(names)
 
-	synced := map[string]any{}
-	for _, name := range names {
-		info := cfg.Repos[name]
-		if !IsGitRepo(ctx, git, info.MainPath) {
-			synced[name] = map[string]any{"status": "missing", "resolved": info.MainPath}
-			continue
-		}
-		skills, err := syncServiceSkills(resolved, name, info.MainPath)
-		if err != nil {
-			return nil, err
-		}
-		sctx := inspectServiceContext(info.MainPath, info)
-		synced[name] = map[string]any{
-			"status":         "ok",
-			"kind":           sctx.Kind,
-			"is_frontend":    sctx.IsFrontend,
-			"ui_stack":       sctx.UIStack,
-			"has_design_doc": sctx.HasDesignDoc,
-			"profile_files":  sctx.ProfileFiles,
-			"routine_checks": sctx.RoutineChecks,
-			"synced_skills":  skills,
+	doSyncSkills := cfg.EffectiveSyncServiceSkills()
+	if doSyncSkills {
+		for _, name := range names {
+			info := cfg.Repos[name]
+			if !IsGitRepo(ctx, git, info.MainPath) {
+				continue
+			}
+			if _, err := syncServiceSkills(resolved, name, info.MainPath); err != nil {
+				return nil, err
+			}
 		}
 	}
-	doc, err := RenderServicesDoc(ctx, git, resolved)
+
+	idx, err := BuildIndex(ctx, git, resolved, cfg)
 	if err != nil {
 		return nil, err
 	}
+	doc, err := renderServicesDocFromIndex(resolved, cfg, idx)
+	if err != nil {
+		return nil, err
+	}
+
+	synced := make(map[string]any, len(names))
+	for _, name := range names {
+		r := idx.Repos[name]
+		if !r.Exists {
+			synced[name] = map[string]any{"status": "missing", "resolved": r.MainPath}
+			continue
+		}
+		synced[name] = map[string]any{
+			"status":         "ok",
+			"kind":           r.Kind,
+			"is_frontend":    r.IsFrontend,
+			"ui_stack":       r.UIStack,
+			"has_design_doc": r.HasDesignDoc,
+			"languages":      r.Languages,
+			"contracts":      r.Contracts,
+			"profile_files":  r.ProfileFiles,
+			"routine_checks": r.RoutineChecks,
+			"synced_skills":  r.SyncedSkills,
+		}
+	}
 	return map[string]any{
-		"services_doc": doc,
-		"repos":        synced,
+		"services_doc":        doc,
+		"mount_mode":          cfg.EffectiveMountMode(),
+		"prompt_mode":         cfg.EffectivePromptMode(),
+		"sync_service_skills": doSyncSkills,
+		"repos":               synced,
 	}, nil
 }
 
@@ -655,42 +942,36 @@ func ListRepos(ctx context.Context, git core.GitRunner, root string, includeStat
 	if err != nil {
 		return nil, err
 	}
+	idx, err := LoadOrBuildIndex(ctx, git, root, cfg)
+	if err != nil {
+		return nil, err
+	}
 	names := make([]string, 0, len(cfg.Repos))
 	for name := range cfg.Repos {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	rows := make([]map[string]any, 0, len(names))
-	for _, name := range names {
+	rows := make([]map[string]any, len(names))
+	runPool(len(names), DefaultWorkerConcurrency, func(i int) {
+		name := names[i]
 		info := cfg.Repos[name]
-		exists := IsGitRepo(ctx, git, info.MainPath)
-		var detected RepoKindInfo
-		if exists {
-			detected, _ = DetectRepoKind(info.MainPath, info.Kind)
-		}
-		kind := info.Kind
-		if kind == "" {
-			kind = "service"
-		}
-		isFrontend := info.Kind == "frontend"
-		uiStack := []string{}
-		hasDesign := false
-		if exists {
-			kind = detected.Kind
-			isFrontend = detected.IsFrontend
-			uiStack = detected.UIStack
-			hasDesign = detected.HasDesignDoc
+		r := idx.Repos[name]
+		exists := r.Exists
+		if includeStatus {
+			exists = IsGitRepo(ctx, git, info.MainPath)
 		}
 		row := map[string]any{
 			"name":             name,
 			"path":             info.Path,
 			"resolved":         info.MainPath,
 			"default_branch":   info.DefaultBranch,
+			"domain":           r.Domain,
 			"exists":           exists,
-			"kind":             kind,
-			"is_frontend":      isFrontend,
-			"ui_stack":         uiStack,
-			"has_design_doc":   hasDesign,
+			"kind":             r.Kind,
+			"is_frontend":      r.IsFrontend,
+			"ui_stack":         r.UIStack,
+			"languages":        r.Languages,
+			"has_design_doc":   r.HasDesignDoc,
 			"has_architecture": exists && isFile(filepath.Join(info.MainPath, "ARCHITECTURE.md")),
 			"has_gates": exists && (isFile(filepath.Join(info.MainPath, ".agent-flow.json")) ||
 				isFile(filepath.Join(info.MainPath, "docs", "agent-workflow", "gates.json")) ||
@@ -705,11 +986,13 @@ func ListRepos(ctx context.Context, git core.GitRunner, root string, includeStat
 			row["current_branch"] = cur
 			row["clean"] = dirty == ""
 		}
-		rows = append(rows, row)
-	}
+		rows[i] = row
+	})
 	return map[string]any{
-		"repos_dir": cfg.ReposDir,
-		"repos":     rows,
+		"repos_dir":   cfg.ReposDir,
+		"mount_mode":  cfg.EffectiveMountMode(),
+		"prompt_mode": cfg.EffectivePromptMode(),
+		"repos":       rows,
 	}, nil
 }
 

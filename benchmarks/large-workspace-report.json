@@ -1,0 +1,132 @@
+{
+  "generated_at": "2026-12-28T14:36:18+03:00",
+  "platform": "darwin/arm64 (12 CPUs)",
+  "go_version": "go1.26.5",
+  "total_repos": 115,
+  "frontend": 15,
+  "backend": 100,
+  "affected": 5,
+  "roles": [
+    {
+      "role": "planner",
+      "full_total_tokens": 7499,
+      "full_cached_tokens": 4029,
+      "full_uncached_tokens": 3470,
+      "full_cache_hit_pct": 58.72,
+      "compact_total_tokens": 4821,
+      "compact_cached_tokens": 4677,
+      "compact_uncached_tokens": 144,
+      "compact_cache_hit_pct": 97.36,
+      "uncached_reduction_x": 24.1
+    },
+    {
+      "role": "builder",
+      "full_total_tokens": 4565,
+      "full_cached_tokens": 3114,
+      "full_uncached_tokens": 1451,
+      "full_cache_hit_pct": 73.31,
+      "compact_total_tokens": 3882,
+      "compact_cached_tokens": 3348,
+      "compact_uncached_tokens": 534,
+      "compact_cache_hit_pct": 87.74,
+      "uncached_reduction_x": 2.72
+    },
+    {
+      "role": "reviewer",
+      "full_total_tokens": 4146,
+      "full_cached_tokens": 3426,
+      "full_uncached_tokens": 720,
+      "full_cache_hit_pct": 83.89,
+      "compact_total_tokens": 4177,
+      "compact_cached_tokens": 3697,
+      "compact_uncached_tokens": 480,
+      "compact_cache_hit_pct": 90.31,
+      "uncached_reduction_x": 1.5
+    },
+    {
+      "role": "researcher",
+      "full_total_tokens": 5192,
+      "full_cached_tokens": 1967,
+      "full_uncached_tokens": 3225,
+      "full_cache_hit_pct": 41.95,
+      "compact_total_tokens": 2517,
+      "compact_cached_tokens": 2416,
+      "compact_uncached_tokens": 101,
+      "compact_cache_hit_pct": 96.28,
+      "uncached_reduction_x": 31.93
+    }
+  ],
+  "discovery": {
+    "find_tokens": 387,
+    "grep_count_tokens": 281,
+    "info_15_services_tokens": 1764,
+    "compact_planner_uncached_start_tokens": 144,
+    "compact_total_uncached_with_discovery_tokens": 2576,
+    "full_planner_uncached_start_tokens": 3470,
+    "services_doc_full_tokens": 8879,
+    "services_doc_compact_tokens": 4026,
+    "net_uncached_savings_pct": 25.76
+  },
+  "timings": [
+    {
+      "label": "Feature start: PrepareReadonly (115 repos)",
+      "before_ms": 929,
+      "after_ms": 0.89,
+      "speedup_x": 1046.17,
+      "before_note": "115 detached worktrees",
+      "after_note": "0 eager worktrees (lazy)"
+    },
+    {
+      "label": "WriteZones check (5 affected + readonly)",
+      "before_ms": 308,
+      "after_ms": 0.04,
+      "speedup_x": 3080,
+      "before_note": "110 readonly git checks",
+      "after_note": "0 unmounted readonly checks"
+    },
+    {
+      "label": "FLOW cleanup: RemoveMountedWorktrees",
+      "before_ms": 1075,
+      "after_ms": 66,
+      "speedup_x": 16.29,
+      "before_note": "115 worktrees removed",
+      "after_note": "5 affected worktrees removed"
+    },
+    {
+      "label": "Prompt assembly (4 roles × 2 features)",
+      "before_ms": 36.99,
+      "after_ms": 37.32,
+      "speedup_x": 0.99,
+      "before_note": "full prompt",
+      "after_note": "compact + cached index"
+    },
+    {
+      "label": "Realtime discovery: workspace find (115 repos)",
+      "before_ms": 0,
+      "after_ms": 0.01,
+      "speedup_x": 0,
+      "after_note": "12 matches, ~387 tok"
+    },
+    {
+      "label": "Realtime discovery: workspace grep --count (115 repos)",
+      "before_ms": 0,
+      "after_ms": 308,
+      "speedup_x": 0,
+      "after_note": "15/115 repos matched, ~281 tok"
+    },
+    {
+      "label": "Realtime discovery: workspace info (15 services)",
+      "before_ms": 0,
+      "after_ms": 0.2,
+      "speedup_x": 0,
+      "after_note": "~1764 tok"
+    },
+    {
+      "label": "workspace sync (115 repos, parallel pool)",
+      "before_ms": 0,
+      "after_ms": 142,
+      "speedup_x": 0,
+      "after_note": "index + compact services doc"
+    }
+  ]
+}

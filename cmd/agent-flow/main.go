@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/alexkalmuk/ai-harness/internal/agentrt"
@@ -96,7 +97,7 @@ func printUsage() {
   agent-flow role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
   agent-flow worktree <repo> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]
   agent-flow gates install-hooks [--only-current] | check <base> [end]
-  agent-flow workspace init|register|unregister|sync|list|status|migrate ...
+  agent-flow workspace init|register|unregister|sync|list|status|find|info|grep|mount|migrate ...
   agent-flow preview start|stop|status|serve [--runtime ...] ...
   agent-flow ask [--confirm spec|review|sync|finish] ...
   agent-flow slop-check <files...>
@@ -502,7 +503,7 @@ func cmdGates(ctx context.Context, args []string) error {
 
 func cmdWorkspace(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("Использование: agent-flow workspace init|register|unregister|sync|list|status|migrate ...")
+		return errors.New("Использование: agent-flow workspace init|register|unregister|sync|list|status|find|info|grep|mount|migrate ...")
 	}
 	git := core.NewExecGitRunner()
 	sub := args[0]
@@ -543,7 +544,8 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 
 	switch sub {
 	case "register", "add":
-		var name, branch, kind, pathArg string
+		var name, branch, kind, domain, summary, fromDir string
+		var paths []string
 		var withHooks bool
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
@@ -562,19 +564,50 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 				if i < len(rest) {
 					kind = rest[i]
 				}
+			case "--domain":
+				i++
+				if i < len(rest) {
+					domain = rest[i]
+				}
+			case "--summary":
+				i++
+				if i < len(rest) {
+					summary = rest[i]
+				}
+			case "--from-dir":
+				i++
+				if i < len(rest) {
+					fromDir = rest[i]
+				}
 			case "--with-hooks":
 				withHooks = true
 			default:
-				if pathArg == "" {
-					pathArg = rest[i]
-				}
+				paths = append(paths, rest[i])
 			}
 		}
-		if pathArg == "" {
-			return errors.New("Использование: agent-flow workspace register <path> [--name NAME] [--default-branch BRANCH] [--kind KIND] [--with-hooks]")
+		if fromDir != "" {
+			discovered, err := workspace.DiscoverGitReposInDir(ctx, git, fromDir)
+			if err != nil {
+				return err
+			}
+			paths = append(paths, discovered...)
 		}
-		res, err := workspace.AddRepo(ctx, git, root, pathArg, workspace.AddRepoOptions{
-			Name: name, DefaultBranch: branch, Kind: kind, WithHooks: withHooks,
+		if len(paths) == 0 {
+			return errors.New("Использование: agent-flow workspace register <path...> [--from-dir DIR] [--name NAME] [--default-branch BRANCH] [--kind KIND] [--domain DOMAIN] [--summary TEXT] [--with-hooks]")
+		}
+		if len(paths) > 1 || fromDir != "" {
+			res, err := workspace.AddReposBulk(ctx, git, root, paths, workspace.AddRepoOptions{
+				DefaultBranch: branch, Kind: kind, Domain: domain, WithHooks: withHooks,
+			})
+			if err != nil {
+				return err
+			}
+			encoded, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(encoded))
+			return nil
+		}
+		res, err := workspace.AddRepo(ctx, git, root, paths[0], workspace.AddRepoOptions{
+			Name: name, DefaultBranch: branch, Kind: kind, Domain: domain, Summary: summary, WithHooks: withHooks,
 		})
 		if err != nil {
 			return err
@@ -619,6 +652,434 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			return err
 		}
 		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(encoded))
+		return nil
+
+	case "find":
+		var domain, kind, lang, tag string
+		var queryParts []string
+		limit := 15
+		asJSON := false
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--domain":
+				i++
+				if i < len(rest) {
+					domain = rest[i]
+				}
+			case "--kind":
+				i++
+				if i < len(rest) {
+					kind = rest[i]
+				}
+			case "--lang":
+				i++
+				if i < len(rest) {
+					lang = rest[i]
+				}
+			case "--tag":
+				i++
+				if i < len(rest) {
+					tag = rest[i]
+				}
+			case "--limit":
+				i++
+				if i < len(rest) {
+					if n, err := strconv.Atoi(rest[i]); err == nil && n > 0 {
+						limit = n
+					}
+				}
+			case "--json":
+				asJSON = true
+			default:
+				queryParts = append(queryParts, rest[i])
+			}
+		}
+		cfg, err := workspace.LoadConfig(ctx, git, root)
+		if err != nil {
+			return err
+		}
+		idx, err := workspace.LoadOrBuildIndex(ctx, git, root, cfg)
+		if err != nil {
+			return err
+		}
+		res := workspace.FindRepos(idx, workspace.FindOptions{
+			Query:  strings.Join(queryParts, " "),
+			Domain: domain,
+			Kind:   kind,
+			Lang:   lang,
+			Tag:    tag,
+			Limit:  limit,
+		})
+		if asJSON {
+			encoded, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(encoded))
+		} else {
+			fmt.Println(workspace.FormatFindText(res))
+		}
+		return nil
+
+	case "info":
+		var names []string
+		withDeps := false
+		asJSON := false
+		for _, a := range rest {
+			switch a {
+			case "--with-deps":
+				withDeps = true
+			case "--json":
+				asJSON = true
+			default:
+				names = append(names, a)
+			}
+		}
+		if len(names) == 0 {
+			return errors.New("Использование: agent-flow workspace info <repo1> [repo2...] [--with-deps] [--json]")
+		}
+		cfg, err := workspace.LoadConfig(ctx, git, root)
+		if err != nil {
+			return err
+		}
+		idx, err := workspace.LoadOrBuildIndex(ctx, git, root, cfg)
+		if err != nil {
+			return err
+		}
+		details, err := workspace.InspectRepos(idx, root, cfg, names, withDeps)
+		if err != nil {
+			return err
+		}
+		remote := "origin"
+		if gateCfg, gerr := core.LoadGateConfig(root); gerr == nil {
+			remote = gateCfg.EffectiveGit().Remote
+		}
+		workspace.EnrichRepoDetails(ctx, git, remote, details)
+		if asJSON {
+			encoded, _ := json.MarshalIndent(details, "", "  ")
+			fmt.Println(string(encoded))
+		} else {
+			fmt.Println(workspace.FormatInfoText(details))
+		}
+		return nil
+
+	case "grep":
+		var domain, kind, lang string
+		var reposList []string
+		var patternParts []string
+		countOnly, filesOnly, ignoreCase, fixedStrings, asJSON := false, false, false, false, false
+		limit, perRepoLimit := 50, 10
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--domain":
+				i++
+				if i < len(rest) {
+					domain = rest[i]
+				}
+			case "--kind":
+				i++
+				if i < len(rest) {
+					kind = rest[i]
+				}
+			case "--lang":
+				i++
+				if i < len(rest) {
+					lang = rest[i]
+				}
+			case "--repo", "--repos":
+				i++
+				if i < len(rest) {
+					for _, part := range strings.Split(rest[i], ",") {
+						if trimmed := strings.TrimSpace(part); trimmed != "" {
+							reposList = append(reposList, trimmed)
+						}
+					}
+				}
+			case "--count", "-c":
+				countOnly = true
+			case "--files-only", "-l":
+				filesOnly = true
+			case "--ignore-case", "-i":
+				ignoreCase = true
+			case "--fixed-strings", "-F":
+				fixedStrings = true
+			case "--limit":
+				i++
+				if i < len(rest) {
+					if n, err := strconv.Atoi(rest[i]); err == nil && n > 0 {
+						limit = n
+					}
+				}
+			case "--per-repo":
+				i++
+				if i < len(rest) {
+					if n, err := strconv.Atoi(rest[i]); err == nil && n > 0 {
+						perRepoLimit = n
+					}
+				}
+			case "--json":
+				asJSON = true
+			default:
+				patternParts = append(patternParts, rest[i])
+			}
+		}
+		pattern := strings.Join(patternParts, " ")
+		if strings.TrimSpace(pattern) == "" {
+			return errors.New("Использование: agent-flow workspace grep <pattern> [--domain D] [--kind K] [--lang L] [--repo r1,r2] [--count|--files-only] [-i] [-F] [--limit N] [--json]")
+		}
+		cfg, err := workspace.LoadConfig(ctx, git, root)
+		if err != nil {
+			return err
+		}
+		idx, err := workspace.LoadOrBuildIndex(ctx, git, root, cfg)
+		if err != nil {
+			return err
+		}
+		remote := "origin"
+		if gateCfg, gerr := core.LoadGateConfig(root); gerr == nil {
+			remote = gateCfg.EffectiveGit().Remote
+		}
+		res, err := workspace.GrepWorkspace(ctx, git, root, cfg, idx, workspace.GrepOptions{
+			Pattern:      pattern,
+			Repos:        reposList,
+			Domain:       domain,
+			Kind:         kind,
+			Lang:         lang,
+			Remote:       remote,
+			CountOnly:    countOnly,
+			FilesOnly:    filesOnly,
+			IgnoreCase:   ignoreCase,
+			FixedStrings: fixedStrings,
+			Limit:        limit,
+			PerRepoLimit: perRepoLimit,
+		})
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			encoded, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(encoded))
+		} else {
+			fmt.Println(workspace.FormatGrepText(res, countOnly, filesOnly))
+		}
+		return nil
+
+	case "read":
+		var spec, repoArg, pathArg, ref string
+		var startLine, endLine int
+		asJSON := false
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--ref":
+				i++
+				if i < len(rest) {
+					ref = rest[i]
+				}
+			case "--start":
+				i++
+				if i < len(rest) {
+					if n, err := strconv.Atoi(rest[i]); err == nil && n > 0 {
+						startLine = n
+					}
+				}
+			case "--end":
+				i++
+				if i < len(rest) {
+					if n, err := strconv.Atoi(rest[i]); err == nil && n > 0 {
+						endLine = n
+					}
+				}
+			case "--json":
+				asJSON = true
+			default:
+				if spec == "" {
+					spec = rest[i]
+				} else if pathArg == "" {
+					pathArg = rest[i]
+				}
+			}
+		}
+		if spec == "" {
+			return errors.New("Использование: agent-flow workspace read <repo>:<path> [--ref R] [--start L] [--end L] [--json]")
+		}
+		if pathArg != "" {
+			repoArg = spec
+		} else {
+			var perr error
+			repoArg, pathArg, perr = workspace.ParseRepoPathSpec(spec)
+			if perr != nil {
+				return perr
+			}
+		}
+		cfg, err := workspace.LoadConfig(ctx, git, root)
+		if err != nil {
+			return err
+		}
+		remote := "origin"
+		if gateCfg, gerr := core.LoadGateConfig(root); gerr == nil {
+			remote = gateCfg.EffectiveGit().Remote
+		}
+		res, err := workspace.ReadRepoFile(ctx, git, root, cfg, workspace.ReadFileOptions{
+			Repo:      repoArg,
+			RelPath:   pathArg,
+			Ref:       ref,
+			Remote:    remote,
+			StartLine: startLine,
+			EndLine:   endLine,
+		})
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			encoded, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(encoded))
+		} else {
+			fmt.Println(workspace.FormatReadFileText(res))
+		}
+		return nil
+
+	case "ls":
+		var repoArg, subdir, ref string
+		recursive, asJSON := false, false
+		limit := 200
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--ref":
+				i++
+				if i < len(rest) {
+					ref = rest[i]
+				}
+			case "-r", "--recursive":
+				recursive = true
+			case "--limit":
+				i++
+				if i < len(rest) {
+					if n, err := strconv.Atoi(rest[i]); err == nil && n > 0 {
+						limit = n
+					}
+				}
+			case "--json":
+				asJSON = true
+			default:
+				if repoArg == "" {
+					repoArg = rest[i]
+				} else if subdir == "" {
+					subdir = rest[i]
+				}
+			}
+		}
+		if repoArg == "" {
+			return errors.New("Использование: agent-flow workspace ls <repo> [subdir] [--ref R] [-r|--recursive] [--limit N] [--json]")
+		}
+		if idx := strings.Index(repoArg, ":"); idx > 0 && subdir == "" {
+			subdir = repoArg[idx+1:]
+			repoArg = repoArg[:idx]
+		}
+		cfg, err := workspace.LoadConfig(ctx, git, root)
+		if err != nil {
+			return err
+		}
+		remote := "origin"
+		if gateCfg, gerr := core.LoadGateConfig(root); gerr == nil {
+			remote = gateCfg.EffectiveGit().Remote
+		}
+		res, err := workspace.ListRepoTree(ctx, git, cfg, workspace.ListTreeOptions{
+			Repo:      repoArg,
+			Subdir:    subdir,
+			Ref:       ref,
+			Remote:    remote,
+			Recursive: recursive,
+			Limit:     limit,
+		})
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			encoded, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(encoded))
+		} else {
+			fmt.Println(workspace.FormatListTreeText(res))
+		}
+		return nil
+
+	case "fetch":
+		var reposList []string
+		var domain, kind, remote string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--domain":
+				i++
+				if i < len(rest) {
+					domain = rest[i]
+				}
+			case "--kind":
+				i++
+				if i < len(rest) {
+					kind = rest[i]
+				}
+			case "--remote":
+				i++
+				if i < len(rest) {
+					remote = rest[i]
+				}
+			case "--json":
+				// always outputs structured JSON
+			default:
+				reposList = append(reposList, rest[i])
+			}
+		}
+		cfg, err := workspace.LoadConfig(ctx, git, root)
+		if err != nil {
+			return err
+		}
+		if remote == "" {
+			if gateCfg, gerr := core.LoadGateConfig(root); gerr == nil {
+				remote = gateCfg.EffectiveGit().Remote
+			}
+		}
+		idx, err := workspace.LoadOrBuildIndex(ctx, git, root, cfg)
+		if err != nil {
+			return err
+		}
+		res, err := workspace.FetchRepos(ctx, git, cfg, idx, workspace.FetchOptions{
+			Repos:  reposList,
+			Domain: domain,
+			Kind:   kind,
+			Remote: remote,
+		})
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(encoded))
+		return nil
+
+	case "mount":
+		var mountNames []string
+		var fetchFlag bool
+		var remote string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--fetch":
+				fetchFlag = true
+			case "--remote":
+				i++
+				if i < len(rest) {
+					remote = rest[i]
+				}
+			default:
+				mountNames = append(mountNames, rest[i])
+			}
+		}
+		if len(mountNames) == 0 {
+			return errors.New("Использование: agent-flow workspace mount <repo1> [repo2...] [--fetch] [--remote origin]")
+		}
+		mounted, err := workspace.MountReadonlyWithOptions(ctx, git, root, mountNames, workspace.MountOptions{
+			Fetch:  fetchFlag,
+			Remote: remote,
+		}, os.Stderr)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(mounted, "", "  ")
 		fmt.Println(string(encoded))
 		return nil
 

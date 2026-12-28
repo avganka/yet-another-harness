@@ -29,7 +29,7 @@ type publication struct {
 }
 
 func planTarget(ctx context.Context, h *core.Context, dir, branch string, g core.GitConfig, publicationTarget bool) (string, error) {
-	ref := "HEAD"
+	ref := "refs/heads/" + branch
 	if publicationTarget && h.Config.EffectiveGit().FinishMode == "pr" {
 		ref = "refs/remotes/" + g.Remote + "/" + branch
 	}

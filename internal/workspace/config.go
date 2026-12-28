@@ -15,12 +15,14 @@ import (
 )
 
 const (
-	ConfigName        = "workspace.json"
-	LocalConfigName   = "workspace.local.json"
-	DefaultReposDir   = "repos"
-	WorkspaceRepoName = "workspace"
-	ServicesDoc       = "docs/workspace-services.md"
-	SkillOwnerMarker  = ".agent-flow-workspace-owner"
+	ConfigName               = "workspace.json"
+	LocalConfigName          = "workspace.local.json"
+	DefaultReposDir          = "repos"
+	WorkspaceRepoName        = "workspace"
+	ServicesDoc              = "docs/workspace-services.md"
+	SkillOwnerMarker         = ".agent-flow-workspace-owner"
+	DefaultLargeThreshold    = 15
+	DefaultWorkerConcurrency = 8
 )
 
 var (
@@ -47,32 +49,32 @@ var (
 		"ui-design":    true,
 	}
 	frontendPackages = map[string]string{
-		"react":                 "react",
-		"react-dom":             "react",
-		"next":                  "nextjs",
-		"vue":                   "vue",
-		"nuxt":                  "nuxt",
-		"svelte":                "svelte",
-		"@sveltejs/kit":         "sveltekit",
-		"solid-js":              "solid",
-		"astro":                 "astro",
-		"@angular/core":         "angular",
-		"preact":                "preact",
-		"@builder.io/qwik":      "qwik",
-		"lit":                   "lit",
-		"@remix-run/react":      "remix",
-		"react-router":          "react-router",
-		"gatsby":                "gatsby",
-		"vite":                  "vite",
-		"tailwindcss":           "tailwind",
-		"@tailwindcss/vite":     "tailwind",
-		"@tailwindcss/postcss":  "tailwind",
-		"@mui/material":         "mui",
-		"@chakra-ui/react":      "chakra-ui",
-		"antd":                  "antd",
-		"storybook":             "storybook",
-		"@storybook/react":      "storybook",
-		"@storybook/vue3":       "storybook",
+		"react":                "react",
+		"react-dom":            "react",
+		"next":                 "nextjs",
+		"vue":                  "vue",
+		"nuxt":                 "nuxt",
+		"svelte":               "svelte",
+		"@sveltejs/kit":        "sveltekit",
+		"solid-js":             "solid",
+		"astro":                "astro",
+		"@angular/core":        "angular",
+		"preact":               "preact",
+		"@builder.io/qwik":     "qwik",
+		"lit":                  "lit",
+		"@remix-run/react":     "remix",
+		"react-router":         "react-router",
+		"gatsby":               "gatsby",
+		"vite":                 "vite",
+		"tailwindcss":          "tailwind",
+		"@tailwindcss/vite":    "tailwind",
+		"@tailwindcss/postcss": "tailwind",
+		"@mui/material":        "mui",
+		"@chakra-ui/react":     "chakra-ui",
+		"antd":                 "antd",
+		"storybook":            "storybook",
+		"@storybook/react":     "storybook",
+		"@storybook/vue3":      "storybook",
 	}
 	browserTestPackages = map[string]string{
 		"playwright":       "playwright",
@@ -106,6 +108,10 @@ type RepoEntry struct {
 	MainPath            string   `json:"main_path"`
 	DefaultBranch       string   `json:"default_branch"`
 	Kind                string   `json:"kind,omitempty"`
+	Domain              string   `json:"domain,omitempty"`
+	Summary             string   `json:"summary,omitempty"`
+	Tags                []string `json:"tags,omitempty"`
+	DependsOn           []string `json:"depends_on,omitempty"`
 	RoutineChecks       []string `json:"routine_checks,omitempty"`
 	TimeoutSeconds      int      `json:"timeout_seconds"`
 	PreviewCommand      string   `json:"preview_command,omitempty"`
@@ -116,10 +122,72 @@ type RepoEntry struct {
 
 // Config is the resolved workspace.json + workspace.local.json model.
 type Config struct {
-	ReposDir      string               `json:"repos_dir"`
-	BaseDir       string               `json:"base_dir"`
-	DefaultBranch string               `json:"default_branch"`
-	Repos         map[string]RepoEntry `json:"repos"`
+	ReposDir          string               `json:"repos_dir"`
+	BaseDir           string               `json:"base_dir"`
+	DefaultBranch     string               `json:"default_branch"`
+	MountMode         string               `json:"mount_mode,omitempty"`
+	PromptMode        string               `json:"prompt_mode,omitempty"`
+	SyncServiceSkills string               `json:"sync_service_skills,omitempty"`
+	LargeThreshold    int                  `json:"large_threshold,omitempty"`
+	Repos             map[string]RepoEntry `json:"repos"`
+}
+
+// EffectiveLargeThreshold returns the repository count above which large-workspace
+// optimizations (lazy mount, compact prompts, compact services table, no root skill sync) activate in "auto" mode.
+func (c Config) EffectiveLargeThreshold() int {
+	if c.LargeThreshold > 0 {
+		return c.LargeThreshold
+	}
+	return DefaultLargeThreshold
+}
+
+// IsLarge reports whether the workspace exceeds the large-workspace threshold.
+func (c Config) IsLarge() bool {
+	return len(c.Repos) > c.EffectiveLargeThreshold()
+}
+
+// EffectiveMountMode resolves mount_mode ("auto" | "eager" | "lazy") into "eager" or "lazy".
+// In "auto" (default): <= LargeThreshold repos use "eager" (deterministic clean repos/<name> worktrees),
+// and > LargeThreshold repos use "lazy" (on-demand mounting + clean-ref CLI reads).
+func (c Config) EffectiveMountMode() string {
+	switch strings.ToLower(strings.TrimSpace(c.MountMode)) {
+	case "eager":
+		return "eager"
+	case "lazy":
+		return "lazy"
+	default:
+		if c.IsLarge() {
+			return "lazy"
+		}
+		return "eager"
+	}
+}
+
+// EffectivePromptMode resolves prompt_mode ("auto" | "full" | "compact") into "full" or "compact".
+func (c Config) EffectivePromptMode() string {
+	switch strings.ToLower(strings.TrimSpace(c.PromptMode)) {
+	case "full":
+		return "full"
+	case "compact":
+		return "compact"
+	default:
+		if c.IsLarge() {
+			return "compact"
+		}
+		return "full"
+	}
+}
+
+// EffectiveSyncServiceSkills resolves sync_service_skills ("auto" | "always" | "never").
+func (c Config) EffectiveSyncServiceSkills() bool {
+	switch strings.ToLower(strings.TrimSpace(c.SyncServiceSkills)) {
+	case "always":
+		return true
+	case "never":
+		return false
+	default:
+		return !c.IsLarge()
+	}
 }
 
 // RepoKindInfo holds frontend/UI detection results for a repository.
@@ -264,16 +332,21 @@ func IsWorkspace(root string) bool {
 
 // MainCheckout returns the primary checkout path of the Git repo containing root.
 func MainCheckout(ctx context.Context, git core.GitRunner, root string) (string, error) {
-	raw, err := git.RunRaw(ctx, root, "worktree", "list", "--porcelain", "-z")
+	resolved := resolveClean(root)
+	// Fast path: if <root>/.git is a regular directory (primary checkout), avoid spawning git.
+	if info, err := os.Stat(filepath.Join(resolved, ".git")); err == nil && info.IsDir() {
+		return resolved, nil
+	}
+	raw, err := git.RunRaw(ctx, resolved, "worktree", "list", "--porcelain", "-z")
 	if err == nil {
 		first := strings.SplitN(raw, "\x00", 2)[0]
 		if strings.HasPrefix(first, "worktree ") {
 			return resolveClean(strings.TrimPrefix(first, "worktree ")), nil
 		}
 	}
-	top, err := git.Run(ctx, root, "rev-parse", "--show-toplevel")
+	top, err := git.Run(ctx, resolved, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return resolveClean(root), nil
+		return resolved, nil
 	}
 	return resolveClean(top), nil
 }
@@ -422,6 +495,10 @@ func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, e
 			previewTimeout = int(f)
 		}
 		hooksManaged, _ := entry["hooks_managed"].(bool)
+		domainStr, _ := entry["domain"].(string)
+		summaryStr, _ := entry["summary"].(string)
+		tags := parseStringSlice(entry["tags"])
+		dependsOn := parseStringSlice(entry["depends_on"])
 
 		repos[name] = RepoEntry{
 			Name:                name,
@@ -429,6 +506,10 @@ func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, e
 			MainPath:            mainPath,
 			DefaultBranch:       defBranch,
 			Kind:                kind,
+			Domain:              strings.TrimSpace(domainStr),
+			Summary:             strings.TrimSpace(summaryStr),
+			Tags:                tags,
+			DependsOn:           dependsOn,
 			RoutineChecks:       checks,
 			TimeoutSeconds:      timeout,
 			PreviewCommand:      previewCmd,
@@ -442,12 +523,79 @@ func LoadConfig(ctx context.Context, git core.GitRunner, root string) (Config, e
 	if v, ok := raw["default_branch"].(string); ok && strings.TrimSpace(v) != "" {
 		wsDefaultBranch = strings.TrimSpace(v)
 	}
+	mountMode, err := parseEnumField(raw, "mount_mode", []string{"auto", "eager", "lazy"})
+	if err != nil {
+		return Config{}, err
+	}
+	promptMode, err := parseEnumField(raw, "prompt_mode", []string{"auto", "full", "compact"})
+	if err != nil {
+		return Config{}, err
+	}
+	syncSkillsMode, err := parseEnumField(raw, "sync_service_skills", []string{"auto", "always", "never"})
+	if err != nil {
+		return Config{}, err
+	}
+	largeThreshold := 0
+	if v, ok := raw["large_threshold"]; ok {
+		if f, ok := v.(float64); ok && int(f) > 0 {
+			largeThreshold = int(f)
+		} else {
+			return Config{}, fmt.Errorf("Поле large_threshold в %s должно быть положительным целым числом.", ConfigName)
+		}
+	}
 	return Config{
-		ReposDir:      reposDir,
-		BaseDir:       baseDir,
-		DefaultBranch: wsDefaultBranch,
-		Repos:         repos,
+		ReposDir:          reposDir,
+		BaseDir:           baseDir,
+		DefaultBranch:     wsDefaultBranch,
+		MountMode:         mountMode,
+		PromptMode:        promptMode,
+		SyncServiceSkills: syncSkillsMode,
+		LargeThreshold:    largeThreshold,
+		Repos:             repos,
 	}, nil
+}
+
+func parseStringSlice(raw any) []string {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	seen := map[string]bool{}
+	for _, item := range arr {
+		if s, ok := item.(string); ok {
+			trimmed := strings.TrimSpace(s)
+			if trimmed != "" && !seen[trimmed] {
+				seen[trimmed] = true
+				out = append(out, trimmed)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func parseEnumField(raw map[string]any, field string, allowed []string) (string, error) {
+	v, ok := raw[field]
+	if !ok || v == nil {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("Поле %s в %s должно быть строкой (%s).", field, ConfigName, strings.Join(allowed, ", "))
+	}
+	norm := strings.ToLower(strings.TrimSpace(s))
+	if norm == "" {
+		return "", nil
+	}
+	for _, a := range allowed {
+		if norm == a {
+			return norm, nil
+		}
+	}
+	return "", fmt.Errorf("Недопустимое значение %s=%q в %s: ожидается одно из (%s).", field, s, ConfigName, strings.Join(allowed, ", "))
 }
 
 // RepoWorktreePath returns the checkout directory inside the workspace for a repo name.

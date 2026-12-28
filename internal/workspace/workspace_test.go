@@ -80,7 +80,7 @@ func TestWorkspaceRegisterSyncWorktreesScopeAndUnregister(t *testing.T) {
 		"README.md": "workspace\n",
 	})
 	apiDir := createGitRepo(t, filepath.Join(base, "api"), "main", map[string]string{
-		"ARCHITECTURE.md":                 "# API\nClean Go API service\n",
+		"ARCHITECTURE.md":                    "# API\nClean Go API service\n",
 		".agents/skills/api-deploy/SKILL.md": "# API deploy skill\n",
 	})
 	webDir := createGitRepo(t, filepath.Join(base, "web"), "develop", map[string]string{
@@ -130,15 +130,16 @@ func TestWorkspaceRegisterSyncWorktreesScopeAndUnregister(t *testing.T) {
 	_, _ = git.Run(ctx, wsDir, "add", ".")
 	_, _, _, _ = git.RunWithEnv(ctx, wsDir, []string{"AGENT_FLOW_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", "ws setup")
 
-	// Mount read-only worktrees, then promote api onto feature/demo while web stays read-only.
+	// Default mount_mode for <= 15 repos is "eager" (auto): PrepareReadonly mounts all repos cleanly.
 	mounted, err := PrepareReadonly(ctx, git, wsDir, nil)
 	if err != nil {
-		t.Fatalf("PrepareReadonly: %v", err)
+		t.Fatalf("PrepareReadonly (default eager): %v", err)
 	}
 	if len(mounted) != 2 {
-		t.Fatalf("expected 2 mounted repos, got %v", mounted)
+		t.Fatalf("expected 2 mounted repos in default auto/eager mode, got %v", mounted)
 	}
 
+	// EnsureFeatureWorktrees promotes api onto feature/demo while keeping web read-only.
 	reposState, roHeads, err := EnsureFeatureWorktrees(ctx, git, wsDir, "demo", []string{"api"}, "feature/demo", nil)
 	if err != nil {
 		t.Fatalf("EnsureFeatureWorktrees: %v", err)
@@ -154,6 +155,9 @@ func TestWorkspaceRegisterSyncWorktreesScopeAndUnregister(t *testing.T) {
 	cfg, err := LoadConfig(ctx, git, wsDir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.EffectiveMountMode() != "eager" {
+		t.Fatalf("expected default EffectiveMountMode=eager for 2 repos, got %q", cfg.EffectiveMountMode())
 	}
 	scope := NewWorkspaceRepoScope(wsDir, cfg)
 	apiWT := RepoWorktreePath(wsDir, cfg, "api")
@@ -175,13 +179,43 @@ func TestWorkspaceRegisterSyncWorktreesScopeAndUnregister(t *testing.T) {
 		t.Fatalf("unexpected readonly targets: %+v", roTargets)
 	}
 
-	// Clean up mounted worktrees and unregister api.
+	// Clean up mounted worktrees, then verify explicit mount_mode="lazy" mounts 0 repos on PrepareReadonly
+	// and allows on-demand MountReadonly.
 	removed, err := RemoveMountedWorktrees(ctx, git, wsDir, nil, false)
 	if err != nil {
 		t.Fatalf("RemoveMountedWorktrees: %v", err)
 	}
 	if len(removed) != 2 {
 		t.Fatalf("expected 2 removed worktrees, got %v", removed)
+	}
+
+	var rawCfg map[string]any
+	cfgData, _ := os.ReadFile(ConfigPath(wsDir))
+	_ = json.Unmarshal(cfgData, &rawCfg)
+	rawCfg["mount_mode"] = "lazy"
+	updatedCfg, _ := json.MarshalIndent(rawCfg, "", "  ")
+	_ = os.WriteFile(ConfigPath(wsDir), append(updatedCfg, '\n'), 0o644)
+
+	lazyMounted, err := PrepareReadonly(ctx, git, wsDir, nil)
+	if err != nil {
+		t.Fatalf("PrepareReadonly (lazy): %v", err)
+	}
+	if len(lazyMounted) != 0 {
+		t.Fatalf("expected 0 mounted repos in lazy mode, got %v", lazyMounted)
+	}
+	mountedWeb, err := MountReadonly(ctx, git, wsDir, []string{"web"}, nil)
+	if err != nil {
+		t.Fatalf("MountReadonly web: %v", err)
+	}
+	if len(mountedWeb) != 1 || mountedWeb["web"] == nil {
+		t.Fatalf("expected only web mounted, got %v", mountedWeb)
+	}
+	removedLazy, err := RemoveMountedWorktrees(ctx, git, wsDir, nil, false)
+	if err != nil {
+		t.Fatalf("RemoveMountedWorktrees (lazy): %v", err)
+	}
+	if len(removedLazy) != 1 {
+		t.Fatalf("expected 1 removed lazy worktree, got %v", removedLazy)
 	}
 	unreg, err := RemoveRepo(ctx, git, wsDir, "api", false)
 	if err != nil {
@@ -232,11 +266,11 @@ func TestMigrateSingleRepoToWorkspace(t *testing.T) {
 	managedContent := "# Managed role\n"
 	managedDigest := core.BytesDigest([]byte(managedContent))
 	srcDir := createGitRepo(t, filepath.Join(base, "billing"), "main", map[string]string{
-		"docs/agent-workflow/role-builder.md":   managedContent,
-		"docs/agent-workflow/custom-local.md":   "custom user note\n",
-		"docs/features/feat-1/spec.md":          "# Spec\n",
-		"ARCHITECTURE.md":                       "# Billing\nHandles invoices\n",
-		".agents/skills/billing-cli/SKILL.md":   "# Custom skill\n",
+		"docs/agent-workflow/role-builder.md": managedContent,
+		"docs/agent-workflow/custom-local.md": "custom user note\n",
+		"docs/features/feat-1/spec.md":        "# Spec\n",
+		"ARCHITECTURE.md":                     "# Billing\nHandles invoices\n",
+		".agents/skills/billing-cli/SKILL.md": "# Custom skill\n",
 	})
 
 	git := core.NewExecGitRunner()

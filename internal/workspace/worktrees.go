@@ -9,11 +9,39 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/alexkalmuk/ai-harness/internal/core"
 	"github.com/alexkalmuk/ai-harness/internal/guardrails"
 	"github.com/alexkalmuk/ai-harness/internal/worktree"
 )
+
+func runPool(n, limit int, fn func(i int)) {
+	if n <= 0 {
+		return
+	}
+	if limit <= 0 || limit > n {
+		limit = n
+	}
+	if limit == 1 {
+		for i := 0; i < n; i++ {
+			fn(i)
+		}
+		return
+	}
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			fn(idx)
+		}(i)
+	}
+	wg.Wait()
+}
 
 // IsGitRepo reports whether path is inside a valid Git working tree.
 func IsGitRepo(ctx context.Context, git core.GitRunner, path string) bool {
@@ -74,22 +102,105 @@ func removeGitWorktree(ctx context.Context, git core.GitRunner, repoMain, wtPath
 }
 
 // PrepareReadonly mounts detached read-only worktrees for all registered repos not yet mounted.
+// In "auto" mode (default), workspaces with <= LargeThreshold repos mount eagerly, while larger
+// workspaces use "lazy" mode (0 eager worktrees; use MountReadonly / clean-ref reads on demand).
 func PrepareReadonly(ctx context.Context, git core.GitRunner, root string, stderr io.Writer) (map[string]any, error) {
 	resolvedRoot := resolveClean(root)
 	cfg, err := LoadConfig(ctx, git, resolvedRoot)
 	if err != nil {
 		return nil, err
 	}
-	container := filepath.Join(resolvedRoot, cfg.ReposDir)
-	mounted := map[string]any{}
-
+	if cfg.EffectiveMountMode() == "lazy" {
+		return map[string]any{}, nil
+	}
 	names := make([]string, 0, len(cfg.Repos))
 	for name := range cfg.Repos {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	return mountReadonlyList(ctx, git, resolvedRoot, cfg, names, MountOptions{}, stderr, true)
+}
 
-	for _, name := range names {
+// MountOptions controls on-demand read-only mounting behavior.
+type MountOptions struct {
+	Fetch  bool
+	Remote string
+}
+
+// MountReadonly mounts detached read-only worktrees for the explicitly requested repo names.
+func MountReadonly(ctx context.Context, git core.GitRunner, root string, names []string, stderr io.Writer) (map[string]any, error) {
+	return MountReadonlyWithOptions(ctx, git, root, names, MountOptions{}, stderr)
+}
+
+// MountReadonlyWithOptions mounts detached read-only worktrees for the explicitly requested
+// repo names, optionally fetching from remote first so detached worktrees start from fresh
+// origin/<default_branch> without touching any dirty MainPath checkout.
+func MountReadonlyWithOptions(ctx context.Context, git core.GitRunner, root string, names []string, opts MountOptions, stderr io.Writer) (map[string]any, error) {
+	resolvedRoot := resolveClean(root)
+	cfg, err := LoadConfig(ctx, git, resolvedRoot)
+	if err != nil {
+		return nil, err
+	}
+	if len(names) == 0 {
+		return nil, errors.New("Укажи хотя бы один репозиторий для монтирования.")
+	}
+	if !opts.Fetch {
+		if rootCfg, err := core.LoadGateConfig(resolvedRoot); err == nil && rootCfg.EffectiveGit().FetchEnabled() {
+			opts.Fetch = true
+			if opts.Remote == "" {
+				opts.Remote = rootCfg.EffectiveGit().Remote
+			}
+		}
+	}
+	seen := map[string]bool{}
+	unique := make([]string, 0, len(names))
+	var unknown []string
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if _, ok := cfg.Repos[name]; !ok {
+			unknown = append(unknown, name)
+			continue
+		}
+		unique = append(unique, name)
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return nil, fmt.Errorf("Неизвестные репозитории: %s. Проверь %s.", strings.Join(unknown, ", "), ConfigName)
+	}
+	sort.Strings(unique)
+	return mountReadonlyList(ctx, git, resolvedRoot, cfg, unique, opts, stderr, false)
+}
+
+func mountReadonlyList(
+	ctx context.Context,
+	git core.GitRunner,
+	resolvedRoot string,
+	cfg Config,
+	names []string,
+	opts MountOptions,
+	stderr io.Writer,
+	skipUnavailable bool,
+) (map[string]any, error) {
+	container := filepath.Join(resolvedRoot, cfg.ReposDir)
+	if len(names) > 0 {
+		if err := os.MkdirAll(container, 0o755); err != nil {
+			return nil, err
+		}
+	}
+
+	type mountOutcome struct {
+		name  string
+		entry map[string]any
+		warn  string
+		err   error
+	}
+	outcomes := make([]mountOutcome, len(names))
+	runPool(len(names), DefaultWorkerConcurrency, func(i int) {
+		name := names[i]
 		info := cfg.Repos[name]
 		wtPath := filepath.Join(container, name)
 		if _, statErr := os.Stat(wtPath); statErr == nil {
@@ -102,42 +213,80 @@ func PrepareReadonly(ctx context.Context, git core.GitRunner, root string, stder
 					mode = "branch"
 					branchLabel = b
 				}
-				mounted[name] = map[string]any{
-					"path":           wtPath,
-					"branch":         branchLabel,
-					"head":           head,
-					"mode":           mode,
-					"default_branch": info.DefaultBranch,
+				outcomes[i] = mountOutcome{
+					name: name,
+					entry: map[string]any{
+						"path":           wtPath,
+						"branch":         branchLabel,
+						"head":           head,
+						"mode":           mode,
+						"default_branch": info.DefaultBranch,
+					},
 				}
 			}
-			continue
+			return
 		}
 		if !IsGitRepo(ctx, git, info.MainPath) || !hasCommits(ctx, git, info.MainPath) {
-			if stderr != nil {
-				fmt.Fprintf(stderr, "Пропускаю «%s» (%s): репозиторий недоступен или пуст.\n", name, info.MainPath)
+			if skipUnavailable {
+				outcomes[i] = mountOutcome{
+					name: name,
+					warn: fmt.Sprintf("Пропускаю «%s» (%s): репозиторий недоступен или пуст.\n", name, info.MainPath),
+				}
+			} else {
+				outcomes[i] = mountOutcome{
+					name: name,
+					err:  fmt.Errorf("Репозиторий «%s» (%s) недоступен или пуст.", name, info.MainPath),
+				}
 			}
-			continue
-		}
-		if err := os.MkdirAll(container, 0o755); err != nil {
-			return nil, err
+			return
 		}
 		startPoint := "HEAD"
-		if _, err := git.Run(ctx, info.MainPath, "rev-parse", "--verify", fmt.Sprintf("refs/heads/%s^{commit}", info.DefaultBranch)); err == nil {
-			startPoint = "refs/heads/" + info.DefaultBranch
+		if opts.Fetch {
+			remote := opts.Remote
+			if remote == "" {
+				remote = "origin"
+			}
+			if refreshed, rerr := core.RefreshBase(ctx, git, info.MainPath, remote, info.DefaultBranch, ""); rerr == nil && refreshed != "" {
+				startPoint = refreshed
+			}
+		}
+		if startPoint == "HEAD" {
+			fullRef, _ := ResolveCleanRef(ctx, git, info.MainPath, info.DefaultBranch, opts.Remote)
+			if fullRef != "" {
+				startPoint = fullRef
+			}
 		}
 		if _, err := git.Run(ctx, info.MainPath, "worktree", "add", "--quiet", "--detach", wtPath, startPoint); err != nil {
-			return nil, err
+			outcomes[i] = mountOutcome{name: name, err: err}
+			return
 		}
 		head, err := git.Run(ctx, wtPath, "rev-parse", "HEAD")
 		if err != nil {
-			return nil, err
+			outcomes[i] = mountOutcome{name: name, err: err}
+			return
 		}
-		mounted[name] = map[string]any{
-			"path":           wtPath,
-			"branch":         "HEAD",
-			"head":           head,
-			"mode":           "detached",
-			"default_branch": info.DefaultBranch,
+		outcomes[i] = mountOutcome{
+			name: name,
+			entry: map[string]any{
+				"path":           wtPath,
+				"branch":         "HEAD",
+				"head":           head,
+				"mode":           "detached",
+				"default_branch": info.DefaultBranch,
+			},
+		}
+	})
+
+	mounted := map[string]any{}
+	for _, out := range outcomes {
+		if out.warn != "" && stderr != nil {
+			fmt.Fprint(stderr, out.warn)
+		}
+		if out.err != nil {
+			return nil, out.err
+		}
+		if out.entry != nil {
+			mounted[out.name] = out.entry
 		}
 	}
 	return mounted, nil
@@ -319,15 +468,29 @@ func EnsureFeatureWorktrees(
 	for _, n := range affected {
 		affectedSet[n] = true
 	}
+	var roCandidates []string
 	for name := range cfg.Repos {
 		if affectedSet[name] {
 			continue
 		}
 		wtPath := filepath.Join(container, name)
-		if isDir(wtPath) && IsGitRepo(ctx, git, wtPath) {
+		if isDir(wtPath) {
+			roCandidates = append(roCandidates, name)
+		}
+	}
+	sort.Strings(roCandidates)
+	roResults := make([]string, len(roCandidates))
+	runPool(len(roCandidates), DefaultWorkerConcurrency, func(i int) {
+		wtPath := filepath.Join(container, roCandidates[i])
+		if IsGitRepo(ctx, git, wtPath) {
 			if head, err := git.Run(ctx, wtPath, "rev-parse", "HEAD"); err == nil {
-				readonlyHeads[name] = head
+				roResults[i] = head
 			}
+		}
+	})
+	for i, name := range roCandidates {
+		if roResults[i] != "" {
+			readonlyHeads[name] = roResults[i]
 		}
 	}
 	return reposState, readonlyHeads, nil
@@ -350,62 +513,84 @@ func RemoveMountedWorktrees(
 	if !isDir(container) {
 		return nil, nil
 	}
-	names := make([]string, 0, len(cfg.Repos))
+	var mountedNames []string
 	for name := range cfg.Repos {
-		names = append(names, name)
+		wtPath := filepath.Join(container, name)
+		if _, statErr := os.Stat(wtPath); statErr == nil {
+			mountedNames = append(mountedNames, name)
+		}
 	}
-	sort.Strings(names)
+	sort.Strings(mountedNames)
 
-	var removed []string
-	for _, name := range names {
+	type removeOutcome struct {
+		name string
+		err  error
+	}
+	outcomes := make([]removeOutcome, len(mountedNames))
+	runPool(len(mountedNames), DefaultWorkerConcurrency, func(i int) {
+		name := mountedNames[i]
 		info := cfg.Repos[name]
 		wtPath := filepath.Join(container, name)
-		if _, statErr := os.Stat(wtPath); os.IsNotExist(statErr) {
-			continue
-		}
 		if !IsGitRepo(ctx, git, wtPath) {
-			return nil, fmt.Errorf("В %s находится посторонняя папка %s. Удали её вручную.", container, name)
+			outcomes[i] = removeOutcome{err: fmt.Errorf("В %s находится посторонняя папка %s. Удали её вручную.", container, name)}
+			return
 		}
 		status, err := git.Run(ctx, wtPath, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 		if err != nil {
-			return nil, err
+			outcomes[i] = removeOutcome{err: err}
+			return
 		}
 		if status != "" {
-			return nil, fmt.Errorf("Есть несохранённые изменения в %s:\n%s", wtPath, status)
+			outcomes[i] = removeOutcome{err: fmt.Errorf("Есть несохранённые изменения в %s:\n%s", wtPath, status)}
+			return
 		}
 		remaining, err := worktree.PurgeDisposableIgnored(ctx, git, wtPath)
 		if err != nil {
-			return nil, err
+			outcomes[i] = removeOutcome{err: err}
+			return
 		}
 		if len(remaining) > 0 {
-			return nil, fmt.Errorf(
+			outcomes[i] = removeOutcome{err: fmt.Errorf(
 				"В worktree «%s» (%s) есть игнорируемые файлы (%s). Сохрани или удали их перед очисткой. Слияние уже выполнено.",
 				name, wtPath, remaining[0],
-			)
+			)}
+			return
 		}
 		curBranch := worktreeBranch(ctx, git, wtPath)
 		if err := removeGitWorktree(ctx, git, info.MainPath, wtPath, false); err != nil {
-			return nil, err
+			outcomes[i] = removeOutcome{err: err}
+			return
 		}
-		removed = append(removed, name)
 		if deleteBranches && curBranch != "" {
 			if mergedInfo, ok := mergedRepos[name]; ok {
-				if mergedInfo["merge_strategy"] == "squash" {
-					continue
-				}
-				targetBranch, _ := mergedInfo["default_branch"].(string)
-				if targetBranch == "" {
-					targetBranch = info.DefaultBranch
-				}
-				if srcSHA, _ := mergedInfo["source"].(string); srcSHA != "" {
-					if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", srcSHA, "refs/heads/"+targetBranch); err != nil {
-						return nil, err
+				if mergedInfo["merge_strategy"] != "squash" {
+					targetBranch, _ := mergedInfo["default_branch"].(string)
+					if targetBranch == "" {
+						targetBranch = info.DefaultBranch
+					}
+					if srcSHA, _ := mergedInfo["source"].(string); srcSHA != "" {
+						if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", srcSHA, "refs/heads/"+targetBranch); err != nil {
+							outcomes[i] = removeOutcome{err: err}
+							return
+						}
+					}
+					if _, err := git.Run(ctx, info.MainPath, "branch", "-d", curBranch); err != nil {
+						outcomes[i] = removeOutcome{err: err}
+						return
 					}
 				}
-				if _, err := git.Run(ctx, info.MainPath, "branch", "-d", curBranch); err != nil {
-					return nil, err
-				}
 			}
+		}
+		outcomes[i] = removeOutcome{name: name}
+	})
+
+	var removed []string
+	for _, out := range outcomes {
+		if out.err != nil {
+			return nil, out.err
+		}
+		if out.name != "" {
+			removed = append(removed, out.name)
 		}
 	}
 
@@ -442,29 +627,44 @@ func InstallWorkspaceGuardrails(ctx context.Context, git core.GitRunner, root st
 	if err != nil {
 		return nil, err
 	}
-	repoResults := map[string]any{}
 	names := make([]string, 0, len(cfg.Repos))
 	for name := range cfg.Repos {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	for _, name := range names {
+	type guardOutcome struct {
+		name string
+		res  any
+		err  error
+	}
+	outcomes := make([]guardOutcome, len(names))
+	runPool(len(names), DefaultWorkerConcurrency, func(i int) {
+		name := names[i]
 		info := cfg.Repos[name]
-		if IsGitRepo(ctx, git, info.MainPath) {
-			localGateCfg, err := core.LoadGateConfig(info.MainPath)
-			if err != nil {
-				return nil, err
-			}
-			repoGit := core.MergeGitConfig(wsGateCfg.Git, localGateCfg.Git)
-			protected := append([]string{info.DefaultBranch}, repoGit.EffectiveProtectedBranches()...)
-			res, err := guardrails.InstallWithPolicy(ctx, git, info.MainPath, repoGit.PushPolicy, protected)
-			if err != nil {
-				return nil, err
-			}
-			repoResults[name] = res
-		} else {
-			repoResults[name] = "skipped (repo not found)"
+		if !IsGitRepo(ctx, git, info.MainPath) {
+			outcomes[i] = guardOutcome{name: name, res: "skipped (repo not found)"}
+			return
 		}
+		localGateCfg, err := core.LoadGateConfig(info.MainPath)
+		if err != nil {
+			outcomes[i] = guardOutcome{name: name, err: err}
+			return
+		}
+		repoGit := core.MergeGitConfig(wsGateCfg.Git, localGateCfg.Git)
+		protected := append([]string{info.DefaultBranch}, repoGit.EffectiveProtectedBranches()...)
+		res, err := guardrails.InstallWithPolicy(ctx, git, info.MainPath, repoGit.PushPolicy, protected)
+		if err != nil {
+			outcomes[i] = guardOutcome{name: name, err: err}
+			return
+		}
+		outcomes[i] = guardOutcome{name: name, res: res}
+	})
+	repoResults := make(map[string]any, len(names))
+	for _, out := range outcomes {
+		if out.err != nil {
+			return nil, out.err
+		}
+		repoResults[out.name] = out.res
 	}
 	return map[string]any{
 		"workspace": wsRes,
