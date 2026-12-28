@@ -479,6 +479,17 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 			return nil, err
 		}
 		plan.Git["finish_mode"] = mode
+		if mode == "pr" {
+			connector, err := u.readLine("Имя коннектора публикации [github]: ")
+			if err != nil {
+				return nil, err
+			}
+			if connector == "" {
+				connector = "github"
+			}
+			plan.Git["pr"] = map[string]string{"connector": connector}
+			fmt.Fprintln(u.out, "Настройте коннектор и его токен перед FLOW finish (см. docs/connectors.md в ai-harness).")
+		}
 		policies := []choiceOption{{Value: "feature-only", Label: "Только незащищённые ветки"}, {Value: "allow", Label: "Разрешить push"}}
 		if mode != "pr" {
 			policies = append([]choiceOption{{Value: "deny", Label: "Запретить push"}}, policies...)

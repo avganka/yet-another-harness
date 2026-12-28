@@ -1,0 +1,16 @@
+{
+  "kind": "exec",
+  "description": "Check the local Teleport login status",
+  "roles": ["researcher", "planner", "builder"],
+  "permissions": {"read": true, "write": false},
+  "allow_actions": ["get_status"],
+  "command": ["/absolute/path/to/teleport-status.sh", "/absolute/path/to/.tsh"],
+  "health_command": ["/absolute/path/to/teleport-status.sh", "/absolute/path/to/.tsh"],
+  "timeout_seconds": 10,
+  "actions": {
+    "get_status": {
+      "description": "Read the current Teleport profile and certificate status",
+      "input_schema": {"type": "object", "additionalProperties": false}
+    }
+  }
+}

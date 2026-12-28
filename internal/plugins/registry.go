@@ -15,6 +15,7 @@ func RegisterAll(ctx *core.Context, fallbackReadDoc func(rel string) (string, bo
 		NewTelemetryPlugin(),
 		NewPromptCorePlugin(fallbackReadDoc),
 		NewWorkspaceContextPlugin(),
+		ExtContextPlugin{},
 		NewFrontendUIPlugin(fallbackReadDoc),
 		NewFreshContextPlugin(),
 	)
