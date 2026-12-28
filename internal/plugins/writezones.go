@@ -138,13 +138,16 @@ func CheckWriteZones(
 			return err
 		}
 
-		// Verify all target repos in parallel.
+		// Verify all target repos in parallel (bounded concurrency).
 		errs := make([]error, len(targets))
+		sem := make(chan struct{}, 8)
 		var wg sync.WaitGroup
 		for i, t := range targets {
 			wg.Add(1)
+			sem <- struct{}{}
 			go func(idx int, target core.RepoTarget) {
 				defer wg.Done()
+				defer func() { <-sem }()
 				head, err := git.Run(ctx, target.Path, "rev-parse", "HEAD")
 				if err != nil {
 					errs[idx] = err
@@ -216,11 +219,14 @@ func checkReadonlyParallel(ctx context.Context, git core.GitRunner, targets []co
 		return nil
 	}
 	errs := make([]error, len(targets))
+	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for i, ro := range targets {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(idx int, target core.ReadonlyTarget) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			info, err := os.Stat(target.Path)
 			if err != nil || !info.IsDir() {
 				return

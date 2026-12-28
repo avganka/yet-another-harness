@@ -46,9 +46,11 @@ description: "Перенос старого Python/Orca workflow или собс
 
 Если при анализе выявлен multi-repo (отдельный контейнер над несколькими Git-репозиториями, даже без `workspace.json` и флага `--workspace`):
 - **не проси пользователя перезапускать команду** — оставайся в текущем чате, сам пересчитай план командой `agent-flow migrate --plan [target] [--from source] --workspace` (получишь профиль `full` и актуальный `FINGERPRINT`) и после подтверждения применяй с `--apply FINGERPRINT --workspace`;
-- инициализируй `workspace.json` (`agent-flow workspace init`) и по согласованию зарегистрируй все сервисные репозитории (`agent-flow workspace register <путь> --name <имя> --default-branch <ветка> [--kind frontend|backend]`);
-- выполни `agent-flow workspace sync`, чтобы собрать `docs/workspace-services.md` и синхронизировать сервисные скиллы;
-- для каждого сервиса отдельно проверь его правила через `agent-flow migrate <путь> --config-only` и при согласовании донастрой локальные `ARCHITECTURE.md`, `.agent-flow.json` (`routine_checks`, `preview_*`) и `DESIGN.md` (для фронта); ядро харнесса и общие `hooks` оставь в корне workspace. Не запускай `workspace migrate` для обновления версии.
+- инициализируй `workspace.json` (`agent-flow workspace init`) и по согласованию зарегистрируй сервисные репозитории:
+  - при ≤15 сервисах — через `agent-flow workspace register <путь> --name <имя> --default-branch <ветка> [--kind frontend|backend]`;
+  - при >15 сервисах (крупный workspace, 20–100+ репо) — **пакетно** через `agent-flow workspace register --from-dir <папка> [--domain <домен>] [--with-hooks]` (один общий `sync` в конце, автоиндекс сам определит языки, UI-стек, `DESIGN.md` и контракты `openapi`/`proto`/`graphql`);
+- выполни `agent-flow workspace sync` (при >15 сервисах автоматически включаются `mount_mode: lazy`, `prompt_mode: compact`, компактная таблица `docs/workspace-services.md` и отключается копирование скиллов сервисов в корень; при необходимости проставь `domain` и `depends_on` в `workspace.json`);
+- **при ≤15 сервисах** отдельно проверь правила каждого сервиса через `agent-flow migrate <путь> --config-only` и по согласованию донастрой локальные `ARCHITECTURE.md`, `.agent-flow.json` (`routine_checks`, `preview_*`) и `DESIGN.md` (для фронта); **при >15 сервисах НЕ обходи и не переписывай все десятки/сотни сервисов подряд** — настрой корень workspace (`AGENTS.md`, общие `hooks`, `git`-политику, `workspace.json` с доменами) и точечно проверь только ключевые/указанные пользователем сервисы (остальные будут читаться на лету через `workspace find`/`grep`/`read`/`info`). Ядро харнесса и общие `hooks` оставь в корне workspace. Не запускай `workspace migrate` для обновления версии.
 
 Не редактируй управляемые файлы `docs/agent-workflow` и штатные скиллы. Если имя занято, вынеси проектные отличия под новым именем и подключи их явно. Не подделывай `installed-files.txt`.
 

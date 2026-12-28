@@ -208,6 +208,15 @@ esac
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", base+string(os.PathListSeparator)+os.Getenv("PATH"))
+		// PR mode must succeed even when MainPath checkouts are on another branch with dirty edits!
+		if _, err := git.Run(ctx, apiMain, "checkout", "-b", "wip/local-work"); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(apiMain, "dirty-wip.txt"), []byte("wip\n"), 0o644)
+		if _, err := git.Run(ctx, wsMain, "checkout", "-b", "wip/ws-local"); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(wsMain, "dirty-ws.txt"), []byte("wip\n"), 0o644)
 	}
 	// Now finish-plan + finish + cleanup succeed!
 	out.Reset()

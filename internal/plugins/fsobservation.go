@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/alexkalmuk/ai-harness/internal/core"
+	"github.com/alexkalmuk/ai-harness/internal/workspace"
 )
 
 const FSObservationHeading = "Проверенные файлы и контракты"
@@ -33,7 +34,7 @@ func (p *FSObservationPlugin) Apply(ctx *core.Context) error {
 	return nil
 }
 
-func (p *FSObservationPlugin) validate(_ context.Context, hctx *core.Context, ev *core.TransitionEvent) error {
+func (p *FSObservationPlugin) validate(ctx context.Context, hctx *core.Context, ev *core.TransitionEvent) error {
 	if ev.FromStage == "reviewing" {
 		return nil
 	}
@@ -85,6 +86,15 @@ func (p *FSObservationPlugin) validate(_ context.Context, hctx *core.Context, ev
 	for _, t := range targets {
 		targetByName[t.Name] = t
 	}
+	// In lazy/large multi-repo workspaces, Builder may also inspect read-only
+	// contracts from non-affected repos directly via clean refs (`workspace read`).
+	var wsCfg *workspace.Config
+	remote := hctx.Config.EffectiveGit().Remote
+	if hctx.Scope.IsWorkspace() {
+		if cfg, err := workspace.LoadConfig(ctx, hctx.Git, hctx.Root); err == nil {
+			wsCfg = &cfg
+		}
+	}
 
 	coveredRepos := map[string]bool{}
 	var missing []string
@@ -95,7 +105,7 @@ func (p *FSObservationPlugin) validate(_ context.Context, hctx *core.Context, ev
 		if cleaned == "" {
 			continue
 		}
-		if resolvedRepo, ok := resolveObservedPath(hctx.Root, cleaned, targets, targetByName); ok {
+		if resolvedRepo, ok := resolveObservedPath(ctx, hctx.Git, hctx.Root, cleaned, targets, targetByName, wsCfg, remote); ok {
 			validCount++
 			if resolvedRepo != "" {
 				coveredRepos[resolvedRepo] = true
@@ -166,7 +176,7 @@ func cleanObservedPath(raw string) string {
 	return strings.TrimSpace(s)
 }
 
-func resolveObservedPath(root, rel string, targets []core.RepoTarget, byName map[string]core.RepoTarget) (string, bool) {
+func resolveObservedPath(ctx context.Context, git core.GitRunner, root, rel string, targets []core.RepoTarget, byName map[string]core.RepoTarget, wsCfg *workspace.Config, remote string) (string, bool) {
 	// Reject absolute paths outright (must be relative to workspace or target repo).
 	if filepath.IsAbs(rel) {
 		return "", false
@@ -176,12 +186,23 @@ func resolveObservedPath(root, rel string, targets []core.RepoTarget, byName map
 	if idx := strings.Index(rel, ":"); idx > 0 {
 		repoName := rel[:idx]
 		subPath := strings.TrimLeft(rel[idx+1:], "/")
-		if target, ok := byName[repoName]; ok && subPath != "" {
-			full := filepath.Join(target.Path, filepath.FromSlash(subPath))
-			if core.IsContainedPath(target.Path, full) && isRegularFile(full) {
-				return target.Name, true
+		if subPath != "" {
+			if target, ok := byName[repoName]; ok {
+				full := filepath.Join(target.Path, filepath.FromSlash(subPath))
+				if core.IsContainedPath(target.Path, full) && isRegularFile(full) {
+					return target.Name, true
+				}
+				return "", false
 			}
-			return "", false
+			if wsCfg != nil {
+				if _, ok := wsCfg.Repos[repoName]; ok {
+					// Validate against mounted worktree or clean default/remote ref (ignoring dirty MainPath).
+					if workspace.FileExistsInCleanRef(ctx, git, root, *wsCfg, repoName, subPath, remote) {
+						return "", true
+					}
+					return "", false
+				}
+			}
 		}
 	}
 

@@ -112,6 +112,20 @@ func Plan(ctx context.Context, hctx *core.Context, slug string, state *core.Flow
 	return plan, nil
 }
 
+func requireCleanDefaultCheckout(ctx context.Context, git core.GitRunner, checkoutPath, defaultBranch, label string) error {
+	curBranch, err := git.Run(ctx, checkoutPath, "branch", "--show-current")
+	if err != nil {
+		return err
+	}
+	if curBranch != defaultBranch {
+		if label == "" {
+			return fmt.Errorf("В основном checkout должна быть открыта %s.", defaultBranch)
+		}
+		return fmt.Errorf("В основном checkout %s должна быть открыта ветка %s.", label, defaultBranch)
+	}
+	return checkClean(ctx, git, checkoutPath)
+}
+
 func planSingle(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (map[string]any, error) {
 	root := resolveClean(hctx.Root)
 	git := hctx.Git
@@ -123,18 +137,15 @@ func planSingle(ctx context.Context, hctx *core.Context, slug string, state *cor
 	if err != nil {
 		return nil, err
 	}
-	if branch == "" || branch == hctx.Scope.DefaultBranch() || hctx.Config.EffectiveGit().Protected(branch) || mainPath == root {
+	defaultBranch := hctx.Scope.DefaultBranch()
+	finishMode := hctx.Config.EffectiveGit().FinishMode
+	if branch == "" || branch == defaultBranch || hctx.Config.EffectiveGit().Protected(branch) || mainPath == root {
 		return nil, errors.New("Завершение доступно только из отдельного worktree фичи.")
 	}
-	mainBranch, err := git.Run(ctx, mainPath, "branch", "--show-current")
-	if err != nil {
-		return nil, err
-	}
-	if mainBranch != hctx.Scope.DefaultBranch() {
-		return nil, fmt.Errorf("В основном checkout должна быть открыта %s.", hctx.Scope.DefaultBranch())
-	}
-	if err := checkClean(ctx, git, mainPath); err != nil {
-		return nil, err
+	if finishMode == "local-merge" {
+		if err := requireCleanDefaultCheckout(ctx, git, mainPath, defaultBranch, ""); err != nil {
+			return nil, err
+		}
 	}
 	rootCommon, err := core.GitCommonDir(ctx, git, root)
 	if err != nil {
@@ -169,7 +180,7 @@ func planSingle(ctx context.Context, hctx *core.Context, slug string, state *cor
 	if err != nil {
 		return nil, err
 	}
-	target, err := planTarget(ctx, hctx, mainPath, mainBranch, hctx.Config.EffectiveGit(), true)
+	target, err := planTarget(ctx, hctx, mainPath, defaultBranch, hctx.Config.EffectiveGit(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +239,7 @@ func planSingle(ctx context.Context, hctx *core.Context, slug string, state *cor
 	changes, _ := git.Run(ctx, root, "diff", "--stat", target+"..."+source)
 
 	return map[string]any{
-		"branch": branch, "default_branch": mainBranch,
+		"branch": branch, "default_branch": defaultBranch,
 		"worktree":     root,
 		"main_path":    mainPath,
 		"main":         target,
@@ -258,18 +269,14 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 	if err != nil {
 		return nil, err
 	}
+	finishMode := hctx.Config.EffectiveGit().FinishMode
 	if branch == "" || hctx.Config.EffectiveGit().Protected(branch) || branch == defaultBranch || mainPath == root {
 		return nil, errors.New("Завершение доступно только из отдельного worktree фичи.")
 	}
-	mainBranch, err := git.Run(ctx, mainPath, "branch", "--show-current")
-	if err != nil {
-		return nil, err
-	}
-	if mainBranch != defaultBranch {
-		return nil, fmt.Errorf("В основном checkout workspace должна быть открыта ветка %s.", defaultBranch)
-	}
-	if err := checkClean(ctx, git, mainPath); err != nil {
-		return nil, err
+	if finishMode == "local-merge" {
+		if err := requireCleanDefaultCheckout(ctx, git, mainPath, defaultBranch, "workspace"); err != nil {
+			return nil, err
+		}
 	}
 	rootCommon, err := core.GitCommonDir(ctx, git, root)
 	if err != nil {
@@ -305,7 +312,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 		return nil, err
 	}
 	_, rootAffected := state.Repos[workspace.WorkspaceRepoName]
-	target, err := planTarget(ctx, hctx, mainPath, mainBranch, hctx.Config.EffectiveGit(), rootAffected)
+	target, err := planTarget(ctx, hctx, mainPath, defaultBranch, hctx.Config.EffectiveGit(), rootAffected)
 	if err != nil {
 		return nil, err
 	}
@@ -415,18 +422,12 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 			repoWT := workspace.RepoWorktreePath(root, cfg, repoName)
 			repoDefault := info.DefaultBranch
 
-			mb, err := git.Run(ctx, repoMain, "branch", "--show-current")
-			if err != nil {
-				childErrs[idx] = err
-				return
-			}
-			if mb != repoDefault {
-				childErrs[idx] = fmt.Errorf("В основном checkout «%s» (%s) должна быть открыта ветка %s.", repoName, repoMain, repoDefault)
-				return
-			}
-			if err := checkClean(ctx, git, repoMain); err != nil {
-				childErrs[idx] = err
-				return
+			if finishMode == "local-merge" {
+				label := fmt.Sprintf("«%s» (%s)", repoName, repoMain)
+				if err := requireCleanDefaultCheckout(ctx, git, repoMain, repoDefault, label); err != nil {
+					childErrs[idx] = err
+					return
+				}
 			}
 			wb, err := git.Run(ctx, repoWT, "branch", "--show-current")
 			if err != nil {
