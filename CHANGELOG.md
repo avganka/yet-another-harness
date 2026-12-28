@@ -5,6 +5,43 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+Доменные паки, учёт токенов и кэша (`yah usage`), расширенная автодетекция при миграции, единый источник `default_branch` и отказ от зашитых моделей по умолчанию.
+
+### Добавлено
+
+- **Доменные паки (`--pack` / `.yah.json` → `"packs"`):**
+  - Встроенные паки `backend`, `frontend`, `ios`, `android`, `devops` в `//go:embed` без лишних файлов в целевых проектах; локальное переопределение и пользовательские паки через `docs/agent-workflow/packs/<name>.md`.
+  - Порядок разрешения: явный `--pack` (сохраняется в `FlowState` и объединяется с паками затронутых сервисов в multi-repo) → `"packs"` в `.yah.json` → автодетекция по маркерам репозитория; при `"packs": []` работают чистые базовые роли без лишнего контекста.
+  - Каждая роль получает только свою компактную секцию пака в кэшируемом `PromptStatic` (сохраняется Prefix Prompt Cache).
+- **Учёт токенов и эффективности кэша (`yah usage`):**
+  - Новая команда `yah usage [<slug>] [--all] [--worktree <path>] [--json]` — статистика по uncached input, `cache_read`, `cache_write`, output, reasoning и проценту попадания в кэш.
+  - Сбор метрик из Antigravity (транскрипты Orca), Codex, Claude Code, OpenCode и JSON-выводов headless-диспатчей.
+  - Автоматические снимки потребления в `yah-metrics.jsonl` на вехах (`accepted`, `limit`, `blocked`, `merged`) с фолбэком после удаления worktree.
+- **Расширенная автодетекция `yah migrate` и инструменты конфигурации:**
+  - Статическая детекция стека, языков и пакетного менеджера, allowlist-синтез быстрых `routine_checks` и параметров `preview`, определение GitFlow-политик (ветки, провайдер remote, защищённые ветки из CI, конвенции коммитов и тикетов) без запуска `git`, перенос `role_models` из legacy `feature_role.py`, поиск кастомных паков, коннекторов, подсказок для `.worktreeinclude` и формирование чеклиста `agent_analyze`.
+  - Новая команда `yah config schema` (псевдоним `yah config defaults`) для вывода полной схемы `.yah.json`, значений по умолчанию и допустимых enum-значений.
+  - Флаг `-y` / `--yes` / `--non-interactive` для `yah install` и единообразная поддержка `-h` / `--help` во всех подкомандах CLI.
+
+### Изменено
+
+- **Удалены зашитые модели по умолчанию (`DefaultModels`):**
+  - Убраны хардкод-списки моделей и статические фолбэки провайдеров; для Orca модели ролей теперь задаются явно в `.yah.json` (`role_models`), а `yah models` опирается на живое обнаружение установленных провайдеров.
+  - Мастер `yah setup` для Orca по умолчанию предлагает настроить `role_models` и поддерживает добавление нескольких моделей на роль для квотного фолбэка.
+- **Единый источник `default_branch`:**
+  - `git.default_branch` в `.yah.json` стал единым источником правды как в single-repo, так и в multi-repo (с наследованием из корневого `.yah.json` и переопределением в `<service>/.yah.json`). Поле `default_branch` в `workspace.json` сохранено только как фолбэк для совместимости, а `yah workspace register` больше не дублирует совпадающую ветку.
+- **Рефакторинг плагинов и ролей:**
+  - Встроенный плагин `frontendui` заменён на универсальный `PacksPlugin`.
+  - Уточнена граница между Оркестратором и `Researcher` в инструкциях и скиллах (глубокие исследования вынесены в `Researcher` с обязательным отчётом в `docs/research/<slug>.md`).
+- **Обновление legacy git-хуков:**
+  - `yah gates install-hooks` и удаление хуков теперь распознают и безопасно мигрируют старые управляемые маркеры `# orca-git-guardrail` и `# agent-flow-git-guardrail`.
+
+### Исправлено
+
+- Устранён `SIGPIPE` при `set -o pipefail` в `install.sh` (парсинг JSON переведён на однопроцессный `awk`) и добавлен `-UseBasicParsing` в `install.ps1` для совместимости с Windows PowerShell.
+- В ошибках валидации enum-полей секции `git` в `.yah.json` теперь указываются имя поля и список допустимых значений; допустимые значения синхронизированы в скиллах `migrate` и `project-init`.
+
 ## [0.1.0] - 2026-12-28
 
 Первый публичный релиз **Yet Another Harness (`yah`)** с готовыми бинарниками для macOS, Linux и Windows.
@@ -27,5 +64,6 @@
   - GitFlow (`FLOW sync`, `FLOW finish`), role-aware bash git-гардрейлы, `EditGuard`, `FLOW dismiss`, `.worktreeinclude` и `yah dump` с маскированием секретов (`core.Redact`).
   - Интерактивный мастер `yah setup` и помощник по миграции `yah migrate`.
 
-[Unreleased]: https://github.com/avganka/yet-another-harness/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/avganka/yet-another-harness/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/avganka/yet-another-harness/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/avganka/yet-another-harness/releases/tag/v0.1.0
