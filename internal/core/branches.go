@@ -36,7 +36,22 @@ func (b BranchConfig) Pattern(key string) string {
 	return (GitConfig{BranchTemplate: b.Name(key)}).RenderBranchName("*", "*")
 }
 
-func (b BranchConfig) Matches(key, branch string) bool { return matches(b.Pattern(key), branch) }
+// Include the separator-free form when the ticket is optional.
+func (b BranchConfig) Patterns(key string) []string {
+	patterns := []string{b.Pattern(key)}
+	if b.Into != "" && strings.Contains(b.Branch, "{ticket}") {
+		patterns = append(patterns, (GitConfig{BranchTemplate: b.Branch}).RenderBranchName("*", ""))
+	}
+	return patterns
+}
+func (b BranchConfig) Matches(key, branch string) bool {
+	for _, pattern := range b.Patterns(key) {
+		if matches(pattern, branch) {
+			return true
+		}
+	}
+	return false
+}
 
 func (b BranchConfig) IsProtected() bool {
 	if b.Protected != nil {

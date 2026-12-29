@@ -151,6 +151,7 @@ func FindFeature(ctx context.Context, orca core.OrcaClient, root, repo, branch s
 
 // PrepareOptions configures feature worktree discovery/creation.
 type PrepareOptions struct {
+	TargetBranch      string
 	Repository        string
 	Slug              string
 	Ticket            string
@@ -202,8 +203,12 @@ func Prepare(ctx context.Context, git core.GitRunner, orca core.OrcaClient, opts
 			defaultBranch = db
 		}
 	}
-	if branch == "main" || branch == defaultBranch {
-		return nil, fmt.Errorf("Для фичи нужна отдельная ветка. В %s пишет только подтверждённый FLOW finish.", defaultBranch)
+	target := opts.TargetBranch
+	if target == "" {
+		target = defaultBranch
+	}
+	if branch == "main" || branch == target || branch == defaultBranch {
+		return nil, fmt.Errorf("Для фичи нужна отдельная ветка. В %s пишет только подтверждённый FLOW finish.", target)
 	}
 
 	showRes, err := orca.JSON(ctx, root, "worktree", "show", "--worktree", "path:"+root)
@@ -223,11 +228,11 @@ func Prepare(ctx context.Context, git core.GitRunner, orca core.OrcaClient, opts
 	}
 	created := wt == nil
 	if created {
-		if !opts.FetchBeforeBranch && opts.Base == "" && opts.DefaultBranchFn != nil && !opts.Existing {
-			opts.Base = "refs/heads/" + defaultBranch
+		if !opts.FetchBeforeBranch && opts.Base == "" && (opts.DefaultBranchFn != nil || opts.TargetBranch != "") && !opts.Existing {
+			opts.Base = core.CachedBase(ctx, git, root, opts.Remote, target)
 		}
 		if opts.FetchBeforeBranch && !opts.Existing {
-			opts.Base, err = core.RefreshBase(ctx, git, root, opts.Remote, defaultBranch, opts.Base)
+			opts.Base, err = core.RefreshBase(ctx, git, root, opts.Remote, target, opts.Base)
 			if err != nil {
 				return nil, err
 			}

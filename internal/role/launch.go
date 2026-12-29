@@ -630,9 +630,6 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 	}
 	g := cfg.EffectiveGit().ForTask(opts.Selection.WorkType)
 	defaultBranchFn := func(r string) (string, error) {
-		if opts.Selection.TargetBranch != "" {
-			return opts.Selection.TargetBranch, nil
-		}
 		if workspace.IsWorkspace(r) {
 			cfg, err := workspace.LoadConfig(ctx, git, r)
 			if err == nil {
@@ -681,6 +678,7 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 			Branch:            opts.Branch,
 			Ticket:            opts.Ticket,
 			BranchTemplate:    g.BranchTemplate,
+			TargetBranch:      opts.Selection.TargetBranch,
 			FetchBeforeBranch: g.FetchEnabled(),
 			Remote:            g.Remote,
 			Base:              opts.Base,
@@ -735,22 +733,11 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 			}, nil
 		}
 		return worktree.Prepare(ctx, git, orca, worktree.PrepareOptions{
-			Repository: root,
-			Slug:       "research-" + opts.Slug,
-			Branch:     "research/" + opts.Slug,
-			Base:       opts.Base,
-			DefaultBranchFn: func(r string) (string, error) {
-				if opts.Selection.TargetBranch != "" {
-					return opts.Selection.TargetBranch, nil
-				}
-				if workspace.IsWorkspace(r) {
-					cfg, err := workspace.LoadConfig(ctx, git, r)
-					if err == nil {
-						return cfg.DefaultBranch, nil
-					}
-				}
-				return g.DefaultBranch, nil
-			},
+			Repository:      root,
+			Slug:            "research-" + opts.Slug,
+			Branch:          "research/" + opts.Slug,
+			Base:            opts.Base,
+			DefaultBranchFn: defaultBranchFn,
 			PrepareReadonly: func(wsPath string) (map[string]any, error) {
 				return workspace.PrepareReadonly(ctx, git, wsPath, nil)
 			},
@@ -763,22 +750,12 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 		Branch:            opts.Branch,
 		Ticket:            opts.Ticket,
 		BranchTemplate:    g.BranchTemplate,
+		TargetBranch:      opts.Selection.TargetBranch,
 		FetchBeforeBranch: g.FetchEnabled(),
 		Remote:            g.Remote,
 		Base:              opts.Base,
 		Existing:          dispatched,
-		DefaultBranchFn: func(r string) (string, error) {
-			if opts.Selection.TargetBranch != "" {
-				return opts.Selection.TargetBranch, nil
-			}
-			if workspace.IsWorkspace(r) {
-				cfg, err := workspace.LoadConfig(ctx, git, r)
-				if err == nil {
-					return cfg.DefaultBranch, nil
-				}
-			}
-			return g.DefaultBranch, nil
-		},
+		DefaultBranchFn:   defaultBranchFn,
 		PrepareReadonly: func(wsPath string) (map[string]any, error) {
 			return workspace.PrepareReadonly(ctx, git, wsPath, nil)
 		},

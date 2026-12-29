@@ -713,7 +713,7 @@ func handleDispatch(
 				if rs, ok := state.Repos[t.Name]; ok {
 					target = rs.Target()
 				}
-				ref := "refs/heads/" + target
+				var ref string
 				g := hctx.Config.EffectiveGit()
 				if !t.IsWorkspaceRoot {
 					local, e := core.LoadGateConfig(t.MainPath)
@@ -722,7 +722,9 @@ func handleDispatch(
 					}
 					g = core.MergeGitConfig(hctx.Config.Git, local.Git)
 				}
-				if g.FetchEnabled() {
+				if !g.FetchEnabled() {
+					ref = core.CachedBase(ctx, hctx.Git, t.Path, g.Remote, target)
+				} else {
 					ref, err = core.RefreshBase(ctx, hctx.Git, t.Path, g.Remote, target, "")
 					if err != nil {
 						return nil, err

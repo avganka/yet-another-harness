@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-
 	"strings"
 )
 
@@ -20,7 +19,7 @@ func RefreshBase(ctx context.Context, git GitRunner, root, remote, branch, expli
 		if explicit != "" {
 			return explicit, nil
 		}
-		return "refs/heads/" + branch, nil
+		return CachedBase(ctx, git, root, remote, branch), nil
 	}
 	if !strings.Contains("\n"+remotes+"\n", "\n"+remote+"\n") {
 		return "", fmt.Errorf("нет remote %s", remote)
@@ -82,4 +81,20 @@ func RememberTicket(ctx context.Context, store StateStore, root, slug, ticket st
 		s.Ticket = ticket
 		return save(s.EffectiveStage())
 	})
+}
+
+// CachedBase avoids network access. Prefer a local branch even if its tracking ref is newer.
+func CachedBase(ctx context.Context, git GitRunner, root, remote, branch string) string {
+	local := "refs/heads/" + branch
+	if _, err := git.Run(ctx, root, "rev-parse", "--verify", local+"^{commit}"); err == nil {
+		return local
+	}
+	if remote == "" {
+		remote = "origin"
+	}
+	tracking := "refs/remotes/" + remote + "/" + branch
+	if _, err := git.Run(ctx, root, "rev-parse", "--verify", tracking+"^{commit}"); err == nil {
+		return tracking
+	}
+	return local
 }

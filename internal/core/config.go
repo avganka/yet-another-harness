@@ -222,7 +222,7 @@ func (g GitConfig) EffectiveProtectedBranches() []string {
 	for _, k := range g.BranchKeys() {
 		b := g.Branches[k]
 		if b.IsProtected() {
-			patterns = append(patterns, b.Pattern(k))
+			patterns = append(patterns, b.Patterns(k)...)
 		} else if b.Pattern(k) == norm.DefaultBranch {
 			patterns[0] = ""
 		}
@@ -299,7 +299,10 @@ func (g GitConfig) RenderBranchName(slug, ticket string) string {
 	norm := g.Normalized()
 	tmpl := norm.BranchTemplate
 	if tmpl == "" {
-		tmpl = "feature/{slug}"
+		tmpl = norm.Branches[norm.DefaultType()].Branch
+		if tmpl == "" {
+			tmpl = "feature/{slug}"
+		}
 	}
 	t := strings.TrimSpace(ticket)
 	out := strings.ReplaceAll(tmpl, "{slug}", slug)

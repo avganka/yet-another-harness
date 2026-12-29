@@ -664,14 +664,12 @@ func cmdWorktree(ctx context.Context, args []string) error {
 		Branch:            branchName,
 		Ticket:            ticket,
 		BranchTemplate:    g.BranchTemplate,
+		TargetBranch:      sel.TargetBranch,
 		FetchBeforeBranch: g.FetchEnabled(),
 		Remote:            g.Remote,
 		Existing:          existing,
 		Activate:          activate,
 		DefaultBranchFn: func(r string) (string, error) {
-			if sel.TargetBranch != "" {
-				return sel.TargetBranch, nil
-			}
 			if workspace.IsWorkspace(r) {
 				cfg, err := workspace.LoadConfig(ctx, git, r)
 				if err == nil {

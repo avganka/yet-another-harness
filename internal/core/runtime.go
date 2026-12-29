@@ -41,6 +41,7 @@ func (w WorktreeInfo) ToMap() map[string]any {
 
 // WorktreeRequest configures finding or creating a feature worktree via Runtime.
 type WorktreeRequest struct {
+	TargetBranch      string
 	Repository        string
 	Slug              string
 	Ticket            string

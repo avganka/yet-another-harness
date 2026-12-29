@@ -382,7 +382,7 @@ func EnsureTaskWorktrees(ctx context.Context, git core.GitRunner, root, slug str
 				key = g.DefaultType()
 			}
 			target = state.RepoTargets[name]
-			if target == "" && (localCfg.Git == nil || localCfg.Git.Branches == nil) && rootCfg.EffectiveGit().DefaultType() != "" {
+			if target == "" && (localCfg.Git == nil || localCfg.Git.Branches == nil) && g.DefaultType() != "" {
 				target = state.TargetBranch
 			}
 			key, target, err = g.ResolveTask(ctx, git, repoMain, key, target)
@@ -407,6 +407,9 @@ func EnsureTaskWorktrees(ctx context.Context, git core.GitRunner, root, slug str
 		}
 		branch := serviceBranch
 		startRef := "refs/heads/" + baseBranch
+		if !hasPrev && !g.FetchEnabled() {
+			startRef = core.CachedBase(ctx, git, repoMain, g.Remote, baseBranch)
+		}
 		if !hasPrev && g.FetchEnabled() {
 			startRef, err = core.RefreshBase(ctx, git, repoMain, g.Remote, baseBranch, "")
 			if err != nil {

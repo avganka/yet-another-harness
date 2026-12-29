@@ -271,11 +271,13 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
 			if b.Push != rule {
 				continue
 			}
-			pattern := bashGlobExpr("refs/heads/" + b.Pattern(key))
-			if rule == "deny" {
-				fmt.Fprintf(&script, "  if [[ $remote_ref == %s || $local_ref == %s ]]; then deny; fi\n", pattern, pattern)
-			} else {
-				fmt.Fprintf(&script, "  if [[ $remote_ref == %s ]]; then continue; fi\n", pattern)
+			for _, glob := range b.Patterns(key) {
+				pattern := bashGlobExpr("refs/heads/" + glob)
+				if rule == "deny" {
+					fmt.Fprintf(&script, "  if [[ $remote_ref == %s || $local_ref == %s ]]; then deny; fi\n", pattern, pattern)
+				} else {
+					fmt.Fprintf(&script, "  if [[ $remote_ref == %s ]]; then continue; fi\n", pattern)
+				}
 			}
 		}
 	}
