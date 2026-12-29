@@ -16,7 +16,9 @@
 ## Структура пакетов
 
 ```text
-cmd/yah/          # CLI-роутер и Composition Root
+cmd/
+├── yah/                # CLI-роутер и Composition Root
+└── buildversion/       # Расчёт локальной RC/dev версии из Git для install.sh и install.ps1
 internal/
 ├── architecture_test.go # AST-проверка границ слоёв и запрета прямого exec.Command("git")
 ├── core/               # DI-контейнер (Context), Runtime/Capabilities, HookBus, Plugin, RepoScope, GitRunner, OrcaClient, StateStore, GateConfig, Redact

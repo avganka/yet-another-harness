@@ -770,4 +770,18 @@ func TestMigrationSuggestsGitFlowPreset(t *testing.T) {
 			t.Fatal(err, cfg)
 		}
 	}
+
+	// Workspace with plain `main` root still surfaces preset hint from child service branches.
+	wsRoot := initGitProject(t, t.TempDir())
+	svcDir := initGitProject(t, t.TempDir())
+	git := core.NewExecGitRunner()
+	for _, b := range []string{"develop", "release/v1"} {
+		if _, err := git.Run(t.Context(), svcDir, "branch", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, wsSignals := detectGitPolicy(wsRoot, true, []string{svcDir}, nil)
+	if !strings.Contains(strings.Join(wsSignals, " "), "--git-flow gitflow") {
+		t.Fatalf("expected workspace signals to include child service preset hint, got %v", wsSignals)
+	}
 }

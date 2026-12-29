@@ -25,6 +25,14 @@ func TestSourceVersions(t *testing.T) {
 	if got := version(dir); got != "v0.2.0" {
 		t.Fatal(got)
 	}
+	tagDirty := filepath.Join(dir, "dirty-on-tag")
+	if err := os.WriteFile(tagDirty, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := version(dir); got != "v0.2.0-dirty" {
+		t.Fatalf("expected v0.2.0-dirty on dirty tagged worktree, got %q", got)
+	}
+	_ = os.Remove(tagDirty)
 	run("checkout", "-b", "release/v0.3.0")
 	run("commit", "--allow-empty", "-m", "next")
 	sha := run("rev-parse", "--short", "HEAD")

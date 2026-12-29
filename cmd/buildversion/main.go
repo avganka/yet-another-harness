@@ -21,8 +21,12 @@ func version(root string) string {
 	if sha == "" {
 		return "dev"
 	}
+	dirty := ""
+	if read("status", "--porcelain") != "" {
+		dirty = "-dirty"
+	}
 	if tag := read("describe", "--tags", "--exact-match"); tag != "" {
-		return tag
+		return tag + dirty
 	}
 	base := read("describe", "--tags", "--abbrev=0")
 	revision := "HEAD"
@@ -38,10 +42,6 @@ func version(root string) string {
 		}
 	}
 	n := read("rev-list", "--count", revision)
-	dirty := ""
-	if read("status", "--porcelain") != "" {
-		dirty = "-dirty"
-	}
 	if m := releaseBranch.FindStringSubmatch(read("branch", "--show-current")); m != nil {
 		return "v" + m[1] + "-rc." + n + "+g" + sha + dirty
 	}

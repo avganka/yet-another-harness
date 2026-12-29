@@ -201,12 +201,25 @@ func TestGitPolicyInheritance(t *testing.T) {
 }
 
 func TestCompactGitGraphPrompts(t *testing.T) {
-	cfg := core.GateConfig{Git: &core.GitConfig{Branches: map[string]core.BranchConfig{"feature": {Branch: "feature/{slug}", Into: "release"}, "release": {Branch: "release/v*"}}}}
+	cfg := core.GateConfig{Git: &core.GitConfig{
+		RequireTicketInCommit: true,
+		Branches:              map[string]core.BranchConfig{"feature": {Branch: "feature/{slug}", Into: "release"}, "release": {Branch: "release/v*"}},
+	}}
 	h := core.NewContext(t.TempDir(), nil, nil, nil, nil, cfg)
 	if err := h.Register(plugins.NewGitPolicyPlugin()); err != nil {
 		t.Fatal(err)
 	}
-	for role, want := range map[string]string{"researcher": "", "reviewer": "feature/x → release/v3", "planner": "work_type=feature target_branch=release/v3", "builder": "feature/x. Без прямых коммитов и push в защищённые ветки."} {
+	wantStatic := map[string]string{
+		"planner": "feature → release/v*",
+		"builder": "Без прямых коммитов и push в защищённые ветки. В сообщениях коммитов указывай ID задачи.",
+	}
+	wantDynamic := map[string]string{
+		"researcher": "",
+		"reviewer":   "feature/x → release/v3",
+		"planner":    "work_type=feature target_branch=release/v3",
+		"builder":    "feature/x",
+	}
+	for role, want := range wantDynamic {
 		ev := &core.PromptEvent{Role: role, Branch: "feature/x", State: &core.FlowState{WorkType: "feature", TargetBranch: "release/v3"}}
 		if err := h.Hooks.EmitPromptStatic(t.Context(), h, ev); err != nil {
 			t.Fatal(err)
@@ -214,19 +227,19 @@ func TestCompactGitGraphPrompts(t *testing.T) {
 		if err := h.Hooks.EmitPromptDynamic(t.Context(), h, ev); err != nil {
 			t.Fatal(err)
 		}
-		if role == "planner" {
-			if len(ev.StaticSections) != 1 || ev.StaticSections[0].Content != "feature → release/v*" {
-				t.Fatal(ev)
+		if ws, ok := wantStatic[role]; ok {
+			if len(ev.StaticSections) != 1 || ev.StaticSections[0].Content != ws {
+				t.Fatalf("role %s static: got %+v, want %q", role, ev.StaticSections, ws)
 			}
 		} else if len(ev.StaticSections) != 0 {
-			t.Fatal(ev)
+			t.Fatalf("role %s expected no static sections, got %+v", role, ev.StaticSections)
 		}
 		if want == "" {
 			if len(ev.DynamicSections) != 0 {
 				t.Fatal(ev)
 			}
 		} else if len(ev.DynamicSections) != 1 || ev.DynamicSections[0].Content != want {
-			t.Fatal(ev)
+			t.Fatalf("role %s dynamic: got %+v, want %q", role, ev.DynamicSections, want)
 		}
 	}
 }
