@@ -631,8 +631,8 @@ func InstallWorkspaceGuardrails(ctx context.Context, git core.GitRunner, root st
 		return nil, err
 	}
 	wsGit := wsGateCfg.EffectiveGit()
-	wsProtected := append([]string{cfg.DefaultBranch}, wsGit.EffectiveProtectedBranches()...)
-	wsRes, err := guardrails.InstallWithPolicy(ctx, git, root, wsGit.PushPolicy, wsProtected)
+	wsGit.DefaultBranch = cfg.DefaultBranch
+	wsRes, err := guardrails.InstallConfig(ctx, git, root, wsGit)
 	if err != nil {
 		return nil, err
 	}
@@ -660,8 +660,8 @@ func InstallWorkspaceGuardrails(ctx context.Context, git core.GitRunner, root st
 			return
 		}
 		repoGit := core.MergeGitConfig(wsGateCfg.Git, localGateCfg.Git)
-		protected := append([]string{info.DefaultBranch}, repoGit.EffectiveProtectedBranches()...)
-		res, err := guardrails.InstallWithPolicy(ctx, git, info.MainPath, repoGit.PushPolicy, protected)
+		repoGit.DefaultBranch = info.DefaultBranch
+		res, err := guardrails.InstallConfig(ctx, git, info.MainPath, repoGit)
 		if err != nil {
 			outcomes[i] = guardOutcome{name: name, err: err}
 			return

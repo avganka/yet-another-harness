@@ -3,7 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
-	"regexp"
+
 	"strings"
 )
 
@@ -33,6 +33,10 @@ func RefreshBase(ctx context.Context, git GitRunner, root, remote, branch, expli
 	}
 	tip, err := git.Run(ctx, root, "rev-parse", "--verify", "refs/remotes/"+remote+"/"+branch+"^{commit}")
 	if err != nil {
+		ref := "refs/heads/" + branch
+		if _, localErr := git.Run(ctx, root, "rev-parse", "--verify", ref+"^{commit}"); localErr == nil {
+			return ref, nil
+		}
 		return "", err
 	}
 	local, err := git.Run(ctx, root, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
@@ -59,9 +63,8 @@ func (g GitConfig) ValidateTicket(ticket string) error {
 }
 
 func (g GitConfig) Protected(branch string) bool {
-	for _, pat := range append([]string{"main", "master"}, g.EffectiveProtectedBranches()...) {
-		expr := strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(pat))
-		if ok, _ := regexp.MatchString("^"+expr+"$", branch); ok {
+	for _, pat := range g.GuardedBranches() {
+		if matches(pat, branch) {
 			return true
 		}
 	}
