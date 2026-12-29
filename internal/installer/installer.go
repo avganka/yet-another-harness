@@ -68,7 +68,8 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 	}
 
 	wsMode := workspace.IsWorkspace(absTarget)
-	if !wsMode && !hasInstalledHarness(absTarget) && !embeddedDocs(absTarget) {
+	embedded := embeddedDocs(absTarget)
+	if !wsMode && !hasInstalledHarness(absTarget) && !embedded {
 		return fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah install.", absTarget)
 	}
 
@@ -78,7 +79,7 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		Target:        absTarget,
 		DryRun:        opts.DryRun,
 		WithHooks:     withHooks,
-		WorkspaceMode: wsMode && !embeddedDocs(absTarget),
+		WorkspaceMode: wsMode && !embedded,
 		NoCommit:      opts.NoCommit,
 		Stdout:        opts.Stdout,
 		Stderr:        opts.Stderr,
@@ -86,7 +87,7 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		return err
 	}
 
-	if wsMode && !opts.DryRun && !embeddedDocs(absTarget) {
+	if wsMode && !opts.DryRun && !embedded {
 		stdout := opts.Stdout
 		if stdout == nil {
 			stdout = os.Stdout
@@ -162,7 +163,8 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	}
 	wsExisted := workspace.IsWorkspace(absTarget)
 	plan := &templatePlan{root: absTarget}
-	if embeddedDocs(absTarget) {
+	embedded := embeddedDocs(absTarget)
+	if embedded {
 		fmt.Fprintln(stdout, "Используются встроенные инструкции. Открой их через yah doc orchestrator или yah doc roles.")
 	} else {
 		plan, err = planTemplates(absTarget, opts.WorkspaceMode || wsExisted)
@@ -230,7 +232,7 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 			encoded, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(encoded))
 		}
-	} else if !opts.DryRun && !embeddedDocs(absTarget) {
+	} else if !opts.DryRun && !embedded {
 		isGit := workspace.IsGitRepo(ctx, git, absTarget)
 		hooksInstalled := isGit && guardrails.HasManagedHooks(ctx, git, absTarget)
 		printOptionalHints(absTarget, opts.WorkspaceMode, wsExisted, isGit, hooksInstalled, stdout)
