@@ -1,0 +1,16 @@
+{
+  "embedded_docs": true,
+  "packs": [],
+  "routine_checks": ["go vet ./...", "go test ./..."],
+  "git": {
+    "default_branch": "master",
+    "finish_mode": "local-merge",
+    "commit_artifacts": "never",
+    "branches": {
+      "master": { "tags": "v*" },
+      "release": { "branch": "release/v*", "from": "master", "merge_to": ["master"] },
+      "feature": { "branch": "feature/{slug}", "into": "release", "default": true },
+      "hotfix": { "branch": "hotfix/{slug}", "into": "master", "backport": ["release"] }
+    }
+  }
+}
