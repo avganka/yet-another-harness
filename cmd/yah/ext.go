@@ -24,12 +24,20 @@ yah ext actions <name> [query]
 yah ext schema <name> <action>
 yah ext call <name> <action> ['<json>'] [--out <path>]
 yah ext doctor
-yah ext trust [name]`
+yah ext trust [name]
+yah ext secrets set <KEY> | unset <KEY> | list`
 
 func cmdExt(ctx context.Context, args []string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if len(args) == 0 || hasHelpFlag(args) {
+	if len(args) == 0 {
+		fmt.Println(extUsage)
+		return nil
+	}
+	if args[0] == "secrets" {
+		return cmdSecrets(ctx, args[1:])
+	}
+	if hasHelpFlag(args) {
 		fmt.Println(extUsage)
 		return nil
 	}
@@ -256,7 +264,7 @@ func confirmConnectorTrustFrom(ctx context.Context, r io.Reader, w io.Writer, se
 }
 
 func cmdSecrets(ctx context.Context, args []string) error {
-	const usage = "yah secrets set <KEY> | unset <KEY> | list"
+	const usage = "yah ext secrets set <KEY> | unset <KEY> | list"
 	if len(args) == 0 || hasHelpFlag(args) {
 		fmt.Println(usage)
 		return nil

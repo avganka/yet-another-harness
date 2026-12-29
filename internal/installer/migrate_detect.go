@@ -724,9 +724,9 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 			tasks = append(tasks, "git.rules_note / protected_branches / merge_message_template: проверь CONTRIBUTING.md, README и CI — зафиксируй ключевые правила релизов и GitFlow")
 		}
 		if !targetConfigHasKey(r.Target, "role_models") && !targetConfigHasKey(r.Target, "runtime_models") && (d == nil || len(d.RoleModels) == 0) {
-			tasks = append(tasks, "role_models / runtime_models: встроенных дефолтов моделей нет — выполни yah models --runtime ..., покажи пользователю доступных агентов/моделей и согласуй выбор для researcher, planner, builder и reviewer в .yah.json")
+			tasks = append(tasks, "role_models / runtime_models: встроенных дефолтов моделей нет — выполни yah info models --runtime ..., покажи пользователю доступных агентов/моделей и согласуй выбор для researcher, planner, builder и reviewer в .yah.json")
 		} else if d != nil && len(d.RoleModels) > 0 && !targetConfigHasKey(r.Target, "role_models") {
-			tasks = append(tasks, "role_models: сверь перенесённые из feature_role.py агенты/модели с yah models --runtime orca и пожеланиями пользователя")
+			tasks = append(tasks, "role_models: сверь перенесённые из feature_role.py агенты/модели с yah info models --runtime orca и пожеланиями пользователя")
 		}
 		if d != nil && len(d.HookCandidates) > 0 && len(cfg.Hooks) == 0 {
 			tasks = append(tasks, "hooks: изучи detected.hook_candidates (существующие хуки/CI/контракты) и предложи проектные shell-хуки в scripts/yah/ для .yah.json")

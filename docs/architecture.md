@@ -36,7 +36,7 @@ internal/
 ├── templates/          # //go:embed шаблонов .md/.yaml и previous-workflow.txt
 ├── installer/          # Установка/обновление по профилям (yah install / yah sync), уборка legacy .py, автокоммит
 ├── updater/            # Самообновление бинарника yah update из GitHub Releases (macOS / Linux / Windows)
-├── wizard/             # Интерактивный мастер yah setup
+├── wizard/             # Интерактивный мастер yah install
 └── plugins/            # Встроенные DI-плагины (writezones, editguard, secrets, gitpolicy, projectgates, reviewpolicy, fsobservation, previewlifecycle, telemetry, promptcore, extctx, domainpacks, workspacectx, freshcontext)
 ```
 

@@ -390,7 +390,7 @@ func renderDetailedServicesDoc(idx Index) []string {
 	lines := []string{
 		"# Зарегистрированные сервисы workspace",
 		"",
-		"<!-- Автогенерируемый файл: обновляется через yah install --register / --sync / --unregister -->",
+		"<!-- Автогенерируемый файл: обновляется через yah workspace register / sync / unregister -->",
 		"",
 	}
 	names := make([]string, 0, len(idx.Repos))

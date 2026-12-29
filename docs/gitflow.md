@@ -1,6 +1,6 @@
 # GitFlow, тикеты и Git-хуки
 
-Базовые настройки задаются в `yah setup`. Для точной настройки добавьте секцию `git` в отслеживаемый файл `.yah.json` проекта.
+Базовые настройки задаются в `yah install`. Для точной настройки добавьте секцию `git` в отслеживаемый файл `.yah.json` проекта.
 
 > Жизненный цикл фичи, `FLOW sync` и `FLOW finish` описаны отдельно в [lifecycle.md](lifecycle.md).
 
@@ -71,4 +71,4 @@ yah worktree . csv-export --ticket APP-42
 
 **Единым источником правды для `default_branch` и остальных правил GitFlow всегда является `.yah.json` (`git.default_branch`)** — и в single-repo, и в multi-repo. В multi-repo сервис наследует `git.default_branch` и общую секцию `git` из корневого `.yah.json` и может переопределить `default_branch`, шаблон ветки, проверки, `remote` и параметры PR в своём `<service>/.yah.json`. Поле `default_branch` в `workspace.json` (если осталось со старых версий) используется только как фолбэк при отсутствии `git.default_branch` в `.yah.json`; приоритет: `workspace.local.json` → `<service>/.yah.json` → `workspace.json` (сервис) → корневой `.yah.json` → `workspace.json` (корень) → `"main"`. Стратегия `sync` и режим завершения (`finish_mode`) остаются общими — см. [lifecycle.md](lifecycle.md).
 
-Полную схему `.yah.json`, значения по умолчанию и допустимые enum-значения можно вывести командой `yah config schema`.
+Полную схему `.yah.json`, значения по умолчанию и допустимые enum-значения можно вывести командой `yah info config`.

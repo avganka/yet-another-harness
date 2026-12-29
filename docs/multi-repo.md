@@ -9,19 +9,20 @@ Workspace объединяет несколько репозиториев в о
 mkdir -p agent-harness && git -C agent-harness init -b main
 yah install ./agent-harness --workspace --with-hooks
 
-# 2. Зарегистрировать сервисы:
-yah install ./agent-harness --register ./movie-api --with-hooks
-yah install ./agent-harness --register ./movie-web --default-branch main --with-hooks
+# 2. Зарегистрировать сервисы (из корня agent-harness):
+cd agent-harness
+yah workspace register ../movie-api --with-hooks
+yah workspace register ../movie-web --default-branch main --with-hooks
 
 # 3. Синхронизировать профили/скиллы сервисов и docs/workspace-services.md:
-yah install ./agent-harness --sync
+yah workspace sync
 
 # 4. Отвязать сервис:
-yah install ./agent-harness --unregister movie-api
+yah workspace unregister movie-api
 
 # 5. Миграция из single-repo харнесса:
-yah install ./agent-harness --migrate-from ./movie-api --dry-run
-yah install ./agent-harness --migrate-from ./movie-api --with-hooks
+yah workspace migrate ../movie-api --dry-run
+yah workspace migrate ../movie-api --with-hooks
 ```
 
 ## Разведка и работа с крупными workspace (100+ репозиториев)

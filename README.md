@@ -42,11 +42,11 @@ irm https://raw.githubusercontent.com/avganka/yet-another-harness/master/install
 ### 2. Настройка проекта и обновления
 
 ```bash
-# Первичная интерактивная настройка проекта (single/multi-repo, рантайм, модели, политики, git-хуки):
-yah setup [путь-к-проекту]
+# Установка и интерактивная настройка проекта (single/multi-repo, рантайм, модели, политики, git-хуки):
+yah install [путь-к-проекту]
 
-# Неинтерактивная установка (для скриптов/CI):
-yah install [путь-к-проекту] [--profile minimal|standard|full] [--with-hooks] [--workspace] [--no-commit]
+# Неинтерактивная установка (для скриптов/CI — с --yes или флагами):
+yah install [путь-к-проекту] --yes [--profile minimal|standard|full] [--with-hooks] [--workspace] [--no-commit]
 
 # Обновить сам бинарник yah из GitHub Releases:
 yah update                  # или yah update --check / yah update --version v0.1.0
@@ -83,19 +83,25 @@ yah migrate
 ## Основные команды CLI
 
 ```bash
-yah setup [target]                       # Интерактивная настройка проекта
+# Проект и обновления
+yah install [target]                     # Установка и настройка проекта (интерактивно в TTY или --yes)
+yah sync [target] [--dry-run]            # Синхронизация файлов и хуков проекта с текущим yah
 yah update [--check] [--version TAG]     # Обновление самого бинарника yah из GitHub Releases
-yah sync [target] [--dry-run]            # Синхронизация файлов харнесса в проекте с текущим yah
-yah migrate                              # Миграция старого/чужого харнесса
+yah migrate                              # Миграция старого/чужого харнесса (через агента)
+yah workspace <subcommand>               # Управление multi-repo workspace
+
+# Инструменты и диагностика
+yah gates install-hooks | check | slop   # Git-гардрейлы, гейты и детектор AI-slop
+yah ext list|actions|schema|call|doctor|secrets
+                                         # Внешние коннекторы (HTTP / exec / MCP) и их секреты
+yah info [runtime|models|config]         # Окружение, активный рантайм, модели и схема .yah.json
+yah usage [<slug>] [--all]               # Статистика токенов и cache hit
+yah dump <slug> [--with-artifacts]       # Диагностический .tar.gz архив (с маскированием секретов)
+
+# Движок (для агентов и скриптов)
 yah flow <slug> <action> [arg]           # Стейт-машина фичи (FLOW)
 yah role <role> <slug> [флаги]           # Запуск роли (researcher|planner|builder|reviewer), в т.ч. --pack backend,frontend
 yah worktree <repo> <slug> [флаги]       # Создание/поиск worktree фичи
-yah ext list|actions|schema|call|doctor  # Внешние коннекторы (HTTP / exec / MCP)
-yah secrets set|unset|list               # Хранилище секретов коннекторов
-yah gates install-hooks | check          # Git-гардрейлы и ручной прогон гейтов
-yah dump <slug> [--with-artifacts]       # Диагностический .tar.gz архив (с маскированием секретов)
-yah workspace <subcommand>               # Управление multi-repo workspace
-yah runtime                              # Активный рантайм и Capabilities
 ```
 
 Полный справочник CLI и рантаймов: [docs/runtimes.md](docs/runtimes.md).

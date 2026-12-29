@@ -91,7 +91,7 @@ HTTP-драйвер подключает REST API декларативно, бе
 ```
 
 ```sh
-yah secrets set WIKI_TOKEN
+yah ext secrets set WIKI_TOKEN
 yah ext doctor
 yah ext call wiki search_pages '{"query":"payments"}'
 ```
@@ -130,8 +130,8 @@ yah ext call wiki search_pages '{"query":"payments"}'
 ```
 
 ```sh
-yah secrets set TRACKER_USER
-yah secrets set TRACKER_API_TOKEN
+yah ext secrets set TRACKER_USER
+yah ext secrets set TRACKER_API_TOKEN
 yah ext trust tracker
 yah ext call tracker get_issue '{"key":"APP-42"}'
 ```

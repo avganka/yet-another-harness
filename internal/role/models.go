@@ -314,7 +314,7 @@ func SelectCandidates(
 	cands := CandidatesForRole(role, cfg)
 	if len(cands) == 0 {
 		return nil, &ChatSelectionError{
-			Msg: fmt.Sprintf("Для роли %s не настроены агенты и модели в .yah.json (секция role_models). Запусти yah setup или задай role_models в .yah.json (список доступных: yah models --runtime orca).", role),
+			Msg: fmt.Sprintf("Для роли %s не настроены агенты и модели в .yah.json (секция role_models). Запусти yah install или задай role_models в .yah.json (список доступных: yah info models --runtime orca).", role),
 		}
 	}
 	return SelectCandidatesFromList(role, cands, installed, limits, exclude, tried, nowMs)

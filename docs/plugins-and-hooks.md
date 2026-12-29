@@ -239,5 +239,5 @@ func RegisterAll(ctx *core.Context, fallbackReadDoc func(rel string) (string, bo
 
 ```sh
 go test -race ./internal/plugins
-bash install.sh --build-only
+bash install.sh --from-source --bin-only
 ```

@@ -1,11 +1,9 @@
 package installer
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,25 +17,14 @@ import (
 	"yah/internal/workspace"
 )
 
-// Options configures an `yah install` invocation.
+// Options configures a non-interactive `yah install` invocation.
 type Options struct {
-	Target         string
-	Profile        string // "", "minimal", "standard", "full"
-	DryRun         bool
-	WithHooks      bool
-	WorkspaceMode  bool
-	NoCommit       bool
-	NonInteractive bool
-
-	// Workspace proxy actions (parity with install.sh):
-	Action        string // "", "register", "unregister", "sync", "list", "status", "migrate"
-	RegisterPath  string
-	RegisterName  string
-	DefaultBranch string
-	Kind          string
-	Unregister    string
-	RemoveHooks   bool
-	KeepArtifacts bool
+	Target        string
+	Profile       string // "", "minimal", "standard", "full"
+	DryRun        bool
+	WithHooks     bool
+	WorkspaceMode bool
+	NoCommit      bool
 
 	Stdout io.Writer
 	Stderr io.Writer
@@ -45,13 +32,11 @@ type Options struct {
 
 // SyncOptions configures `yah sync` — synchronizing harness files in an existing project or workspace.
 type SyncOptions struct {
-	Target    string
-	Profile   string // optional override; auto-detected from installed-files.txt when empty
-	DryRun    bool
-	WithHooks bool
-	NoCommit  bool
-	Stdout    io.Writer
-	Stderr    io.Writer
+	Target   string
+	DryRun   bool
+	NoCommit bool
+	Stdout   io.Writer
+	Stderr   io.Writer
 }
 
 // Sync updates harness files in an already-initialized project (or multi-repo workspace)
@@ -84,18 +69,11 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 
 	wsMode := workspace.IsWorkspace(absTarget)
 	if !wsMode && !hasInstalledHarness(absTarget) {
-		return fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah setup (или yah install).", absTarget)
+		return fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah install.", absTarget)
 	}
 
-	profile := strings.TrimSpace(opts.Profile)
-	if profile == "" {
-		profile = detectInstalledProfile(absTarget, wsMode)
-	}
-
-	withHooks := opts.WithHooks
-	if !withHooks && workspace.IsGitRepo(ctx, git, absTarget) && guardrails.HasManagedHooks(ctx, git, absTarget) {
-		withHooks = true
-	}
+	profile := detectInstalledProfile(absTarget, wsMode)
+	withHooks := workspace.IsGitRepo(ctx, git, absTarget) && guardrails.HasManagedHooks(ctx, git, absTarget)
 
 	if err := Run(ctx, git, Options{
 		Target:        absTarget,
@@ -111,13 +89,21 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 	}
 
 	if wsMode && !opts.DryRun {
-		return Run(ctx, git, Options{
-			Target:   absTarget,
-			Action:   "sync",
-			NoCommit: opts.NoCommit,
-			Stdout:   opts.Stdout,
-			Stderr:   opts.Stderr,
-		})
+		stdout := opts.Stdout
+		if stdout == nil {
+			stdout = os.Stdout
+		}
+		stderr := opts.Stderr
+		if stderr == nil {
+			stderr = os.Stderr
+		}
+		res, err := workspace.SyncWorkspace(ctx, git, absTarget)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(stdout, string(encoded))
+		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync workspace services", stderr, stderr, []string{workspace.ServicesDoc, ".agents/skills"})
 	}
 	return nil
 }
@@ -153,7 +139,7 @@ func detectInstalledProfile(absTarget string, wsMode bool) string {
 	return string(templates.ProfileMinimal)
 }
 
-// Run executes template installation, upgrade, or workspace management actions.
+// Run executes non-interactive template installation or upgrade.
 func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	if git == nil {
 		git = core.NewExecGitRunner()
@@ -184,14 +170,6 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	}
 	if info, err := os.Stat(absTarget); err != nil || !info.IsDir() {
 		return fmt.Errorf("Папка проекта недоступна: %s", targetDir)
-	}
-
-	if opts.Action != "" {
-		return runWorkspaceAction(ctx, git, absTarget, opts, stdout, stderr)
-	}
-
-	if opts.RegisterName != "" || opts.DefaultBranch != "" || opts.Kind != "" || opts.RemoveHooks || opts.KeepArtifacts {
-		return errors.New("Флаги --name, --default-branch, --kind, --remove-hooks и --keep-artifacts используются только с командами workspace.")
 	}
 
 	profile, err := templates.ParseProfile(opts.Profile, opts.WorkspaceMode)
@@ -259,30 +237,8 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 			fmt.Fprintln(stdout, string(encoded))
 		}
 	} else if !opts.DryRun {
-		hooksInstalled := false
 		isGit := workspace.IsGitRepo(ctx, git, absTarget)
-		if isGit {
-			hooksInstalled = guardrails.HasManagedHooks(ctx, git, absTarget)
-			if !hooksInstalled && !opts.NonInteractive && isTerminal(os.Stdin) && isTerminal(stdout) {
-				fmt.Fprint(stdout, "\nУстановить git-гардрейлы (запрет прямых коммитов в main, на этапе reviewing и git push)? [y/N]: ")
-				reader := bufio.NewReader(os.Stdin)
-				line, _ := reader.ReadString('\n')
-				ans := strings.ToLower(strings.TrimSpace(line))
-				if ans == "y" || ans == "yes" || ans == "д" || ans == "да" {
-					var res any
-					if workspace.IsWorkspace(absTarget) {
-						res, err = workspace.InstallWorkspaceGuardrails(ctx, git, absTarget)
-					} else {
-						res, err = guardrails.Install(ctx, git, absTarget, nil)
-					}
-					if err == nil {
-						encoded, _ := json.Marshal(res)
-						fmt.Fprintln(stdout, string(encoded))
-						hooksInstalled = true
-					}
-				}
-			}
-		}
+		hooksInstalled := isGit && guardrails.HasManagedHooks(ctx, git, absTarget)
 		printOptionalHints(absTarget, opts.WorkspaceMode, wsExisted, isGit, hooksInstalled, stdout)
 	}
 
@@ -457,22 +413,13 @@ func (p *templatePlan) install(dryRun bool, stdout io.Writer) ([]string, bool, e
 	return touched, hadUpdates, nil
 }
 
-func isTerminal(v any) bool {
-	f, ok := v.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	return err == nil && (info.Mode()&os.ModeCharDevice) != 0
-}
-
 func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled bool, out io.Writer) {
 	var hints []string
 	if wsMode {
 		hints = append(hints,
-			fmt.Sprintf("Зарегистрировать сервис: yah install %s --register <путь-к-сервису> [--default-branch main] [--with-hooks]", target),
-			fmt.Sprintf("Обновить подтянутые профили и скиллы сервисов: yah install %s --sync", target),
-			fmt.Sprintf("Отвязать сервис: yah install %s --unregister <имя>", target),
+			"Зарегистрировать сервис: yah workspace register <путь-к-сервису> [--default-branch main] [--with-hooks]",
+			"Обновить подтянутые профили и скиллы сервисов: yah workspace sync",
+			"Отвязать сервис: yah workspace unregister <имя>",
 		)
 	}
 	if isGit && !hooksInstalled {
@@ -511,119 +458,6 @@ func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled 
 		for _, h := range hints {
 			fmt.Fprintf(out, "  • %s\n", h)
 		}
-	}
-}
-
-func runWorkspaceAction(ctx context.Context, git core.GitRunner, absTarget string, opts Options, stdout, stderr io.Writer) error {
-	if opts.WorkspaceMode {
-		return fmt.Errorf("Не совмещай --workspace с --%s.", opts.Action)
-	}
-	switch opts.Action {
-	case "migrate":
-		if opts.RegisterPath == "" {
-			return errors.New("Флаг --migrate-from требует путь к репозиторию.")
-		}
-		prevHashes := templates.PreviousHashes()
-		if !opts.DryRun && !workspace.IsWorkspace(absTarget) {
-			// Dry-run validation first so we don't half-init on invalid source repo.
-			if _, err := workspace.MigrateSingleRepo(ctx, git, absTarget, opts.RegisterPath, workspace.MigrateOptions{
-				Name:          opts.RegisterName,
-				DefaultBranch: opts.DefaultBranch,
-				Kind:          opts.Kind,
-				KeepArtifacts: opts.KeepArtifacts,
-				DryRun:        true,
-				KnownHashes:   prevHashes,
-			}); err != nil {
-				return err
-			}
-			initOpts := Options{
-				Target:        absTarget,
-				Profile:       string(templates.ProfileFull),
-				WorkspaceMode: true,
-				WithHooks:     opts.WithHooks,
-				NoCommit:      true,
-				Stdout:        stderr,
-				Stderr:        stderr,
-			}
-			if err := Run(ctx, git, initOpts); err != nil {
-				return err
-			}
-		}
-		res, err := workspace.MigrateSingleRepo(ctx, git, absTarget, opts.RegisterPath, workspace.MigrateOptions{
-			Name:          opts.RegisterName,
-			DefaultBranch: opts.DefaultBranch,
-			Kind:          opts.Kind,
-			WithHooks:     opts.WithHooks,
-			KeepArtifacts: opts.KeepArtifacts,
-			DryRun:        opts.DryRun,
-			KnownHashes:   prevHashes,
-		})
-		if err != nil {
-			return err
-		}
-		encoded, _ := json.MarshalIndent(res, "", "  ")
-		fmt.Fprintln(stdout, string(encoded))
-		return nil
-
-	case "register":
-		if !workspace.IsWorkspace(absTarget) {
-			return fmt.Errorf("Папка %s не инициализирована как workspace. Сначала выполни: yah install %s --workspace", absTarget, absTarget)
-		}
-		res, err := workspace.AddRepo(ctx, git, absTarget, opts.RegisterPath, workspace.AddRepoOptions{
-			Name:          opts.RegisterName,
-			DefaultBranch: opts.DefaultBranch,
-			Kind:          opts.Kind,
-			WithHooks:     opts.WithHooks,
-		})
-		if err != nil {
-			return err
-		}
-		encoded, _ := json.MarshalIndent(res, "", "  ")
-		fmt.Fprintln(stdout, string(encoded))
-		label, _ := res["name"].(string)
-		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): register "+label, stderr, stderr, []string{workspace.ConfigName, workspace.ServicesDoc, ".agents/skills"})
-		return nil
-
-	case "unregister":
-		if !workspace.IsWorkspace(absTarget) {
-			return fmt.Errorf("Папка %s не инициализирована как workspace.", absTarget)
-		}
-		res, err := workspace.RemoveRepo(ctx, git, absTarget, opts.Unregister, opts.RemoveHooks)
-		if err != nil {
-			return err
-		}
-		encoded, _ := json.MarshalIndent(res, "", "  ")
-		fmt.Fprintln(stdout, string(encoded))
-		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): unregister "+opts.Unregister, stderr, stderr, []string{workspace.ConfigName, workspace.ServicesDoc, ".agents/skills"})
-		return nil
-
-	case "sync":
-		if !workspace.IsWorkspace(absTarget) {
-			return fmt.Errorf("Папка %s не инициализирована как workspace.", absTarget)
-		}
-		res, err := workspace.SyncWorkspace(ctx, git, absTarget)
-		if err != nil {
-			return err
-		}
-		encoded, _ := json.MarshalIndent(res, "", "  ")
-		fmt.Fprintln(stdout, string(encoded))
-		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync workspace services", stderr, stderr, []string{workspace.ServicesDoc, ".agents/skills"})
-		return nil
-
-	case "list", "status":
-		if !workspace.IsWorkspace(absTarget) {
-			return fmt.Errorf("Папка %s не инициализирована как workspace.", absTarget)
-		}
-		res, err := workspace.ListRepos(ctx, git, absTarget, opts.Action == "status")
-		if err != nil {
-			return err
-		}
-		encoded, _ := json.MarshalIndent(res, "", "  ")
-		fmt.Fprintln(stdout, string(encoded))
-		return nil
-
-	default:
-		return fmt.Errorf("Неизвестное действие install: %s.", opts.Action)
 	}
 }
 

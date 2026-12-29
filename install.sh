@@ -6,19 +6,14 @@ BIN_PATH="${YAH_BIN:-$HOME/.local/bin/yah}"
 
 usage() {
     printf 'Использование:\n'
-    printf '  bash install.sh --build-only | --bin-only [--version TAG] [--from-source]\n'
-    printf '  bash install.sh [путь-к-проекту] -i | --interactive [--version TAG] [--from-source]\n'
-    printf '  bash install.sh [путь-к-проекту] [--profile minimal|standard|full] [--dry-run] [--with-hooks] [--workspace] [--no-commit]\n'
-    printf '  bash install.sh [путь-к-workspace] --register <путь-к-сервису> [--name NAME] [--default-branch BRANCH] [--kind frontend|backend|auto] [--with-hooks] [--no-commit]\n'
-    printf '  bash install.sh [путь-к-workspace] --migrate-from <single-repo> [--name NAME] [--default-branch BRANCH] [--kind frontend|backend|auto] [--with-hooks] [--keep-artifacts] [--dry-run]\n'
-    printf '  bash install.sh [путь-к-workspace] --unregister <имя> [--remove-hooks] [--no-commit]\n'
-    printf '  bash install.sh [путь-к-workspace] --sync [--no-commit] | --list | --status\n'
+    printf '  bash install.sh --bin-only [--version TAG] [--from-source]\n'
+    printf '  bash install.sh [путь-к-проекту] [--yes] [--profile minimal|standard|full] [--dry-run] [--with-hooks] [--workspace] [--no-commit] [--version TAG] [--from-source]\n'
     printf '\nУстанавливает бинарник yah в %s (из GitHub Releases или из локального клона через --from-source).\n' "$BIN_PATH"
-    printf 'Опционально использует YAH_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN или `gh auth token`.\n'
+    printf 'Опционально использует YAH_REPO, YAH_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN или `gh auth token`.\n'
     printf 'После установки бинарника используй:\n'
-    printf '  yah update          # обновить сам бинарник yah\n'
-    printf '  yah sync [проект]   # синхронизировать файлы харнесса в проекте\n'
-    printf '  yah setup [проект]  # интерактивная настройка нового проекта\n'
+    printf '  yah install [проект]  # настроить харнесс в проекте (интерактивно или с --yes)\n'
+    printf '  yah sync [проект]     # синхронизировать файлы харнесса в проекте\n'
+    printf '  yah update            # обновить сам бинарник yah\n'
 }
 
 fail() {
@@ -27,7 +22,6 @@ fail() {
 }
 
 bin_only=0
-interactive=0
 from_source=0
 target_version=""
 forward_args=()
@@ -38,12 +32,8 @@ while (($# > 0)); do
             usage
             exit 0
             ;;
-        --build-only|--bin-only)
+        --bin-only)
             bin_only=1
-            shift
-            ;;
-        -i|--interactive)
-            interactive=1
             shift
             ;;
         --from-source)
@@ -290,16 +280,12 @@ if (( bin_only == 1 )); then
     exit 0
 fi
 
-if (( interactive == 1 )); then
-    exec "$BIN_PATH" setup ${forward_args[@]+"${forward_args[@]}"}
-fi
-
 if (( ${#forward_args[@]} == 0 )); then
     printf 'Установлен бинарник: %s (%s)\n' "$BIN_PATH" "$("$BIN_PATH" version)"
     printf 'Дальнейшие шаги:\n'
-    printf '  yah setup [путь-к-проекту]   # настроить харнесс в проекте\n'
-    printf '  yah sync [путь-к-проекту]    # синхронизировать харнесс в существующем проекте\n'
-    printf '  yah update                   # обновить сам бинарник yah\n'
+    printf '  yah install [путь-к-проекту]  # настроить харнесс в проекте\n'
+    printf '  yah sync [путь-к-проекту]     # синхронизировать харнесс в существующем проекте\n'
+    printf '  yah update                    # обновить сам бинарник yah\n'
     exit 0
 fi
 

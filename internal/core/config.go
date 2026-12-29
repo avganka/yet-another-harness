@@ -398,7 +398,7 @@ func ConfigSchema() map[string]any {
 			"role_models": map[string]any{
 				"type":        "map<role, {agent, model, effort?}[]>",
 				"roles":       []string{"researcher", "planner", "builder", "reviewer"},
-				"description": "Приоритет моделей и квотный фолбэк для Orca (см. yah models --runtime orca).",
+				"description": "Приоритет моделей и квотный фолбэк для Orca (см. yah info models --runtime orca).",
 			},
 			"git": map[string]any{
 				"default_branch": map[string]any{

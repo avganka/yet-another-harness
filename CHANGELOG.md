@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+### Изменено
+
+- **Упрощён интерфейс CLI `yah` и убрано дублирование команд и флагов:**
+  - `yah setup` и старый `yah install` объединены в единую команду `yah install [target] [флаги]`: в интерактивном терминале без флагов запускает мастер настройки, а с `-y`/`--yes`, флагами (`--profile`, `--workspace`, `--with-hooks`, `--dry-run`, `--no-commit`) или вне TTY работает строго неинтерактивно.
+  - Из `yah install` удалены устаревшие workspace-флаги (`--register`, `--unregister`, `--migrate-from`, `--sync`, `--list`, `--status`) — всё управление multi-repo сосредоточено в `yah workspace` (включая автоинициализацию workspace в `yah workspace migrate`).
+  - Диагностические и вспомогательные команды сгруппированы: `runtime` + `models` + `config` → `yah info [runtime|models|config]`, `secrets` → `yah ext secrets set|unset|list`, `slop-check` → `yah gates slop <files...>`.
+  - `yah --help` разделён на секции (*Проект и обновления*, *Инструменты и диагностика*, *Движок для агентов и скриптов*).
+  - Вычищены лишние флаги: `-i`/`--interactive` и `--non-interactive` в `yah install`, `--profile` и `--with-hooks` в `yah sync` (определяются автоматически), `--repo` в `yah update` (используется `YAH_REPO`), `--build-only` и `-i` в `install.sh`; в `install.ps1` параметр `-Setup` переименован в `-Install`.
+
 ### Исправлено
 
 - Расширена автодетекция пака `devops` (`workspace.DetectRepoKind`, `yah migrate`, `DomainPacksPlugin`): добавлены edge/reverse-proxy и observability-конфиги (`Caddyfile`, `sites/*.caddy`, `traefik.*`, `haproxy.cfg`, `envoy.*`, `prometheus.*`, `alertmanager.*`), дополнительные IaC-маркеры (`kustomization.*`, `ansible.cfg`, `playbook.*`, `Pulumi.*`, `*.pkr.hcl`, `Vagrantfile`, `*.nomad*`), а также чистые Docker Compose / Nginx / systemd стеки без манифестов приложений — без ложных срабатываний на обычные приложения и CLI.

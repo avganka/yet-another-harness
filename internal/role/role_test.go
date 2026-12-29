@@ -91,7 +91,7 @@ func TestSelectCandidatesRequiresConfiguredRoleModels(t *testing.T) {
 	if !IsChatSelectionError(err) {
 		t.Fatalf("expected ChatSelectionError when role_models is unset, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "role_models") || !strings.Contains(err.Error(), "yah setup") {
+	if !strings.Contains(err.Error(), "role_models") || !strings.Contains(err.Error(), "yah install") {
 		t.Fatalf("expected actionable guidance in error, got %q", err.Error())
 	}
 }

@@ -4,7 +4,7 @@
 .EXAMPLE
     .\install.ps1
     .\install.ps1 -Version v0.1.0
-    .\install.ps1 -Setup C:\path\to\project
+    .\install.ps1 -Install C:\path\to\project
 #>
 [CmdletBinding()]
 param(
@@ -12,7 +12,7 @@ param(
     [string]$Repo = "",
     [string]$InstallDir = "",
     [switch]$FromSource,
-    [string]$Setup = ""
+    [string]$Install = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -175,12 +175,12 @@ if (-not ($userPath -split ';' | Where-Object { $_ -eq $InstallDir })) {
 $installedVer = & $BinPath version
 Write-Host "Установлен бинарник: $BinPath ($installedVer)"
 
-if (-not [string]::IsNullOrWhiteSpace($Setup)) {
-    & $BinPath setup $Setup
+if (-not [string]::IsNullOrWhiteSpace($Install)) {
+    & $BinPath install $Install
     exit $LASTEXITCODE
 }
 
 Write-Host "Дальнейшие шаги:"
-Write-Host "  yah setup [путь-к-проекту]   # настроить харнесс в проекте"
-Write-Host "  yah sync [путь-к-проекту]    # синхронизировать харнесс в существующем проекте"
-Write-Host "  yah update                   # обновить сам бинарник yah"
+Write-Host "  yah install [путь-к-проекту]  # настроить харнесс в проекте"
+Write-Host "  yah sync [путь-к-проекту]     # синхронизировать харнесс в существующем проекте"
+Write-Host "  yah update                    # обновить сам бинарник yah"

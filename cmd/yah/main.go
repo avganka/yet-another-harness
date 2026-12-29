@@ -40,6 +40,13 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+type exitCodeError struct {
+	code int
+	msg  string
+}
+
+func (e exitCodeError) Error() string { return e.msg }
+
 func run(args []string) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		printUsage()
@@ -58,46 +65,36 @@ func run(args []string) int {
 			fmt.Println("yah " + version)
 		}
 		return 0
-	case "flow":
-		err = cmdFlow(ctx, rest)
-	case "role":
-		err = cmdRole(ctx, rest)
-	case "worktree":
-		err = cmdWorktree(ctx, rest)
-	case "gates":
-		err = cmdGates(ctx, rest)
-	case "workspace":
-		err = cmdWorkspace(ctx, rest)
-	case "preview":
-		err = cmdPreview(ctx, rest)
-	case "ask":
-		err = cmdAsk(ctx, rest)
-	case "slop-check":
-		return cmdSlopCheck(rest)
-	case "dump":
-		err = cmdDump(ctx, rest)
-	case "usage":
-		err = cmdUsage(ctx, rest)
-	case "migrate":
-		err = cmdMigrate(ctx, rest)
 	case "install":
 		err = cmdInstall(ctx, rest)
 	case "sync":
 		err = cmdSync(ctx, rest)
 	case "update":
 		err = cmdUpdate(ctx, rest)
-	case "setup":
-		err = cmdSetup(ctx, rest)
-	case "models":
-		err = cmdModels(ctx, rest)
+	case "migrate":
+		err = cmdMigrate(ctx, rest)
+	case "workspace":
+		err = cmdWorkspace(ctx, rest)
+	case "gates":
+		err = cmdGates(ctx, rest)
 	case "ext":
 		err = cmdExt(ctx, rest)
-	case "secrets":
-		err = cmdSecrets(ctx, rest)
-	case "runtime":
-		err = cmdRuntime(ctx, rest)
-	case "config":
-		err = cmdConfig(rest)
+	case "info":
+		err = cmdInfo(ctx, rest)
+	case "usage":
+		err = cmdUsage(ctx, rest)
+	case "dump":
+		err = cmdDump(ctx, rest)
+	case "flow":
+		err = cmdFlow(ctx, rest)
+	case "role":
+		err = cmdRole(ctx, rest)
+	case "worktree":
+		err = cmdWorktree(ctx, rest)
+	case "preview":
+		err = cmdPreview(ctx, rest)
+	case "ask":
+		err = cmdAsk(ctx, rest)
 	default:
 		fmt.Fprintf(os.Stderr, "Неизвестная подкоманда: %s\n", sub)
 		printUsage()
@@ -105,6 +102,13 @@ func run(args []string) int {
 	}
 
 	if err != nil {
+		var ec exitCodeError
+		if errors.As(err, &ec) {
+			if ec.msg != "" {
+				fmt.Fprintln(os.Stderr, ec.msg)
+			}
+			return ec.code
+		}
 		fmt.Fprintln(os.Stderr, err.Error())
 		if role.IsChatSelectionError(err) {
 			return role.ChatSelectionFailed
@@ -115,30 +119,30 @@ func run(args []string) int {
 }
 
 func printUsage() {
-	fmt.Print(`yah — единый Go-движок Yet Another Harness (YAH) (DI + HookBus + встроенные шаблоны)
+	fmt.Print(`yah — единый Go-движок Yet Another Harness (YAH)
 
-Подкоманды:
-  yah flow <slug> <action> [arg] [--fresh|--reuse] [--runtime auto|orca|opencode|codex|claude|manual]
-  yah role <role> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--pack PACKS] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]
-  yah worktree <repo> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]
-  yah gates install-hooks [--only-current] | check [base] [end]
-  yah workspace init|register|unregister|sync|list|status|find|info|grep|read|ls|fetch|mount|migrate ...
-  yah preview start|stop|status|serve [--runtime ...] ...
-  yah ask [--confirm spec|review|sync|finish] ...
-  yah slop-check <files...>
-  yah dump <slug> [--with-artifacts] [-o|--output <path>]
-  yah usage [<slug>] [--all] [--worktree <path>] [--json]
-  yah install [target] [-i|--interactive] [--yes|--non-interactive] [--profile minimal|standard|full] [--workspace] [--with-hooks] [--dry-run] [--no-commit]
-  yah sync [target] [--profile minimal|standard|full] [--with-hooks] [--dry-run] [--no-commit]
-  yah update [--check] [--version TAG] [--force] [--repo OWNER/REPO]
-  yah migrate [target]   Открыть чат с помощником по миграции
-  yah setup [target]
-  yah config schema|defaults
-  yah models [--runtime auto|orca|opencode|codex|claude]
-  yah runtime [--runtime auto|orca|opencode|codex|claude|manual]
-  yah ext list|actions|schema|call|doctor|trust ...
-  yah secrets set|unset|list ...
-  yah version
+Проект и обновления:
+  yah install [target] [флаги]             Установить и настроить харнесс (интерактивно в TTY или --yes)
+  yah sync [target] [флаги]                Синхронизировать файлы и хуки проекта с текущим yah
+  yah update [--check] [--version TAG]     Обновить бинарник yah из GitHub Releases
+  yah migrate [target]                     Перенести существующий/чужой харнесс (через агента)
+  yah workspace <подкоманда>               Multi-repo контейнер и поиск по сервисам
+
+Инструменты и диагностика:
+  yah gates install-hooks | check | slop   Git-гардрейлы и проверки качества
+  yah ext list|actions|schema|call|doctor|trust|secrets
+                                           Внешние коннекторы и их секреты
+  yah info [runtime|models|config]         Окружение, рантаймы, модели и схема .yah.json
+  yah usage [<slug>] [--all] [--json]      Статистика токенов и cache hit
+  yah dump <slug> [--with-artifacts]       Диагностический .tar.gz архив задачи
+  yah version                              Версия yah
+
+Движок (для агентов и скриптов):
+  yah flow <slug> <action> [arg]           Стейт-машина фичи (FLOW)
+  yah role <role> <slug> [флаги]           Запуск роли (researcher|planner|builder|reviewer)
+  yah worktree <repo> <slug> [флаги]       Создание/поиск worktree фичи
+  yah preview start|stop|status|serve      Локальный dev-сервер и превью
+  yah ask [--confirm ...]                  Системный диалог подтверждения
 `)
 }
 
@@ -668,8 +672,16 @@ func cmdWorktree(ctx context.Context, args []string) error {
 func cmdGates(ctx context.Context, args []string) error {
 	const usage = `Использование:
   yah gates install-hooks [--only-current]   Установить/обновить bash git-гардрейлы (автоматически обновляет устаревшие # orca-git-guardrail)
-  yah gates check [base] [end]               Проверить git-политику, секреты и routine_checks (по умолчанию base=HEAD, end=HEAD)`
-	if len(args) == 0 || hasHelpFlag(args) {
+  yah gates check [base] [end]               Проверить git-политику, секреты и routine_checks (по умолчанию base=HEAD, end=HEAD)
+  yah gates slop <files...>                  Проверить файлы локальным детектором текстового AI-slop (RU/EN)`
+	if len(args) == 0 {
+		fmt.Println(usage)
+		return nil
+	}
+	if args[0] == "slop" {
+		return runGatesSlop(args[1:])
+	}
+	if hasHelpFlag(args) {
 		fmt.Println(usage)
 		return nil
 	}
@@ -1367,6 +1379,30 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 		if wsRoot == "" {
 			wsRoot = root
 		}
+		prevHashes := templates.PreviousHashes()
+		if !dryRun && !workspace.IsWorkspace(wsRoot) {
+			if _, err := workspace.MigrateSingleRepo(ctx, git, wsRoot, pathArg, workspace.MigrateOptions{
+				Name:          name,
+				DefaultBranch: branch,
+				Kind:          kind,
+				KeepArtifacts: keepArtifacts,
+				DryRun:        true,
+				KnownHashes:   prevHashes,
+			}); err != nil {
+				return err
+			}
+			if err := installer.Run(ctx, git, installer.Options{
+				Target:        wsRoot,
+				Profile:       string(templates.ProfileFull),
+				WorkspaceMode: true,
+				WithHooks:     withHooks,
+				NoCommit:      true,
+				Stdout:        os.Stderr,
+				Stderr:        os.Stderr,
+			}); err != nil {
+				return err
+			}
+		}
 		res, err := workspace.MigrateSingleRepo(ctx, git, wsRoot, pathArg, workspace.MigrateOptions{
 			Name:          name,
 			DefaultBranch: branch,
@@ -1374,7 +1410,7 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			WithHooks:     withHooks,
 			KeepArtifacts: keepArtifacts,
 			DryRun:        dryRun,
-			KnownHashes:   templates.PreviousHashes(),
+			KnownHashes:   prevHashes,
 		})
 		if err != nil {
 			return err
@@ -1516,21 +1552,19 @@ func cmdAsk(ctx context.Context, args []string) error {
 	return nil
 }
 
-func cmdSlopCheck(args []string) int {
+func runGatesSlop(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah slop-check <files...>")
-		return 0
+		fmt.Println("Использование: yah gates slop <files...>")
+		return nil
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Использование: yah slop-check <files...>")
-		return 2
+		return exitCodeError{code: 2, msg: "Использование: yah gates slop <files...>"}
 	}
 	total := 0
 	for _, p := range args {
 		findings, err := slop.ScanFile(p)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", p, err)
-			return 1
+			return exitCodeError{code: 1, msg: fmt.Sprintf("%s: %v", p, err)}
 		}
 		for _, f := range findings {
 			fmt.Printf("%s:%d: [%s] %s\n", p, f.Line, f.Category, f.Snippet)
@@ -1539,9 +1573,9 @@ func cmdSlopCheck(args []string) int {
 	}
 	if total == 0 {
 		fmt.Println("CLEAN")
-		return 0
+		return nil
 	}
-	return 1
+	return exitCodeError{code: 1}
 }
 
 func cmdMigrate(ctx context.Context, args []string) error {
@@ -1700,11 +1734,12 @@ func cmdInstall(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
 		fmt.Print(`Использование: yah install [target] [флаги]
 
-Устанавливает шаблоны харнесса в проект или управляет multi-repo workspace.
+Устанавливает и настраивает харнесс в проекте.
+В интерактивном терминале без флагов запускает мастер настройки;
+с -y/--yes, с флагами профиля/workspace или вне TTY работает неинтерактивно.
 
 Флаги:
-  -i, --interactive                 Запустить интерактивный мастер настройки
-  -y, --yes, --non-interactive      Не запрашивать интерактивный ввод (для скриптов и агентов)
+  -y, --yes                         Не запрашивать интерактивный ввод (для скриптов и агентов)
   --profile minimal|standard|full   Профиль шаблонов
   --workspace                       Инициализировать multi-repo контейнер (workspace.json)
   --with-hooks                      Установить/обновить git-гардрейлы
@@ -1714,103 +1749,37 @@ func cmdInstall(ctx context.Context, args []string) error {
 		return nil
 	}
 	var opts installer.Options
-	setAction := func(act string) error {
-		if opts.Action != "" {
-			return fmt.Errorf("Нельзя совмещать --%s и --%s.", opts.Action, act)
-		}
-		opts.Action = act
-		return nil
-	}
+	hasScriptFlag := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
-		case "-i", "--interactive":
-			var targetArg string
-			for _, a := range args {
-				if !strings.HasPrefix(a, "-") {
-					targetArg = a
-					break
-				}
-			}
-			_, err := wizard.Run(ctx, wizard.Options{Target: targetArg})
-			return err
-		case "-y", "--yes", "--non-interactive":
-			opts.NonInteractive = true
+		case "-y", "--yes":
+			hasScriptFlag = true
 		case "--dry-run":
 			opts.DryRun = true
+			hasScriptFlag = true
 		case "--with-hooks":
 			opts.WithHooks = true
+			hasScriptFlag = true
 		case "--workspace":
 			opts.WorkspaceMode = true
+			hasScriptFlag = true
 		case "--no-commit":
 			opts.NoCommit = true
-		case "--remove-hooks":
-			opts.RemoveHooks = true
-		case "--keep-artifacts":
-			opts.KeepArtifacts = true
+			hasScriptFlag = true
 		case "--profile":
 			if i+1 >= len(args) {
 				return errors.New("Флаг --profile требует значение (minimal|standard|full).")
 			}
 			opts.Profile = args[i+1]
+			hasScriptFlag = true
 			i++
-		case "--register":
-			if i+1 >= len(args) {
-				return errors.New("Флаг --register требует значение.")
+		case "--register", "--unregister", "--migrate-from", "--sync", "--list", "--status":
+			sub := strings.TrimPrefix(arg, "--")
+			if sub == "migrate-from" {
+				sub = "migrate"
 			}
-			if err := setAction("register"); err != nil {
-				return err
-			}
-			opts.RegisterPath = args[i+1]
-			i++
-		case "--migrate-from":
-			if i+1 >= len(args) {
-				return errors.New("Флаг --migrate-from требует значение.")
-			}
-			if err := setAction("migrate"); err != nil {
-				return err
-			}
-			opts.RegisterPath = args[i+1]
-			i++
-		case "--unregister":
-			if i+1 >= len(args) {
-				return errors.New("Флаг --unregister требует значение.")
-			}
-			if err := setAction("unregister"); err != nil {
-				return err
-			}
-			opts.Unregister = args[i+1]
-			i++
-		case "--name":
-			if i+1 >= len(args) {
-				return errors.New("Флаг --name требует значение.")
-			}
-			opts.RegisterName = args[i+1]
-			i++
-		case "--default-branch":
-			if i+1 >= len(args) {
-				return errors.New("Флаг --default-branch требует значение.")
-			}
-			opts.DefaultBranch = args[i+1]
-			i++
-		case "--kind":
-			if i+1 >= len(args) {
-				return errors.New("Флаг --kind требует значение.")
-			}
-			opts.Kind = args[i+1]
-			i++
-		case "--sync":
-			if err := setAction("sync"); err != nil {
-				return err
-			}
-		case "--list":
-			if err := setAction("list"); err != nil {
-				return err
-			}
-		case "--status":
-			if err := setAction("status"); err != nil {
-				return err
-			}
+			return fmt.Errorf("Флаг %s перенесён в `yah workspace %s`.", arg, sub)
 		default:
 			if strings.HasPrefix(arg, "-") {
 				return fmt.Errorf("Неизвестный параметр: %s", arg)
@@ -1821,6 +1790,10 @@ func cmdInstall(ctx context.Context, args []string) error {
 			opts.Target = arg
 		}
 	}
+	if !hasScriptFlag && interactiveTerminal() {
+		_, err := wizard.Run(ctx, wizard.Options{Target: opts.Target})
+		return err
+	}
 	return installer.Run(ctx, core.NewExecGitRunner(), opts)
 }
 
@@ -1828,12 +1801,10 @@ func cmdSync(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
 		fmt.Print(`Использование: yah sync [путь-к-проекту] [флаги]
 
-Синхронизирует файлы харнесса в проекте (или multi-repo workspace) с текущей версией бинарника yah.
-Профиль (minimal|standard|full) определяется автоматически по установленному манифесту.
+Синхронизирует файлы и установленные хуки харнесса в проекте (или multi-repo workspace) с текущей версией yah.
+Профиль, multi-repo режим и наличие хуков определяются автоматически.
 
 Флаги:
-  --profile minimal|standard|full   Переопределить профиль шаблонов
-  --with-hooks                      Установить/обновить git-гардрейлы
   --dry-run                         Показать план изменений без записи
   --no-commit                       Не создавать автоматический коммит
 `)
@@ -1845,16 +1816,8 @@ func cmdSync(ctx context.Context, args []string) error {
 		switch arg {
 		case "--dry-run":
 			opts.DryRun = true
-		case "--with-hooks":
-			opts.WithHooks = true
 		case "--no-commit":
 			opts.NoCommit = true
-		case "--profile":
-			if i+1 >= len(args) {
-				return errors.New("Флаг --profile требует значение (minimal|standard|full).")
-			}
-			opts.Profile = args[i+1]
-			i++
 		default:
 			if strings.HasPrefix(arg, "-") {
 				return fmt.Errorf("Неизвестный параметр: %s", arg)
@@ -1873,13 +1836,12 @@ func cmdUpdate(ctx context.Context, args []string) error {
 		fmt.Print(`Использование: yah update [флаги]
 
 Обновляет бинарник yah до последнего (или указанного) релиза из GitHub Releases.
-Опционально использует YAH_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN или gh auth token (для лимитов API или приватных форков).
+Опционально использует YAH_REPO, YAH_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN или gh auth token.
 
 Флаги:
   --check             Только проверить наличие новой версии, не обновлять
   --version TAG       Установить конкретную версию (например, v0.1.0)
   --force             Переустановить даже если версия совпадает
-  --repo OWNER/REPO   Переопределить GitHub-репозиторий (по умолчанию avganka/yet-another-harness)
 `)
 		return nil
 	}
@@ -1894,16 +1856,10 @@ func cmdUpdate(ctx context.Context, args []string) error {
 		case "--force":
 			opts.Force = true
 		case "--version":
-			if i+1 >= len(args) {
+			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
 				return errors.New("Флаг --version требует значение (например, v0.1.0).")
 			}
 			opts.TargetVersion = args[i+1]
-			i++
-		case "--repo":
-			if i+1 >= len(args) {
-				return errors.New("Флаг --repo требует значение в формате owner/repo.")
-			}
-			opts.Repo = args[i+1]
 			i++
 		default:
 			return fmt.Errorf("Неизвестный параметр: %s", arg)
@@ -1913,20 +1869,97 @@ func cmdUpdate(ctx context.Context, args []string) error {
 	return err
 }
 
-func cmdRuntime(ctx context.Context, args []string) error {
-	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah runtime [--runtime auto|orca|opencode|codex|claude|manual]")
-		return nil
-	}
-	runtimeFlag := ""
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--runtime" && i+1 < len(args) {
-			runtimeFlag = args[i+1]
-			i++
+func cmdInfo(ctx context.Context, args []string) error {
+	const usage = `Использование: yah info [подкоманда] [флаги]
+
+Без подкоманды выводит сводку окружения и текущего проекта.
+
+Подкоманды:
+  runtime [--runtime auto|orca|opencode|codex|claude|manual]   Активный рантайм и Capabilities
+  models [--runtime auto|orca|opencode|codex|claude]           Доступные модели на машине
+  config                                                       Полная схема .yah.json и значения по умолчанию`
+	if len(args) > 0 {
+		switch args[0] {
+		case "runtime":
+			return cmdInfoRuntime(ctx, args[1:])
+		case "models":
+			return cmdInfoModels(ctx, args[1:])
+		case "config":
+			if hasHelpFlag(args[1:]) {
+				fmt.Println("Использование: yah info config — полная схема .yah.json и значения по умолчанию")
+				return nil
+			}
+			if len(args) > 1 {
+				return fmt.Errorf("Неизвестный параметр info config: %s", args[1])
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			return enc.Encode(core.ConfigSchema())
 		}
 	}
-	root, _ := gitTopLevel(ctx)
+	if hasHelpFlag(args) {
+		fmt.Println(usage)
+		return nil
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("Неизвестная подкоманда info: %s\n%s", args[0], usage)
+	}
+	git := core.NewExecGitRunner()
+	orca := core.NewExecOrcaClient()
+	root, cfg := resolveInfoRoot(ctx)
+	rtName := "manual"
+	if rt, rerr := agentrt.Resolve(ctx, git, orca, root, "", cfg.Runtime); rerr == nil && rt != nil {
+		rtName = rt.Name()
+	}
+	_, cfgErr := os.Stat(filepath.Join(root, ".yah.json"))
+	_, hooksInstalled := guardrails.HooksInstalledNoGit(root)
+	encoded, _ := json.MarshalIndent(map[string]any{
+		"version":         version,
+		"root":            root,
+		"workspace":       workspace.IsWorkspace(root),
+		"has_config":      cfgErr == nil,
+		"hooks_installed": hooksInstalled,
+		"runtime":         rtName,
+	}, "", "  ")
+	fmt.Println(string(encoded))
+	return nil
+}
+
+func resolveInfoRoot(ctx context.Context) (string, core.GateConfig) {
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		root, _ = os.Getwd()
+	}
 	cfg, _ := core.LoadGateConfig(root)
+	return root, cfg
+}
+
+func resolveInfoRuntimeContext(ctx context.Context, args []string) (root, runtimeFlag string, cfg core.GateConfig, err error) {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--runtime" {
+			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
+				return "", "", cfg, errors.New("Флаг --runtime требует значение.")
+			}
+			runtimeFlag = args[i+1]
+			i++
+			continue
+		}
+		return "", "", cfg, fmt.Errorf("Неизвестный параметр: %s", args[i])
+	}
+	root, cfg = resolveInfoRoot(ctx)
+	return root, runtimeFlag, cfg, nil
+}
+
+func cmdInfoRuntime(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah info runtime [--runtime auto|orca|opencode|codex|claude|manual]")
+		return nil
+	}
+	root, runtimeFlag, cfg, err := resolveInfoRuntimeContext(ctx, args)
+	if err != nil {
+		return err
+	}
 	rows, active, err := agentrt.InspectRuntimes(ctx, core.NewExecGitRunner(), core.NewExecOrcaClient(), root, runtimeFlag, cfg.Runtime)
 	if err != nil {
 		return err
@@ -1939,35 +1972,15 @@ func cmdRuntime(ctx context.Context, args []string) error {
 	return nil
 }
 
-func cmdSetup(ctx context.Context, args []string) error {
+func cmdInfoModels(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah setup [target] — интерактивный мастер первичной настройки харнесса")
+		fmt.Println("Использование: yah info models [--runtime auto|orca|opencode|codex|claude]")
 		return nil
 	}
-	target := ""
-	for _, a := range args {
-		if !strings.HasPrefix(a, "-") && target == "" {
-			target = a
-		}
+	root, runtimeFlag, cfg, err := resolveInfoRuntimeContext(ctx, args)
+	if err != nil {
+		return err
 	}
-	_, err := wizard.Run(ctx, wizard.Options{Target: target})
-	return err
-}
-
-func cmdModels(ctx context.Context, args []string) error {
-	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah models [--runtime auto|orca|opencode|codex|claude]")
-		return nil
-	}
-	runtimeFlag := ""
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--runtime" && i+1 < len(args) {
-			runtimeFlag = args[i+1]
-			i++
-		}
-	}
-	root, _ := gitTopLevel(ctx)
-	cfg, _ := core.LoadGateConfig(root)
 	rt, err := agentrt.Resolve(ctx, core.NewExecGitRunner(), core.NewExecOrcaClient(), root, runtimeFlag, cfg.Runtime)
 	if err != nil {
 		return err
@@ -1981,23 +1994,4 @@ func cmdModels(ctx context.Context, args []string) error {
 	}, "", "  ")
 	fmt.Println(string(encoded))
 	return nil
-}
-
-func cmdConfig(args []string) error {
-	const usage = `Использование:
-  yah config schema     Показать полную схему .yah.json, дефолты и допустимые enum-значения
-  yah config defaults   Псевдоним для yah config schema`
-	if len(args) == 0 || hasHelpFlag(args) {
-		fmt.Println(usage)
-		return nil
-	}
-	switch args[0] {
-	case "schema", "defaults":
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		return enc.Encode(core.ConfigSchema())
-	default:
-		return fmt.Errorf("Неизвестная команда config: %s\n%s", args[0], usage)
-	}
 }

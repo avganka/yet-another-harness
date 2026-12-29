@@ -64,7 +64,7 @@ MCP-драйвер — встроенный JSON-RPC 2.0 клиент на ст�
 ```
 
 ```sh
-yah secrets set WIKI_TOKEN
+yah ext secrets set WIKI_TOKEN
 yah ext doctor
 yah ext actions wiki
 yah ext schema wiki get_page
@@ -110,7 +110,7 @@ yah ext call wiki get_page '{"id":"arch-overview"}'
 ```
 
 ```sh
-yah secrets set LINEAR_TOKEN
+yah ext secrets set LINEAR_TOKEN
 yah ext trust linear
 yah ext call linear get_issue '{"id":"ENG-101"}'
 ```

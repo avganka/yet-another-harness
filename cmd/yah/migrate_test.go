@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -248,20 +249,160 @@ func TestHelpFlagsHaveNoSideEffects(t *testing.T) {
 	}
 }
 
-func TestConfigSchemaAndGatesCheckDefaultHeadAndNonInteractiveInstall(t *testing.T) {
-	if err := cmdConfig([]string{"schema"}); err != nil {
-		t.Fatalf("config schema failed: %v", err)
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := cmdConfig([]string{"defaults"}); err != nil {
-		t.Fatalf("config defaults failed: %v", err)
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	fn()
+	_ = w.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := cmdConfig([]string{"--help"}); err != nil {
-		t.Fatalf("config --help failed: %v", err)
+	return string(out)
+}
+
+func TestSimplifiedCLISurfaceAndNonInteractiveInstall(t *testing.T) {
+	ctx := context.Background()
+
+	// yah info: config, --help, and subcommand --help dispatch.
+	if err := cmdInfo(ctx, []string{"config"}); err != nil {
+		t.Fatalf("info config failed: %v", err)
+	}
+	if err := cmdInfo(ctx, []string{"--help"}); err != nil {
+		t.Fatalf("info --help failed: %v", err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"info", "runtime", "--help"}, "yah info runtime"},
+		{[]string{"info", "models", "--help"}, "yah info models"},
+		{[]string{"info", "config", "--help"}, "yah info config"},
+		{[]string{"gates", "slop", "--help"}, "yah gates slop"},
+		{[]string{"ext", "secrets", "--help"}, "yah ext secrets"},
+	} {
+		out := captureStdout(t, func() {
+			if code := run(tc.args); code != 0 {
+				t.Fatalf("run(%v) exited %d, want 0", tc.args, code)
+			}
+		})
+		if !strings.Contains(out, tc.want) {
+			t.Fatalf("run(%v) stdout = %q, want substring %q", tc.args, out, tc.want)
+		}
+	}
+
+	// yah info runtime/models reject invalid flags and missing --runtime value.
+	if err := cmdInfo(ctx, []string{"runtime", "--unknown"}); err == nil {
+		t.Fatal("expected error for unknown flag in info runtime")
+	}
+	if err := cmdInfo(ctx, []string{"models", "--runtime"}); err == nil {
+		t.Fatal("expected error for missing --runtime value in info models")
+	}
+
+	// yah gates slop exit codes: 0 (clean), 1 (findings & missing file), 2 (no args).
+	slopDir := t.TempDir()
+	cleanFile := filepath.Join(slopDir, "clean.md")
+	if err := os.WriteFile(cleanFile, []byte("Simple factual note.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	slopFile := filepath.Join(slopDir, "slop.md")
+	if err := os.WriteFile(slopFile, []byte("Let's delve into this tapestry of seamless synergy!\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{"gates", "slop", cleanFile}); code != 0 {
+		t.Fatalf("gates slop clean file exited %d, want 0", code)
+	}
+	if code := run([]string{"gates", "slop", slopFile}); code != 1 {
+		t.Fatalf("gates slop dirty file exited %d, want 1", code)
+	}
+	if code := run([]string{"gates", "slop", filepath.Join(slopDir, "missing.md")}); code != 1 {
+		t.Fatalf("gates slop missing file exited %d, want 1", code)
+	}
+	if code := run([]string{"gates", "slop"}); code != 2 {
+		t.Fatalf("gates slop without args exited %d, want 2", code)
+	}
+
+	// Removed redundant flags must return unknown-flag errors.
+	if err := cmdInstall(ctx, []string{"-i"}); err == nil {
+		t.Fatal("expected error for removed -i flag in install")
+	}
+	if err := cmdInstall(ctx, []string{"--non-interactive"}); err == nil {
+		t.Fatal("expected error for removed --non-interactive flag in install")
+	}
+	if err := cmdSync(ctx, []string{"--with-hooks"}); err == nil {
+		t.Fatal("expected error for removed --with-hooks flag in sync")
+	}
+	if err := cmdSync(ctx, []string{"--profile", "minimal"}); err == nil {
+		t.Fatal("expected error for removed --profile flag in sync")
+	}
+	if err := cmdUpdate(ctx, []string{"--repo", "foo/bar"}); err == nil {
+		t.Fatal("expected error for removed --repo flag in update")
+	}
+	if err := cmdUpdate(ctx, []string{"--version", "--force"}); err == nil {
+		t.Fatal("expected error for --version followed by another flag")
+	}
+
+	// yah ext secrets list works outside any git repo.
+	nonGitDir := t.TempDir()
+	t.Setenv("HOME", nonGitDir)
+	t.Chdir(nonGitDir)
+	if err := cmdExt(ctx, []string{"secrets", "list"}); err != nil {
+		t.Fatalf("ext secrets list outside git repo failed: %v", err)
+	}
+
+	// yah workspace migrate auto-initializes a non-workspace target directory.
+	git := core.NewExecGitRunner()
+	srcRepo := filepath.Join(t.TempDir(), "svc-api")
+	if err := os.MkdirAll(srcRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := git.Run(ctx, srcRepo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(srcRepo, "README.md"), []byte("api\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, srcRepo, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, srcRepo, "commit", "-m", "init"); err != nil {
+		t.Fatal(err)
+	}
+	wsDir := t.TempDir()
+	if err := cmdWorkspace(ctx, []string{"migrate", srcRepo, "--workspace-root", wsDir}); err != nil {
+		t.Fatalf("workspace migrate auto-init failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "workspace.json")); err != nil {
+		t.Fatalf("expected workspace.json auto-created: %v", err)
+	}
+
+	// Legacy workspace flags on yah install fail with a pointer to yah workspace.
+	if err := cmdInstall(ctx, []string{"--register", "./svc"}); err == nil || !strings.Contains(err.Error(), "yah workspace register") {
+		t.Fatalf("expected yah workspace hint for --register, got: %v", err)
+	}
+
+	// Removed duplicate top-level commands return exit code 2.
+	for _, old := range []string{"setup", "slop-check", "secrets", "runtime", "models", "config"} {
+		if code := run([]string{old}); code != 2 {
+			t.Fatalf("expected exit code 2 for removed command %q, got %d", old, code)
+		}
 	}
 
 	// yah install TMPDIR --no-commit --yes works cleanly without hanging.
 	installDir := t.TempDir()
-	if err := cmdInstall(context.Background(), []string{installDir, "--no-commit", "--yes", "--profile", "minimal"}); err != nil {
+	if err := cmdInstall(ctx, []string{installDir, "--no-commit", "--yes", "--profile", "minimal"}); err != nil {
 		t.Fatalf("install --yes failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(installDir, "AGENTS.md")); err != nil {
@@ -270,8 +411,6 @@ func TestConfigSchemaAndGatesCheckDefaultHeadAndNonInteractiveInstall(t *testing
 
 	// yah gates check with 0 args defaults to HEAD and passes.
 	repoDir := t.TempDir()
-	git := core.NewExecGitRunner()
-	ctx := context.Background()
 	for _, args := range [][]string{
 		{"init", "-b", "main"},
 		{"config", "user.name", "Test"},
@@ -293,5 +432,8 @@ func TestConfigSchemaAndGatesCheckDefaultHeadAndNonInteractiveInstall(t *testing
 	t.Chdir(repoDir)
 	if err := cmdGates(ctx, []string{"check"}); err != nil {
 		t.Fatalf("gates check with default HEAD failed: %v", err)
+	}
+	if err := cmdInfo(ctx, nil); err != nil {
+		t.Fatalf("info summary failed: %v", err)
 	}
 }

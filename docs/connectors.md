@@ -43,8 +43,8 @@ cp -n examples/connectors/gitlab.json "$connector_dir/"
 Затем из любого Git worktree сохраните токен нужного сервиса и проверьте коннектор. Для командной настройки положите файл в `.yah/connectors/` проекта и подтвердите доверие через `yah ext trust github` или `yah ext trust gitlab`.
 
 ```sh
-yah secrets set GITHUB_TOKEN
-yah secrets set GITLAB_TOKEN
+yah ext secrets set GITHUB_TOKEN
+yah ext secrets set GITLAB_TOKEN
 yah ext doctor
 
 yah ext call github get_repository '{"owner":"acme","repo":"demo"}'
@@ -153,7 +153,7 @@ yah ext call gitlab create_change_request '{"repository":"acme/demo","head":"fea
 }
 ```
 
-Замените адрес и путь данными API вашей вики. Если сервис требует токен, сохраните его командой `yah secrets set WIKI_TOKEN`. В JSON остаётся только имя секрета. Проверьте конфиг через `yah ext list`, изучите действия через `yah ext actions wiki` и вызовите `yah ext call wiki search_pages '{"query":"architecture"}'`.
+Замените адрес и путь данными API вашей вики. Если сервис требует токен, сохраните его командой `yah ext secrets set WIKI_TOKEN`. В JSON остаётся только имя секрета. Проверьте конфиг через `yah ext list`, изучите действия через `yah ext actions wiki` и вызовите `yah ext call wiki search_pages '{"query":"architecture"}'`.
 
 ## Teleport через exec и вики через MCP
 
@@ -173,7 +173,7 @@ yah ext call teleport get_status
 Скопируйте [wiki.json](../examples/connectors/wiki.json) в каталог коннекторов. Укажите адрес **MCP-сервера вики**, его хост в `allowed_hosts` и фактические имена инструментов чтения в `allow_actions`. Пример использует Streamable HTTP и Bearer-токен из `WIKI_TOKEN`. Если у вики есть только REST API, используйте HTTP-пример выше.
 
 ```sh
-yah secrets set WIKI_TOKEN
+yah ext secrets set WIKI_TOKEN
 yah ext actions wiki
 yah ext schema wiki get_page
 ```
@@ -211,10 +211,10 @@ yah ext call local_status get_status
 ## Секреты и доверие
 
 ```sh
-yah secrets set WIKI_TOKEN
-yah secrets list
+yah ext secrets set WIKI_TOKEN
+yah ext secrets list
 yah ext trust wiki
-yah secrets unset WIKI_TOKEN
+yah ext secrets unset WIKI_TOKEN
 ```
 
 `set` читает значение из терминала с отключённым эхом. Файл `env.local` хранит записи `KEY="value"` по одной на строку, сохраняет комментарии `#` при обновлении и имеет права `0600`. `list` показывает только имена. Перед вызовом проверяются все объявленные ключи. В выводе маскируются переданные значения, их кодированные формы и известные шаблоны секретов (`core.Redact`). Для дополнительной привязки секрета к конкретным хостам или именам коннекторов можно создать файл `~/.yah/secrets-policy.json` с правами `0600` (`{"TOKEN": {"hosts": ["api.example.com"], "connectors": ["myconn"]}}`).

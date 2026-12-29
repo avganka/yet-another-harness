@@ -120,7 +120,7 @@ yah ext call local_status get_status
 ```
 
 ```sh
-yah secrets set ANALYTICS_DSN
+yah ext secrets set ANALYTICS_DSN
 yah ext trust db_readonly
 yah ext doctor
 yah ext call db_readonly describe_table '{"table":"orders"}'
