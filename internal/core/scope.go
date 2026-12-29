@@ -94,6 +94,10 @@ func (s *SingleRepoScope) ResolveEnds(ctx context.Context, git GitRunner, rawVal
 	return nil, trimmed, nil
 }
 
-func (s *SingleRepoScope) MergeCommandHint(_ *FlowState, branch string) string {
-	return fmt.Sprintf("git merge %s (в ветку %s)", s.defaultBranch, branch)
+func (s *SingleRepoScope) MergeCommandHint(state *FlowState, branch string) string {
+	target := s.defaultBranch
+	if state != nil {
+		target = state.Target(target)
+	}
+	return fmt.Sprintf("git merge %s (в ветку %s)", target, branch)
 }

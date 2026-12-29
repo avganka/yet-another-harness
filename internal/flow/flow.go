@@ -579,7 +579,7 @@ func handleDispatch(
 		return nil, err
 	}
 	defaultBranch := hctx.Scope.DefaultBranch()
-	if branch == "" || hctx.Config.EffectiveGit().Protected(branch) || branch == defaultBranch {
+	if branch == "" || hctx.Config.EffectiveGit().Protected(branch) || branch == defaultBranch || branch == state.TargetBranch {
 		return nil, errors.New("Для работы агентов нужна отдельная незащищённая ветка.")
 	}
 
@@ -658,7 +658,7 @@ func handleDispatch(
 			if err != nil {
 				return nil, err
 			}
-			reposState, roHeads, err := workspace.EnsureFeatureWorktrees(ctx, hctx.Git, hctx.Root, slug, affected, branch, state.Repos, state.Ticket)
+			reposState, roHeads, err := workspace.EnsureTaskWorktrees(ctx, hctx.Git, hctx.Root, slug, affected, branch, state)
 			if err != nil {
 				return nil, err
 			}
@@ -709,7 +709,11 @@ func handleDispatch(
 			state.SyncStrategy = hctx.Config.EffectiveGit().SyncStrategy
 			state.SyncTargets = map[string]string{}
 			for _, t := range hctx.Scope.Targets(state, nil, "", "") {
-				ref := "refs/heads/" + t.DefaultBranch
+				target := state.Target(t.DefaultBranch)
+				if rs, ok := state.Repos[t.Name]; ok {
+					target = rs.Target()
+				}
+				ref := "refs/heads/" + target
 				g := hctx.Config.EffectiveGit()
 				if !t.IsWorkspaceRoot {
 					local, e := core.LoadGateConfig(t.MainPath)
@@ -719,7 +723,7 @@ func handleDispatch(
 					g = core.MergeGitConfig(hctx.Config.Git, local.Git)
 				}
 				if g.FetchEnabled() {
-					ref, err = core.RefreshBase(ctx, hctx.Git, t.Path, g.Remote, t.DefaultBranch, "")
+					ref, err = core.RefreshBase(ctx, hctx.Git, t.Path, g.Remote, target, "")
 					if err != nil {
 						return nil, err
 					}

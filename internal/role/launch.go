@@ -71,6 +71,7 @@ func joinSortedSections(sections []core.PromptSection) string {
 
 // LaunchOptions configures launching or continuing a role chat.
 type LaunchOptions struct {
+	Selection     core.TaskSelection
 	Role          string
 	Slug          string
 	DispatchToken string
@@ -131,6 +132,13 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 		return nil, err
 	}
 	opts.Packs = normPacks
+	if roleName == "planner" {
+		if err := workspace.ResolveSelection(ctx, hctx.Git, hctx.Root, hctx.Config.EffectiveGit(), &opts.Selection); err != nil {
+			return nil, err
+		}
+	} else if opts.Selection.WorkType != "" || opts.Selection.TargetBranch != "" || len(opts.Selection.RepoTargets) > 0 {
+		return nil, errors.New("--type и --target доступны только Planner")
+	}
 	info := opts.WorktreeInfo
 	if info == nil {
 		var err error
@@ -165,7 +173,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	}
 
 	if roleName == "planner" {
-		if err := core.RememberTicket(ctx, workCtx.Store, wtRoot, slug, opts.Ticket); err != nil {
+		if err := opts.Selection.Remember(ctx, workCtx.Store, wtRoot, slug, opts.Ticket); err != nil {
 			return nil, err
 		}
 		if err := core.RememberPacks(ctx, workCtx.Store, wtRoot, slug, opts.Packs); err != nil {
@@ -620,8 +628,11 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 	if err != nil {
 		return nil, err
 	}
-	g := cfg.EffectiveGit()
+	g := cfg.EffectiveGit().ForTask(opts.Selection.WorkType)
 	defaultBranchFn := func(r string) (string, error) {
+		if opts.Selection.TargetBranch != "" {
+			return opts.Selection.TargetBranch, nil
+		}
 		if workspace.IsWorkspace(r) {
 			cfg, err := workspace.LoadConfig(ctx, git, r)
 			if err == nil {
@@ -729,6 +740,9 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 			Branch:     "research/" + opts.Slug,
 			Base:       opts.Base,
 			DefaultBranchFn: func(r string) (string, error) {
+				if opts.Selection.TargetBranch != "" {
+					return opts.Selection.TargetBranch, nil
+				}
 				if workspace.IsWorkspace(r) {
 					cfg, err := workspace.LoadConfig(ctx, git, r)
 					if err == nil {
@@ -754,6 +768,9 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 		Base:              opts.Base,
 		Existing:          dispatched,
 		DefaultBranchFn: func(r string) (string, error) {
+			if opts.Selection.TargetBranch != "" {
+				return opts.Selection.TargetBranch, nil
+			}
 			if workspace.IsWorkspace(r) {
 				cfg, err := workspace.LoadConfig(ctx, git, r)
 				if err == nil {

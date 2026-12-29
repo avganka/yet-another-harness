@@ -301,6 +301,15 @@ func EnsureFeatureWorktrees(
 	branch string,
 	existing map[string]core.RepoState, tickets ...string,
 ) (map[string]core.RepoState, map[string]string, error) {
+	state := &core.FlowState{Repos: existing}
+	if len(tickets) > 0 {
+		state.Ticket = tickets[0]
+	}
+	return EnsureTaskWorktrees(ctx, git, root, slug, affected, branch, state)
+}
+
+func EnsureTaskWorktrees(ctx context.Context, git core.GitRunner, root, slug string, affected []string, branch string, state *core.FlowState) (map[string]core.RepoState, map[string]string, error) {
+	existing := state.Repos
 	resolvedRoot := resolveClean(root)
 	cfg, err := LoadConfig(ctx, git, resolvedRoot)
 	if err != nil {
@@ -349,8 +358,8 @@ func EnsureFeatureWorktrees(
 			reposState[name] = core.RepoState{
 				Base:          baseSHA,
 				Branch:        branch,
-				DefaultBranch: cfg.DefaultBranch,
-				MainPath:      resolvedRoot,
+				DefaultBranch: cfg.DefaultBranch, TargetBranch: state.TargetBranch, WorkType: state.WorkType,
+				MainPath: resolvedRoot,
 			}
 			continue
 		}
@@ -365,23 +374,46 @@ func EnsureFeatureWorktrees(
 			return nil, nil, err
 		}
 		g := core.MergeGitConfig(rootCfg.Git, localCfg.Git)
+		g.DefaultBranch = info.DefaultBranch
+		key, target := prev.WorkType, prev.TargetBranch
+		if !hasPrev {
+			key = state.WorkType
+			if g.Branches[key].Into == "" {
+				key = g.DefaultType()
+			}
+			target = state.RepoTargets[name]
+			if target == "" && (localCfg.Git == nil || localCfg.Git.Branches == nil) && rootCfg.EffectiveGit().DefaultType() != "" {
+				target = state.TargetBranch
+			}
+			key, target, err = g.ResolveTask(ctx, git, repoMain, key, target)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		baseBranch := target
+		if baseBranch == "" {
+			baseBranch = info.DefaultBranch
+		}
+		g = g.ForTask(key)
 		serviceBranch := branch
-		if localCfg.Git != nil && localCfg.Git.BranchTemplate != "" {
+		if hasPrev && prev.Branch != "" {
+			serviceBranch = prev.Branch
+		} else if localCfg.Git != nil && (localCfg.Git.BranchTemplate != "" || localCfg.Git.Branches != nil) {
 			ticket := g.ExtractTicket(branch)
-			if len(tickets) > 0 && tickets[0] != "" {
-				ticket = tickets[0]
+			if state.Ticket != "" {
+				ticket = state.Ticket
 			}
 			serviceBranch = g.RenderBranchName(slug, ticket)
 		}
 		branch := serviceBranch
-		startRef := "refs/heads/" + info.DefaultBranch
+		startRef := "refs/heads/" + baseBranch
 		if !hasPrev && g.FetchEnabled() {
-			startRef, err = core.RefreshBase(ctx, git, repoMain, g.Remote, info.DefaultBranch, "")
+			startRef, err = core.RefreshBase(ctx, git, repoMain, g.Remote, baseBranch, "")
 			if err != nil {
 				return nil, nil, err
 			}
 		}
-		if branch == info.DefaultBranch || g.Protected(branch) {
+		if branch == baseBranch || branch == info.DefaultBranch || g.Protected(branch) {
 			return nil, nil, fmt.Errorf("Ветка фичи «%s» совпадает с основной веткой «%s» репо «%s».", branch, info.DefaultBranch, name)
 		}
 		wtPath := filepath.Join(container, name)
@@ -405,8 +437,8 @@ func EnsureFeatureWorktrees(
 				reposState[name] = core.RepoState{
 					Base:          baseSHA,
 					Branch:        branch,
-					DefaultBranch: info.DefaultBranch,
-					MainPath:      repoMain,
+					DefaultBranch: info.DefaultBranch, TargetBranch: target, WorkType: key,
+					MainPath: repoMain,
 				}
 				continue
 			}
@@ -441,8 +473,8 @@ func EnsureFeatureWorktrees(
 			reposState[name] = core.RepoState{
 				Base:          baseSHA,
 				Branch:        branch,
-				DefaultBranch: info.DefaultBranch,
-				MainPath:      repoMain,
+				DefaultBranch: info.DefaultBranch, TargetBranch: target, WorkType: key,
+				MainPath: repoMain,
 			}
 			continue
 		}
@@ -467,8 +499,8 @@ func EnsureFeatureWorktrees(
 		reposState[name] = core.RepoState{
 			Base:          baseSHA,
 			Branch:        branch,
-			DefaultBranch: info.DefaultBranch,
-			MainPath:      repoMain,
+			DefaultBranch: info.DefaultBranch, TargetBranch: target, WorkType: key,
+			MainPath: repoMain,
 		}
 	}
 
@@ -679,4 +711,22 @@ func InstallWorkspaceGuardrails(ctx context.Context, git core.GitRunner, root st
 		"workspace": wsRes,
 		"repos":     repoResults,
 	}, nil
+}
+
+// ResolveSelection resolves the root now. Child branches are selected when the spec is approved.
+func ResolveSelection(ctx context.Context, git core.GitRunner, root string, g core.GitConfig, sel *core.TaskSelection) error {
+	if len(sel.RepoTargets) > 0 {
+		cfg, err := LoadConfig(ctx, git, root)
+		if err != nil {
+			return err
+		}
+		for name := range sel.RepoTargets {
+			if _, ok := cfg.Repos[name]; !ok {
+				return fmt.Errorf("--target: неизвестный сервис %s", name)
+			}
+		}
+	}
+	var err error
+	sel.WorkType, sel.TargetBranch, err = g.ResolveTask(ctx, git, root, sel.WorkType, sel.TargetBranch)
+	return err
 }

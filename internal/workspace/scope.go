@@ -140,9 +140,9 @@ func (s *WorkspaceRepoScope) MergeCommandHint(state *core.FlowState, _ string) s
 	for i, name := range names {
 		rs := state.Repos[name]
 		if name == WorkspaceRepoName {
-			cmds[i] = fmt.Sprintf("git merge %s", rs.DefaultBranch)
+			cmds[i] = fmt.Sprintf("git merge %s", rs.Target())
 		} else {
-			cmds[i] = fmt.Sprintf("git -C %s/%s merge %s", s.cfg.ReposDir, name, rs.DefaultBranch)
+			cmds[i] = fmt.Sprintf("git -C %s/%s merge %s", s.cfg.ReposDir, name, rs.Target())
 		}
 	}
 	return strings.Join(cmds, "; ")
