@@ -7,6 +7,12 @@
 
 ### Добавлено
 
+- В `git.branches` можно задать роли веток, цели задач, защиту и правила push. Команды `yah role planner` и `yah worktree` принимают `--type` и `--target`, включая цели отдельных сервисов. `yah info git` показывает активные ветки.
+- Мастер `yah install` и флаг `--git-flow` поддерживают пресеты `trunk`, `release`, `gitflow`, `env`. Детектор `yah migrate` рекомендует схему по веткам проекта.
+- FLOW синхронизирует и завершает задачу в выбранной ветке. Локальное слияние поддерживает отдельный worktree цели и атомарное обновление закрытой ветки. Для hotfix выводятся подсказки по переносу исправления.
+- `yah doc` читает инструкции из бинарника. В исходниках YAH и при `embedded_docs: true` установщик пропускает копирование шаблонов.
+- Локальные сборки из исходников получают версии RC или dev. `yah update --check` отличает их от стабильных релизов.
+
 - **Расширенный детектор AI-slop и проектная память (`.yah/slop.json`):**
   - В `yah gates slop` добавлены категории на базе WP:AISIGNS (RU/EN: `ai-artifact`, `significance-puff`, `superficial-tail`, `copula-avoidance`, `canned-assurance`, `vague-attribution`, `marketing-cliche`, `bot-bureaucracy`, `inline-bold-list`, `emoji-list`, `ai-vocab-density`) с пропуском fenced code-блоков и флагами `--rules <path>` / `--no-project-rules`.
   - Добавлены подкоманды `yah gates slop rules` и `yah gates slop learn` (`--ban`/`--regex`/`--replace`, `--allow`, `--rule`/`--type all|article|ticket|docs|public`, `--example-bad`/`--example-good`, `--disable`/`--enable`), а скилл `$de-slop` и `roles.md` обновлены под написание и вычитку статей, тикетов, доков, сайтов, UI и ботов с проектным самообучением.

@@ -39,6 +39,8 @@ irm https://raw.githubusercontent.com/avganka/yet-another-harness/master/install
 
 > При использовании приватного форка или при лимитах GitHub API установщик и `yah update` автоматически подхватят `GH_TOKEN` / `GITHUB_TOKEN` (или `gh auth token`).
 
+На ветке `release/v0.3.0` сборка из исходников получает версию вида `v0.3.0-rc.12+gabc1234`. RC остаются локальными. На теге используется сам тег, на других ветках — `<тег>+dev.<N>.g<SHA>`. Команда `yah update --check` показывает стабильный релиз, а `yah update --force` переключает на него.
+
 ### 2. Настройка проекта и обновления
 
 ```bash
@@ -46,7 +48,7 @@ irm https://raw.githubusercontent.com/avganka/yet-another-harness/master/install
 yah install [путь-к-проекту]
 
 # Неинтерактивная установка (для скриптов/CI — с --yes или флагами):
-yah install [путь-к-проекту] --yes [--with-hooks] [--workspace] [--no-commit]
+yah install [путь-к-проекту] --yes [--git-flow release] [--with-hooks] [--workspace] [--no-commit]
 
 # Обновить сам бинарник yah из GitHub Releases:
 yah update                  # или yah update --check / yah update --version v0.1.0
@@ -55,7 +57,11 @@ yah update                  # или yah update --check / yah update --version v
 yah sync [путь-к-проекту]   # автоопределяет multi-repo workspace и хуки
 ```
 
-Установщик и `yah sync` добавляют/обновляют `.agents/skills/` и `.md`-инструкции в `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`, и автоматически коммитят только управляемые файлы харнесса (`--no-commit` отключает автокоммит).
+Выберите `trunk`, `release`, `gitflow` или `env` в мастере либо через `--git-flow`. Проверить [схему веток](docs/gitflow.md) можно командой `yah info git`.
+
+В исходниках YAH и проектах с `"embedded_docs": true` инструкции доступны из бинарника через `yah doc orchestrator`, `yah doc roles` и `yah doc planner`. Установка и синхронизация пропускают копирование шаблонов.
+
+В остальных проектах установщик и `yah sync` добавляют/обновляют `.agents/skills/` и `.md`-инструкции в `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`, и автоматически коммитят только управляемые файлы харнесса (`--no-commit` отключает автокоммит).
 
 Если в проекте уже есть правила Cursor / старый харнесс / собственные хуки, запустите помощника по миграции:
 

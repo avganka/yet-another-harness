@@ -5,11 +5,11 @@ description: "Начать или продолжить анализ фичи Orc
 
 # Planner
 
-1. Из описания выведи короткий английский slug. Для дополнения используй прежний slug. Если задачи нет, уточни её. Если известен ID задачи, передай `--ticket ID`. Учитывай `git.branch_template` из .yah.json. При нестандартной ветке добавь --branch с её именем. Для Planner укажи --base только при явном выборе базы.
+1. Из описания выведи короткий английский slug. Для дополнения используй прежний slug. Если задачи нет, уточни её. Если известен ID задачи, передай `--ticket ID`. Проверь `yah info git`. Передай согласованные `--type` и `--target` (в multi-repo также `--target repo=branch`). Без схемы действует `git.branch_template`. При нестандартной ветке добавь --branch с её именем. Для Planner укажи --base только при явном выборе базы.
 2. Из корня репозитория запусти команду, заменив SLUG и содержимое stdin на запрос без команды роли. Используй уникальный разделитель в кавычках. Если дополнений нет, оставь stdin пустым.
 
 ```bash
-yah role planner SLUG [--pack backend[,frontend]] <<'YAH_TASK_END'
+yah role planner SLUG [--type TYPE] [--target BRANCH] [--pack backend[,frontend]] <<'YAH_TASK_END'
 Текст запроса
 YAH_TASK_END
 ```
