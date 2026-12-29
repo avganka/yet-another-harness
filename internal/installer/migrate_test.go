@@ -709,3 +709,39 @@ func TestMigrateEnrichesPartialLegacyGitAndSanitizesWorkspaceJsonServices(t *tes
 		t.Fatalf("expected service default_branch=trunk from svc/.yah.json, got %q", wsRep.Detected.Services[0].DefaultBranch)
 	}
 }
+
+func TestMigrateDetectsDevOpsForCaddyComposeProxyService(t *testing.T) {
+	parent := t.TempDir()
+	wsDir := filepath.Join(parent, "ws")
+	proxyDir := filepath.Join(parent, "proxy")
+	migrationFile(t, proxyDir, "docker-compose.yml", "services:\n  caddy:\n    image: caddy:2.9\n")
+	migrationFile(t, proxyDir, "Caddyfile", "import sites/*.caddy\n")
+	migrationFile(t, proxyDir, "sites/movie.caddy", "example.com {\n  reverse_proxy movie-api:8080\n}\n")
+	migrationFile(t, proxyDir, "deploy.sh", "#!/usr/bin/env bash\n")
+	migrationFile(t, proxyDir, "ARCHITECTURE.md", "# Proxy\n")
+	migrationFile(t, wsDir, "workspace.json", `{
+  "repos_dir": "repos",
+  "repos": {
+    "proxy": {"path": "../proxy", "domain": "edge"}
+  }
+}`)
+
+	// 1. Multi-repo workspace plan detects proxy as kind=devops with packs=[devops].
+	wsRep := report(t, MigrationOptions{Target: wsDir})
+	if wsRep.Detected == nil || len(wsRep.Detected.Services) != 1 {
+		t.Fatalf("expected 1 detected service, got %+v", wsRep.Detected)
+	}
+	svc := wsRep.Detected.Services[0]
+	if svc.Kind != "devops" || !slices.Equal(svc.Packs, []string{"devops"}) {
+		t.Fatalf("expected proxy detected as devops, got kind=%q packs=%v", svc.Kind, svc.Packs)
+	}
+
+	// 2. Service-level --config-only auto-fills packs=["devops"].
+	svcRep := report(t, MigrationOptions{Target: proxyDir, ConfigOnly: true})
+	if svcRep.Detected == nil || !slices.Equal(svcRep.Detected.Packs, []string{"devops"}) {
+		t.Fatalf("expected proxy config-only packs=[devops], got %+v", svcRep.Detected)
+	}
+	if !slices.Contains(svcRep.AutoFields, "packs") {
+		t.Fatalf("expected packs in auto_fields, got %v", svcRep.AutoFields)
+	}
+}

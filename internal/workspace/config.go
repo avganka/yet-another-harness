@@ -425,7 +425,7 @@ func fileContainsAny(path string, markers []string) bool {
 }
 
 func hasGlobMatch(root, pattern string, wantDir bool) bool {
-	matches, err := filepath.Glob(filepath.Join(root, pattern))
+	matches, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(pattern)))
 	if err != nil {
 		return false
 	}
@@ -439,6 +439,29 @@ func hasGlobMatch(root, pattern string, wantDir bool) bool {
 		}
 	}
 	return false
+}
+
+func hasAppManifest(repoPath string) bool {
+	for _, f := range []string{
+		"go.mod",
+		"package.json",
+		"pyproject.toml",
+		"requirements.txt",
+		"setup.py",
+		"Cargo.toml",
+		"pom.xml",
+		"build.gradle",
+		"build.gradle.kts",
+		"Gemfile",
+		"composer.json",
+		"Package.swift",
+		"mix.exs",
+	} {
+		if isFile(filepath.Join(repoPath, f)) {
+			return true
+		}
+	}
+	return hasGlobMatch(repoPath, "*.csproj", false) || hasGlobMatch(repoPath, "*.sln", false)
 }
 
 // detectDomainPacks detects built-in engineering packs (backend, frontend, ios, android, devops).
@@ -515,17 +538,60 @@ func detectDomainPacks(repoPath string, hasFrontendSignals bool, nodeDeps []stri
 		add("backend")
 	}
 
-	// DevOps detection: only infra-focused repos (not a lone Dockerfile or .github/workflows in an app repo).
+	// DevOps detection:
+	// 1. Unambiguous IaC / K8s / config-management markers (always devops).
 	isDevOps := hasGlobMatch(repoPath, "*.tf", false) ||
 		isFile(filepath.Join(repoPath, "terragrunt.hcl")) ||
 		isFile(filepath.Join(repoPath, "Chart.yaml")) ||
 		isFile(filepath.Join(repoPath, "helmfile.yaml")) ||
 		isFile(filepath.Join(repoPath, "helmfile.yml")) ||
+		isFile(filepath.Join(repoPath, "kustomization.yaml")) ||
+		isFile(filepath.Join(repoPath, "kustomization.yml")) ||
+		isFile(filepath.Join(repoPath, "ansible.cfg")) ||
+		isFile(filepath.Join(repoPath, "playbook.yml")) ||
+		isFile(filepath.Join(repoPath, "playbook.yaml")) ||
+		isFile(filepath.Join(repoPath, "Pulumi.yaml")) ||
+		isFile(filepath.Join(repoPath, "Pulumi.yml")) ||
+		hasGlobMatch(repoPath, "*.pkr.hcl", false) ||
+		isFile(filepath.Join(repoPath, "Vagrantfile")) ||
+		hasGlobMatch(repoPath, "*.nomad", false) ||
+		hasGlobMatch(repoPath, "*.nomad.hcl", false) ||
 		isDir(filepath.Join(repoPath, "terraform")) ||
 		isDir(filepath.Join(repoPath, "helm")) ||
 		isDir(filepath.Join(repoPath, "charts")) ||
 		isDir(filepath.Join(repoPath, "k8s")) ||
-		isDir(filepath.Join(repoPath, "ansible"))
+		isDir(filepath.Join(repoPath, "kubernetes")) ||
+		isDir(filepath.Join(repoPath, "ansible")) ||
+		isDir(filepath.Join(repoPath, "packer"))
+
+	// 2. Edge / reverse-proxy / observability configs when no app domain pack was detected.
+	if !isDevOps && len(packs) == 0 {
+		isDevOps = isFile(filepath.Join(repoPath, "Caddyfile")) ||
+			hasGlobMatch(repoPath, "*.caddy", false) ||
+			hasGlobMatch(repoPath, "sites/*.caddy", false) ||
+			isFile(filepath.Join(repoPath, "traefik.yml")) ||
+			isFile(filepath.Join(repoPath, "traefik.yaml")) ||
+			isFile(filepath.Join(repoPath, "traefik.toml")) ||
+			isFile(filepath.Join(repoPath, "haproxy.cfg")) ||
+			isFile(filepath.Join(repoPath, "envoy.yaml")) ||
+			isFile(filepath.Join(repoPath, "envoy.yml")) ||
+			isFile(filepath.Join(repoPath, "prometheus.yml")) ||
+			isFile(filepath.Join(repoPath, "prometheus.yaml")) ||
+			isFile(filepath.Join(repoPath, "alertmanager.yml")) ||
+			isFile(filepath.Join(repoPath, "alertmanager.yaml"))
+	}
+
+	// 3. Pure-infra Compose / Nginx / systemd stacks (only when no app manifest or other pack exists,
+	//    so regular app or CLI repos with a dev docker-compose.yml or Dockerfile stay unaffected).
+	if !isDevOps && len(packs) == 0 && !hasAppManifest(repoPath) {
+		isDevOps = isFile(filepath.Join(repoPath, "docker-compose.yml")) ||
+			isFile(filepath.Join(repoPath, "docker-compose.yaml")) ||
+			isFile(filepath.Join(repoPath, "compose.yml")) ||
+			isFile(filepath.Join(repoPath, "compose.yaml")) ||
+			isFile(filepath.Join(repoPath, "nginx.conf")) ||
+			hasGlobMatch(repoPath, "conf.d/*.conf", false) ||
+			hasGlobMatch(repoPath, "*.service", false)
+	}
 	if isDevOps {
 		add("devops")
 	}

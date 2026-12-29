@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Исправлено
+
+- Расширена автодетекция пака `devops` (`workspace.DetectRepoKind`, `yah migrate`, `DomainPacksPlugin`): добавлены edge/reverse-proxy и observability-конфиги (`Caddyfile`, `sites/*.caddy`, `traefik.*`, `haproxy.cfg`, `envoy.*`, `prometheus.*`, `alertmanager.*`), дополнительные IaC-маркеры (`kustomization.*`, `ansible.cfg`, `playbook.*`, `Pulumi.*`, `*.pkr.hcl`, `Vagrantfile`, `*.nomad*`), а также чистые Docker Compose / Nginx / systemd стеки без манифестов приложений — без ложных срабатываний на обычные приложения и CLI.
+
 ## [0.2.0] - 2026-12-28
 
 Доменные паки, учёт токенов и кэша (`yah usage`), расширенная автодетекция при миграции, единый источник `default_branch` и отказ от зашитых моделей по умолчанию.

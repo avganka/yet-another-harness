@@ -106,6 +106,54 @@ func TestDetectDomainPacksAllFive(t *testing.T) {
 			wantPacks: []string{"devops"},
 			wantKind:  "devops",
 		},
+		{
+			name: "devops caddy reverse proxy and docker compose stack",
+			files: map[string]string{
+				"docker-compose.yml":           "services:\n  caddy:\n    image: caddy:2\n",
+				"Caddyfile":                    "import sites/*.caddy\n",
+				"sites/app.caddy":              "example.com {\n  reverse_proxy app:8080\n}\n",
+				"deploy.sh":                    "#!/usr/bin/env bash\ndocker compose up -d\n",
+				".github/workflows/deploy.yml": "name: deploy\n",
+			},
+			wantPacks: []string{"devops"},
+			wantKind:  "devops",
+		},
+		{
+			name: "devops pure compose stack without app manifest",
+			files: map[string]string{
+				"docker-compose.yml": "services:\n  gatus:\n    image: twinproduction/gatus:v5\n",
+				"deploy.sh":          "#!/usr/bin/env bash\n",
+			},
+			wantPacks: []string{"devops"},
+			wantKind:  "devops",
+		},
+		{
+			name: "devops kustomize and ansible config",
+			files: map[string]string{
+				"kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			},
+			wantPacks: []string{"devops"},
+			wantKind:  "devops",
+		},
+		{
+			name: "cli go repo with compose fixture stays pack-free",
+			files: map[string]string{
+				"go.mod":             "module example.com/mycli\n\ngo 1.24\n",
+				"docker-compose.yml": "services:\n  fixture:\n    image: alpine:3.20\n",
+			},
+			wantPacks: nil,
+			wantKind:  "service",
+		},
+		{
+			name: "frontend spa with caddyfile and compose stays frontend only",
+			files: map[string]string{
+				"package.json":       `{"dependencies":{"react":"^19.0.0","vite":"^6.0.0"}}`,
+				"Caddyfile":          ":80 {\n  file_server\n}\n",
+				"docker-compose.yml": "services:\n  web:\n    build: .\n",
+			},
+			wantPacks: []string{"frontend"},
+			wantKind:  "frontend",
+		},
 	}
 
 	for _, tc := range cases {
