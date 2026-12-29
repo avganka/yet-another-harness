@@ -13,52 +13,6 @@ import (
 //go:embed all:files previous-workflow.txt
 var embeddedFS embed.FS
 
-// Profile identifies an installation bundle.
-type Profile string
-
-const (
-	ProfileMinimal  Profile = "minimal"
-	ProfileStandard Profile = "standard"
-	ProfileFull     Profile = "full"
-)
-
-// ParseProfile validates a profile name (empty defaults to standard).
-func ParseProfile(raw string, workspaceMode bool) (Profile, error) {
-	p := strings.ToLower(strings.TrimSpace(raw))
-	if p == "" {
-		if workspaceMode {
-			return ProfileFull, nil
-		}
-		return ProfileStandard, nil
-	}
-	switch Profile(p) {
-	case ProfileMinimal, ProfileStandard, ProfileFull:
-		return Profile(p), nil
-	default:
-		return "", core.Require(false, "Неизвестный профиль: "+raw+". Доступны: minimal, standard, full.")
-	}
-}
-
-var (
-	minimalExcludedSkills = map[string]bool{
-		"ui-design":    true,
-		"de-slop":      true,
-		"test-cull":    true,
-		"project-init": true,
-		"retro":        true,
-		"migrate":      true,
-	}
-	minimalExcludedDocs = map[string]bool{
-		"docs/agent-workflow/ADR-FORMAT.md":              true,
-		"docs/agent-workflow/ARCHITECTURE-TEMPLATE.md":   true,
-		"docs/agent-workflow/GLOSSARY-FORMAT.md":         true,
-		"docs/agent-workflow/workspace-services-guide.md": true,
-	}
-	standardExcludedDocs = map[string]bool{
-		"docs/agent-workflow/workspace-services-guide.md": true,
-	}
-)
-
 // ReadDoc loads an embedded template file by its relative project path (e.g. "docs/agent-workflow/role-builder.md").
 func ReadDoc(rel string) (string, bool) {
 	clean := strings.TrimLeft(path.Clean(rel), "/")
@@ -69,15 +23,15 @@ func ReadDoc(rel string) (string, bool) {
 	return string(data), true
 }
 
-// FilesForProfile returns {relPath: content} for the selected installation profile.
-func FilesForProfile(profile Profile) (map[string][]byte, error) {
+// Files returns {relPath: content} for installation (single-repo or multi-repo workspace).
+func Files(workspaceMode bool) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	err := fs.WalkDir(embeddedFS, "files", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
 		rel := strings.TrimPrefix(p, "files/")
-		if !includedInProfile(rel, profile) {
+		if !includedInInstall(rel, workspaceMode) {
 			return nil
 		}
 		data, err := embeddedFS.ReadFile(p)
@@ -90,27 +44,14 @@ func FilesForProfile(profile Profile) (map[string][]byte, error) {
 	return out, err
 }
 
-func includedInProfile(rel string, profile Profile) bool {
+func includedInInstall(rel string, workspaceMode bool) bool {
 	// Built-in domain packs live embedded inside yah (no repo clutter on install/sync);
 	// projects can still create docs/agent-workflow/packs/<name>.md locally to override or extend.
 	if strings.HasPrefix(rel, "docs/agent-workflow/packs/") {
 		return false
 	}
-	if profile == ProfileFull {
-		return true
-	}
-	if profile == ProfileStandard {
-		return !standardExcludedDocs[rel]
-	}
-	// ProfileMinimal
-	if minimalExcludedDocs[rel] {
+	if !workspaceMode && rel == "docs/agent-workflow/workspace-services-guide.md" {
 		return false
-	}
-	if strings.HasPrefix(rel, ".agents/skills/") {
-		parts := strings.Split(rel, "/")
-		if len(parts) >= 3 && minimalExcludedSkills[parts[2]] {
-			return false
-		}
 	}
 	return true
 }
@@ -138,7 +79,7 @@ func PreviousHashes() map[string]map[string]bool {
 		}
 	}
 	// Also record current embedded template hashes as known versions.
-	if cur, err := FilesForProfile(ProfileFull); err == nil {
+	if cur, err := Files(true); err == nil {
 		for rel, content := range cur {
 			record(rel, core.BytesDigest(content))
 		}

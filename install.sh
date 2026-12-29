@@ -7,7 +7,7 @@ BIN_PATH="${YAH_BIN:-$HOME/.local/bin/yah}"
 usage() {
     printf 'Использование:\n'
     printf '  bash install.sh --bin-only [--version TAG] [--from-source]\n'
-    printf '  bash install.sh [путь-к-проекту] [--yes] [--profile minimal|standard|full] [--dry-run] [--with-hooks] [--workspace] [--no-commit] [--version TAG] [--from-source]\n'
+    printf '  bash install.sh [путь-к-проекту] [--yes] [--dry-run] [--with-hooks] [--workspace] [--no-commit] [--version TAG] [--from-source]\n'
     printf '\nУстанавливает бинарник yah в %s (из GitHub Releases или из локального клона через --from-source).\n' "$BIN_PATH"
     printf 'Опционально использует YAH_REPO, YAH_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN или `gh auth token`.\n'
     printf 'После установки бинарника используй:\n'

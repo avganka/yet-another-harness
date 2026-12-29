@@ -335,6 +335,12 @@ func TestSimplifiedCLISurfaceAndNonInteractiveInstall(t *testing.T) {
 	if err := cmdInstall(ctx, []string{"--non-interactive"}); err == nil {
 		t.Fatal("expected error for removed --non-interactive flag in install")
 	}
+	if err := cmdInstall(ctx, []string{"--profile", "minimal"}); err == nil {
+		t.Fatal("expected error for removed --profile flag in install")
+	}
+	if err := cmdMigrate(ctx, []string{"--profile", "minimal"}); err == nil {
+		t.Fatal("expected error for removed --profile flag in migrate")
+	}
 	if err := cmdSync(ctx, []string{"--with-hooks"}); err == nil {
 		t.Fatal("expected error for removed --with-hooks flag in sync")
 	}
@@ -402,7 +408,7 @@ func TestSimplifiedCLISurfaceAndNonInteractiveInstall(t *testing.T) {
 
 	// yah install TMPDIR --no-commit --yes works cleanly without hanging.
 	installDir := t.TempDir()
-	if err := cmdInstall(ctx, []string{installDir, "--no-commit", "--yes", "--profile", "minimal"}); err != nil {
+	if err := cmdInstall(ctx, []string{installDir, "--no-commit", "--yes"}); err != nil {
 		t.Fatalf("install --yes failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(installDir, "AGENTS.md")); err != nil {

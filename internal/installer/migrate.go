@@ -28,7 +28,7 @@ var legacyConfigPaths = []string{
 }
 
 type MigrationOptions struct {
-	Target, From, Profile, Apply  string
+	Target, From, Apply           string
 	ConfigOnly, Prompt, Workspace bool
 }
 
@@ -37,7 +37,6 @@ type MigrationOptions struct {
 type migrationReport struct {
 	Target           string              `json:"target"`
 	Source           string              `json:"source"`
-	Profile          templates.Profile   `json:"profile,omitempty"`
 	Workspace        bool                `json:"workspace,omitempty"`
 	ConfigOnly       bool                `json:"config_only,omitempty"`
 	Review           map[string][]string `json:"review"`
@@ -68,9 +67,6 @@ func Migrate(opts MigrationOptions, out io.Writer) error {
 	if opts.Prompt && opts.Apply != "" {
 		return fmt.Errorf("--prompt и --apply несовместимы")
 	}
-	if opts.ConfigOnly && opts.Profile != "" {
-		return fmt.Errorf("--config-only и --profile несовместимы")
-	}
 	if opts.ConfigOnly && opts.Workspace {
 		return fmt.Errorf("--config-only и --workspace несовместимы")
 	}
@@ -91,12 +87,8 @@ func Migrate(opts MigrationOptions, out io.Writer) error {
 	r.ConfigOnly = opts.ConfigOnly
 	r.Workspace = opts.Workspace || workspace.IsWorkspace(r.Target)
 	if !opts.ConfigOnly {
-		profile, err := templates.ParseProfile(opts.Profile, r.Workspace)
-		if err != nil {
-			return err
-		}
-		r.Profile = profile
-		plan, err = planTemplates(r.Target, profile)
+		var err error
+		plan, err = planTemplates(r.Target, r.Workspace)
 		if err != nil {
 			return err
 		}

@@ -14,11 +14,11 @@
 ### Изменено
 
 - **Упрощён интерфейс CLI `yah` и убрано дублирование команд и флагов:**
-  - `yah setup` и старый `yah install` объединены в единую команду `yah install [target] [флаги]`: в интерактивном терминале без флагов запускает мастер настройки, а с `-y`/`--yes`, флагами (`--profile`, `--workspace`, `--with-hooks`, `--dry-run`, `--no-commit`) или вне TTY работает строго неинтерактивно.
+  - `yah setup` и старый `yah install` объединены в единую команду `yah install [target] [флаги]`: в интерактивном терминале без флагов запускает мастер настройки, а с `-y`/`--yes`, флагами (`--workspace`, `--with-hooks`, `--dry-run`, `--no-commit`) или вне TTY работает строго неинтерактивно.
   - Из `yah install` удалены устаревшие workspace-флаги (`--register`, `--unregister`, `--migrate-from`, `--sync`, `--list`, `--status`) — всё управление multi-repo сосредоточено в `yah workspace` (включая автоинициализацию workspace в `yah workspace migrate`).
   - Диагностические и вспомогательные команды сгруппированы: `runtime` + `models` + `config` → `yah info [runtime|models|config]`, `secrets` → `yah ext secrets set|unset|list`, `slop-check` → `yah gates slop <files...>`.
   - `yah --help` разделён на секции (*Проект и обновления*, *Инструменты и диагностика*, *Движок для агентов и скриптов*).
-  - Вычищены лишние флаги: `-i`/`--interactive` и `--non-interactive` в `yah install`, `--profile` и `--with-hooks` в `yah sync` (определяются автоматически), `--repo` в `yah update` (используется `YAH_REPO`), `--build-only` и `-i` в `install.sh`; в `install.ps1` параметр `-Setup` переименован в `-Install`.
+  - Вычищены лишние флаги и профили шаблонов (`minimal`/`standard`/`full`): `-i`/`--interactive`, `--non-interactive` и `--profile` в `yah install`, `--profile` в `yah migrate`, `--profile` и `--with-hooks` в `yah sync` (режим workspace и хуки определяются автоматически), `--repo` в `yah update` (используется `YAH_REPO`), `--build-only` и `-i` в `install.sh`; в `install.ps1` параметр `-Setup` переименован в `-Install`. Установщик всегда ставит полный набор шаблонов и скиллов, автоматически добавляя `docs/agent-workflow/workspace-services-guide.md` в multi-repo (`--workspace`), а интерактивный мастер сокращён с 7 до 6 шагов.
 
 ### Исправлено
 

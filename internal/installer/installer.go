@@ -20,7 +20,6 @@ import (
 // Options configures a non-interactive `yah install` invocation.
 type Options struct {
 	Target        string
-	Profile       string // "", "minimal", "standard", "full"
 	DryRun        bool
 	WithHooks     bool
 	WorkspaceMode bool
@@ -72,12 +71,10 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		return fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah install.", absTarget)
 	}
 
-	profile := detectInstalledProfile(absTarget, wsMode)
 	withHooks := workspace.IsGitRepo(ctx, git, absTarget) && guardrails.HasManagedHooks(ctx, git, absTarget)
 
 	if err := Run(ctx, git, Options{
 		Target:        absTarget,
-		Profile:       profile,
 		DryRun:        opts.DryRun,
 		WithHooks:     withHooks,
 		WorkspaceMode: wsMode,
@@ -121,24 +118,6 @@ func hasInstalledHarness(absTarget string) bool {
 	return false
 }
 
-func detectInstalledProfile(absTarget string, wsMode bool) string {
-	if wsMode {
-		return string(templates.ProfileFull)
-	}
-	data, err := os.ReadFile(filepath.Join(absTarget, "docs", "agent-workflow", "installed-files.txt"))
-	if err != nil {
-		return string(templates.ProfileStandard)
-	}
-	text := string(data)
-	if strings.Contains(text, "docs/agent-workflow/workspace-services-guide.md") {
-		return string(templates.ProfileFull)
-	}
-	if strings.Contains(text, "docs/agent-workflow/ADR-FORMAT.md") {
-		return string(templates.ProfileStandard)
-	}
-	return string(templates.ProfileMinimal)
-}
-
 // Run executes non-interactive template installation or upgrade.
 func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	if git == nil {
@@ -172,11 +151,8 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 		return fmt.Errorf("Папка проекта недоступна: %s", targetDir)
 	}
 
-	profile, err := templates.ParseProfile(opts.Profile, opts.WorkspaceMode)
-	if err != nil {
-		return err
-	}
-	plan, err := planTemplates(absTarget, profile)
+	wsExisted := workspace.IsWorkspace(absTarget)
+	plan, err := planTemplates(absTarget, opts.WorkspaceMode || wsExisted)
 	if err != nil {
 		return err
 	}
@@ -184,8 +160,6 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	if err != nil {
 		return err
 	}
-
-	wsExisted := workspace.IsWorkspace(absTarget)
 	if opts.WorkspaceMode {
 		if opts.DryRun {
 			if wsExisted {
@@ -207,7 +181,7 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	}
 
 	if !opts.DryRun && len(touched) > 0 {
-		msg := fmt.Sprintf("chore(harness): install workflow files (%s)", profile)
+		msg := "chore(harness): install workflow files"
 		if opts.WorkspaceMode {
 			if wsExisted {
 				msg = "chore(harness): update multi-repo workspace"
@@ -215,7 +189,7 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 				msg = "chore(harness): initialize multi-repo workspace"
 			}
 		} else if hadUpdates {
-			msg = fmt.Sprintf("chore(harness): update workflow files (%s)", profile)
+			msg = "chore(harness): update workflow files"
 		}
 		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, msg, stdout, stderr, touched)
 	}
@@ -275,8 +249,8 @@ func (p *templatePlan) add(rel, action string) {
 	p.actions = append(p.actions, fileAction{rel, action})
 }
 
-func planTemplates(absTarget string, profile templates.Profile) (*templatePlan, error) {
-	files, err := templates.FilesForProfile(profile)
+func planTemplates(absTarget string, workspaceMode bool) (*templatePlan, error) {
+	files, err := templates.Files(workspaceMode)
 	if err != nil {
 		return nil, err
 	}

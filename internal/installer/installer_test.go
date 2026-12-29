@@ -33,50 +33,53 @@ func initGitProject(t *testing.T, dir string) string {
 	return dir
 }
 
-func TestInstallProfilesAndZeroPythonFiles(t *testing.T) {
+func TestInstallSingleRepoAndWorkspaceAndZeroPythonFiles(t *testing.T) {
 	ctx := context.Background()
 	git := core.NewExecGitRunner()
 
-	// minimal
-	minDir := initGitProject(t, filepath.Join(t.TempDir(), "min"))
+	// single-repo (all skills & format templates, without multi-repo guide)
+	stdDir := initGitProject(t, filepath.Join(t.TempDir(), "single"))
 	var out bytes.Buffer
-	if err := Run(ctx, git, Options{Target: minDir, Profile: "minimal", Stdout: &out, Stderr: &out}); err != nil {
-		t.Fatalf("minimal install: %v", err)
+	if err := Run(ctx, git, Options{Target: stdDir, Stdout: &out, Stderr: &out}); err != nil {
+		t.Fatalf("single-repo install: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(minDir, ".agents/skills/planner/SKILL.md")); err != nil {
-		t.Fatalf("minimal missing planner skill")
+	for _, rel := range []string{
+		".agents/skills/planner/SKILL.md",
+		".agents/skills/ui-design/SKILL.md",
+		".agents/skills/migrate/SKILL.md",
+		"docs/agent-workflow/ADR-FORMAT.md",
+	} {
+		if _, err := os.Stat(filepath.Join(stdDir, rel)); err != nil {
+			t.Fatalf("single-repo install missing %s", rel)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(minDir, ".agents/skills/ui-design/SKILL.md")); !os.IsNotExist(err) {
-		t.Fatalf("minimal must not install ui-design")
-	}
-	if _, err := os.Stat(filepath.Join(minDir, "docs/agent-workflow/flow.py")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(stdDir, "docs/agent-workflow/flow.py")); !os.IsNotExist(err) {
 		t.Fatalf("must not install any .py files")
 	}
-
-	// standard (default)
-	stdDir := initGitProject(t, filepath.Join(t.TempDir(), "std"))
-	out.Reset()
-	if err := Run(ctx, git, Options{Target: stdDir, Stdout: &out, Stderr: &out}); err != nil {
-		t.Fatalf("standard install: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(stdDir, ".agents/skills/ui-design/SKILL.md")); err != nil {
-		t.Fatalf("standard missing ui-design")
-	}
 	if _, err := os.Stat(filepath.Join(stdDir, "docs/agent-workflow/workspace-services-guide.md")); !os.IsNotExist(err) {
-		t.Fatalf("standard must not install workspace-services-guide.md")
+		t.Fatalf("single-repo install must not install workspace-services-guide.md")
 	}
 
-	// full / --workspace
+	// multi-repo workspace (automatically includes workspace-services-guide.md)
 	wsDir := initGitProject(t, filepath.Join(t.TempDir(), "ws"))
 	out.Reset()
 	if err := Run(ctx, git, Options{Target: wsDir, WorkspaceMode: true, WithHooks: true, Stdout: &out, Stderr: &out}); err != nil {
 		t.Fatalf("workspace install: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(wsDir, "docs/agent-workflow/workspace-services-guide.md")); err != nil {
-		t.Fatalf("workspace install should auto-select full profile")
+		t.Fatalf("workspace install should include workspace-services-guide.md")
 	}
 	if _, err := os.Stat(filepath.Join(wsDir, "workspace.json")); err != nil {
 		t.Fatalf("workspace install missing workspace.json")
+	}
+
+	// Re-running Run without --workspace on an existing workspace must keep workspace-services-guide.md.
+	out.Reset()
+	if err := Run(ctx, git, Options{Target: wsDir, NoCommit: true, Stdout: &out, Stderr: &out}); err != nil {
+		t.Fatalf("re-install on existing workspace failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "docs/agent-workflow/workspace-services-guide.md")); err != nil {
+		t.Fatalf("re-install on existing workspace should preserve workspace-services-guide.md")
 	}
 }
 
@@ -162,17 +165,16 @@ func TestSyncRequiresInstalledHarness(t *testing.T) {
 	}
 }
 
-func TestSyncPreservesMinimalProfile(t *testing.T) {
+func TestSyncMatchesProjectMode(t *testing.T) {
 	dir := t.TempDir()
 	var buf bytes.Buffer
 	if err := Run(context.Background(), nil, Options{
 		Target:   dir,
-		Profile:  "minimal",
 		NoCommit: true,
 		Stdout:   &buf,
 		Stderr:   &buf,
 	}); err != nil {
-		t.Fatalf("initial minimal install failed: %v", err)
+		t.Fatalf("initial install failed: %v", err)
 	}
 	buf.Reset()
 	if err := Sync(context.Background(), nil, SyncOptions{
@@ -183,7 +185,10 @@ func TestSyncPreservesMinimalProfile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Sync failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "docs", "agent-workflow", "ADR-FORMAT.md")); err == nil {
-		t.Fatalf("Sync should have preserved minimal profile and not added standard-only ADR-FORMAT.md")
+	if _, err := os.Stat(filepath.Join(dir, "docs", "agent-workflow", "ADR-FORMAT.md")); err != nil {
+		t.Fatalf("Sync should include full template set (ADR-FORMAT.md)")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs", "agent-workflow", "workspace-services-guide.md")); err == nil {
+		t.Fatalf("single-repo Sync must not add workspace-services-guide.md")
 	}
 }

@@ -46,7 +46,7 @@ func TestMigrationUpgrade(t *testing.T) {
 	write("docs/agent-workflow/flow.py", "legacy")
 	write("docs/agent-workflow/gates.py", "custom")
 	write("docs/agent-workflow/installed-files.txt", core.BytesDigest([]byte("legacy"))+" docs/agent-workflow/flow.py\n")
-	opts := MigrationOptions{Target: dir, Profile: "minimal"}
+	opts := MigrationOptions{Target: dir}
 	r := report(t, opts)
 	if r.Applied || r.Fingerprint == "" || !slices.Equal(r.AddFields, []string{"preview_command", "preview_ready_timeout", "routine_checks"}) || !slices.Equal(r.KeepFields, []string{"timeout_seconds"}) || !slices.Equal(r.ManualFields, []string{"hooks"}) {
 		t.Fatalf("%+v", r)
@@ -62,10 +62,13 @@ func TestMigrationUpgrade(t *testing.T) {
 	if err != nil || cfg.TimeoutSeconds != 45 || cfg.EffectiveGit().FetchEnabled() || !slices.Equal(cfg.RoutineChecks, []string{"touch PRIVATE"}) || len(cfg.Hooks) > 0 {
 		t.Fatalf("%+v %v", cfg, err)
 	}
-	for _, rel := range []string{"PRIVATE", "docs/agent-workflow/flow.py", ".agents/skills/migrate/SKILL.md"} {
+	for _, rel := range []string{"PRIVATE", "docs/agent-workflow/flow.py", "docs/agent-workflow/workspace-services-guide.md"} {
 		if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
 			t.Fatalf("unexpected %s", rel)
 		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, ".agents/skills/migrate/SKILL.md")); err != nil || !strings.Contains(string(b), "name: migrate") {
+		t.Fatalf("missing migrate skill: %v", err)
 	}
 	for rel, want := range map[string]string{"AGENTS.md": "house rules", "docs/agent-workflow/gates.py": "custom", ".yah.json": "9007199254740993"} {
 		b, err := os.ReadFile(filepath.Join(dir, rel))
@@ -82,16 +85,6 @@ func TestMigrationUpgrade(t *testing.T) {
 		if a.modifies() {
 			t.Fatal(a)
 		}
-	}
-	// Standard profile installs the optional migrate skill alongside other utility skills.
-	stdDir := t.TempDir()
-	stdOpts := MigrationOptions{Target: stdDir, Profile: "standard"}
-	stdOpts.Apply = report(t, stdOpts).Fingerprint
-	if !report(t, stdOpts).Applied {
-		t.Fatal("standard apply failed")
-	}
-	if b, err := os.ReadFile(filepath.Join(stdDir, ".agents/skills/migrate/SKILL.md")); err != nil || !strings.Contains(string(b), "name: migrate") {
-		t.Fatalf("standard profile missing migrate skill: %v", err)
 	}
 }
 
@@ -216,15 +209,25 @@ func TestMigrateDiscoversCustomDocsADRAndMissingSetup(t *testing.T) {
 	}
 }
 
-func TestMigrateWorkspaceFlagSelectsFullProfile(t *testing.T) {
+func TestMigrateWorkspaceFlagIncludesWorkspaceGuide(t *testing.T) {
 	dir := t.TempDir()
 	migrationFile(t, dir, "AGENTS.md", "# Custom multi-repo harness\n")
 	if err := Migrate(MigrationOptions{Target: dir, Workspace: true, ConfigOnly: true}, io.Discard); err == nil {
 		t.Fatal("expected error for --workspace + --config-only")
 	}
 	r := report(t, MigrationOptions{Target: dir, Workspace: true})
-	if !r.Workspace || r.Profile != "full" {
-		t.Fatalf("expected workspace=true profile=full, got %+v", r)
+	if !r.Workspace {
+		t.Fatalf("expected workspace=true, got %+v", r)
+	}
+	hasGuide := false
+	for _, a := range r.Templates {
+		if a.Path == "docs/agent-workflow/workspace-services-guide.md" {
+			hasGuide = true
+			break
+		}
+	}
+	if !hasGuide {
+		t.Fatalf("expected workspace-services-guide.md in templates for --workspace: %+v", r.Templates)
 	}
 	if !slices.Contains(r.Missing, "workspace.json") {
 		t.Fatalf("expected workspace.json in missing_setup: %v", r.Missing)
@@ -362,7 +365,7 @@ func TestMigrateAutoDetectsRichSingleRepoYahConfig(t *testing.T) {
 	write("api/openapi.yaml", "openapi: 3.1.0\n")
 	write(".env.local", "SECRET=PRIVATE\n")
 
-	opts := MigrationOptions{Target: dir, Profile: "standard"}
+	opts := MigrationOptions{Target: dir}
 	r := report(t, opts)
 	if r.Detected == nil {
 		t.Fatal("expected detected block")
@@ -440,7 +443,7 @@ func TestMigrateEnrichesExistingMinimalYahConfigWithoutOverwriting(t *testing.T)
 	write("commitlint.config.cjs", "module.exports = {}\n")
 	write("go.mod", "module example.com/app\n\nrequire github.com/labstack/echo/v4 v4.12.0\n")
 
-	opts := MigrationOptions{Target: dir, Profile: "minimal"}
+	opts := MigrationOptions{Target: dir}
 	r := report(t, opts)
 	if !slices.Contains(r.AutoFields, "packs") || !slices.Contains(r.AutoFields, "routine_checks") || !slices.Contains(r.AutoFields, "git.commit_preset") || !slices.Contains(r.AutoFields, "git.pr") {
 		t.Fatalf("expected enrichment auto_fields, got %v", r.AutoFields)
@@ -595,7 +598,7 @@ func TestMigrateCompatibleLegacyConfigMigratesFullGateConfigFields(t *testing.T)
   "git": {"default_branch": "develop", "commit_preset": "conventional", "push_policy": "feature-only"},
   "hooks": {"validate_done": [{"command": "echo PRIVATE"}]}
 }`)
-	opts := MigrationOptions{Target: dir, Profile: "minimal"}
+	opts := MigrationOptions{Target: dir}
 	r := report(t, opts)
 	wantAdd := []string{"fresh_builder_on_fix", "fs_observation", "git", "packs", "role_models", "runtime", "runtime_models"}
 	if !slices.Equal(r.AddFields, wantAdd) {
@@ -630,7 +633,7 @@ MODELS = {
 }
 `)
 
-	opts := MigrationOptions{Target: dir, Profile: "minimal"}
+	opts := MigrationOptions{Target: dir}
 	r := report(t, opts)
 	if r.Detected == nil || len(r.Detected.RoleModels) != 4 {
 		t.Fatalf("expected 4 roles extracted from feature_role.py, got %+v", r.Detected)
@@ -673,7 +676,7 @@ func TestMigrateEnrichesPartialLegacyGitAndSanitizesWorkspaceJsonServices(t *tes
 	migrationFile(t, dir, ".git/refs/heads/main", "111\n")
 	migrationFile(t, dir, "commitlint.config.js", "module.exports = {}\n")
 
-	opts := MigrationOptions{Target: dir, Profile: "minimal"}
+	opts := MigrationOptions{Target: dir}
 	r := report(t, opts)
 	if !slices.Contains(r.AddFields, "git") || !slices.Contains(r.AutoFields, "git.commit_preset") || !slices.Contains(r.AutoFields, "git.pr") {
 		t.Fatalf("expected partial legacy git enriched with detected subfields, add=%v auto=%v", r.AddFields, r.AutoFields)

@@ -14,7 +14,7 @@ import (
 )
 
 func TestEmbeddedPacksNotCopiedOnInstallAndAllLoadable(t *testing.T) {
-	files, err := templates.FilesForProfile(templates.ProfileFull)
+	files, err := templates.Files(true)
 	if err != nil {
 		t.Fatal(err)
 	}

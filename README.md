@@ -46,13 +46,13 @@ irm https://raw.githubusercontent.com/avganka/yet-another-harness/master/install
 yah install [путь-к-проекту]
 
 # Неинтерактивная установка (для скриптов/CI — с --yes или флагами):
-yah install [путь-к-проекту] --yes [--profile minimal|standard|full] [--with-hooks] [--workspace] [--no-commit]
+yah install [путь-к-проекту] --yes [--with-hooks] [--workspace] [--no-commit]
 
 # Обновить сам бинарник yah из GitHub Releases:
 yah update                  # или yah update --check / yah update --version v0.1.0
 
 # Синхронизировать файлы харнесса в проекте с текущей версией бинарника yah:
-yah sync [путь-к-проекту]   # автоопределяет профиль и multi-repo workspace
+yah sync [путь-к-проекту]   # автоопределяет multi-repo workspace и хуки
 ```
 
 Установщик и `yah sync` добавляют/обновляют `.agents/skills/` и `.md`-инструкции в `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`, и автоматически коммитят только управляемые файлы харнесса (`--no-commit` отключает автокоммит).

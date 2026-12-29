@@ -28,7 +28,7 @@ var roleFeatureTemplates = map[string][]string{
 // quick mode note, and user task).
 type PromptCorePlugin struct {
 	// FallbackReadDoc optionally loads embedded markdown files when a repo doesn't have
-	// a local copy in docs/agent-workflow/ (e.g. minimal profile or clean test fixtures).
+	// a local copy in docs/agent-workflow/ (e.g. clean test fixtures).
 	FallbackReadDoc func(rel string) (string, bool)
 	// BinaryName defaults to "yah".
 	BinaryName string

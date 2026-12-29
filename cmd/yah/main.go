@@ -1392,7 +1392,6 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			}
 			if err := installer.Run(ctx, git, installer.Options{
 				Target:        wsRoot,
-				Profile:       string(templates.ProfileFull),
 				WorkspaceMode: true,
 				WithHooks:     withHooks,
 				NoCommit:      true,
@@ -1557,7 +1556,7 @@ func cmdMigrate(ctx context.Context, args []string) error {
 В терминале откроется помощник. Уточните пожелания и подтвердите план прямо в разговоре.
 В уже открытом чате после установки вызовите $migrate.
 
-Параметры: --from ПАПКА, --runtime ИМЯ, --profile minimal|standard|full, --workspace, --config-only.
+Параметры: --from ПАПКА, --runtime ИМЯ, --workspace, --config-only.
 Для автоматизации: --plan выводит JSON без записи, --apply FINGERPRINT применяет план.`)
 		return nil
 	}
@@ -1574,7 +1573,7 @@ func cmdMigrate(ctx context.Context, args []string) error {
 			opts.ConfigOnly = true
 		case "--prompt":
 			opts.Prompt = true
-		case "--from", "--profile", "--apply", "--runtime":
+		case "--from", "--apply", "--runtime":
 			i++
 			if i >= len(args) || args[i] == "" || strings.HasPrefix(args[i], "-") {
 				return fmt.Errorf("%s требует значение", a)
@@ -1584,8 +1583,6 @@ func cmdMigrate(ctx context.Context, args []string) error {
 				runtime = args[i]
 			case "--from":
 				opts.From = args[i]
-			case "--profile":
-				opts.Profile = args[i]
 			case "--apply":
 				opts.Apply = args[i]
 			}
@@ -1649,9 +1646,6 @@ func migrationChat(ctx context.Context, opts installer.MigrationOptions, runtime
 	if opts.ConfigOnly {
 		args = append(args, "--config-only")
 	}
-	if opts.Profile != "" {
-		args = append(args, "--profile", opts.Profile)
-	}
 	prompt := "Помоги перенести харнесс проекта в yah и донастроить недостающие части нового FLOW. Сначала изучи проект и обсуди со мной план. До моего согласия ничего не меняй. Для начала выполни в каталоге проекта команду и следуй инструкции из её вывода:\n" + core.ShellJoin(args)
 	return agentrt.OpenConversation(ctx, rt, root, cfg, "Миграция · "+filepath.Base(root), prompt)
 }
@@ -1709,11 +1703,10 @@ func cmdInstall(ctx context.Context, args []string) error {
 
 Устанавливает и настраивает харнесс в проекте.
 В интерактивном терминале без флагов запускает мастер настройки;
-с -y/--yes, с флагами профиля/workspace или вне TTY работает неинтерактивно.
+с -y/--yes, с флагами или вне TTY работает неинтерактивно.
 
 Флаги:
   -y, --yes                         Не запрашивать интерактивный ввод (для скриптов и агентов)
-  --profile minimal|standard|full   Профиль шаблонов
   --workspace                       Инициализировать multi-repo контейнер (workspace.json)
   --with-hooks                      Установить/обновить git-гардрейлы
   --dry-run                         Показать план без записи
@@ -1740,13 +1733,6 @@ func cmdInstall(ctx context.Context, args []string) error {
 		case "--no-commit":
 			opts.NoCommit = true
 			hasScriptFlag = true
-		case "--profile":
-			if i+1 >= len(args) {
-				return errors.New("Флаг --profile требует значение (minimal|standard|full).")
-			}
-			opts.Profile = args[i+1]
-			hasScriptFlag = true
-			i++
 		case "--register", "--unregister", "--migrate-from", "--sync", "--list", "--status":
 			sub := strings.TrimPrefix(arg, "--")
 			if sub == "migrate-from" {
@@ -1775,7 +1761,7 @@ func cmdSync(ctx context.Context, args []string) error {
 		fmt.Print(`Использование: yah sync [путь-к-проекту] [флаги]
 
 Синхронизирует файлы и установленные хуки харнесса в проекте (или multi-repo workspace) с текущей версией yah.
-Профиль, multi-repo режим и наличие хуков определяются автоматически.
+Multi-repo режим и наличие хуков определяются автоматически.
 
 Флаги:
   --dry-run                         Показать план изменений без записи

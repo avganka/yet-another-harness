@@ -35,7 +35,6 @@ type Plan struct {
 	InitGit           bool
 	WorkspaceMode     bool
 	RegisterServices  []string
-	Profile           string
 	Runtime           string
 	RoleModels        map[string][]core.RoleModelConfig
 	RuntimeModels     map[string]string
@@ -222,7 +221,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	}
 
 	// --- Step 1: Target directory ---
-	u.step(1, 7, "Целевая папка проекта")
+	u.step(1, 6, "Целевая папка проекта")
 	defaultTarget := opts.Target
 	if defaultTarget == "" {
 		if wd, err := os.Getwd(); err == nil {
@@ -259,7 +258,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	}
 
 	// --- Step 2: Single-repo vs Multi-repo ---
-	u.step(2, 7, "Режим проекта")
+	u.step(2, 6, "Режим проекта")
 	defaultModeIdx := 0
 	if workspace.IsWorkspace(targetAbs) {
 		defaultModeIdx = 1
@@ -299,24 +298,8 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		}
 	}
 
-	// --- Step 3: Profile ---
-	u.step(3, 7, "Профиль шаблонов (.md и скиллы)")
-	defaultProfIdx := 1
-	if plan.WorkspaceMode {
-		defaultProfIdx = 2
-	}
-	profile, err := u.askChoice("", []choiceOption{
-		{Value: "minimal", Label: "minimal", Desc: "только базовые роли (planner, builder, reviewer, researcher, orchestrator)"},
-		{Value: "standard", Label: "standard", Desc: "полный single-repo (+ ui-design, de-slop, test-cull, project-init, retro, migrate)"},
-		{Value: "full", Label: "full", Desc: "всё включая multi-repo гайды"},
-	}, defaultProfIdx)
-	if err != nil {
-		return nil, err
-	}
-	plan.Profile = profile
-
-	// --- Step 4: Runtime ---
-	u.step(4, 7, "Рантайм запуска агентов")
+	// --- Step 3: Runtime ---
+	u.step(3, 6, "Рантайм запуска агентов")
 	rtInfos, activeRT, _ := inspectFn(ctx, targetAbs)
 	rtAvail := map[string]bool{}
 	for _, info := range rtInfos {
@@ -346,8 +329,8 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		effectiveRT = activeRT
 	}
 
-	// --- Step 5: Role models (with live discovery & search filter) ---
-	u.step(5, 7, "Модели для ролей (Planner, Builder, Reviewer, Researcher)")
+	// --- Step 4: Role models (with live discovery & search filter) ---
+	u.step(4, 6, "Модели для ролей (Planner, Builder, Reviewer, Researcher)")
 	if effectiveRT == "manual" {
 		fmt.Fprintln(u.out, u.dim("Для рантайма manual модели задаются непосредственно в вашей IDE/агенте — шаг пропущен."))
 	} else {
@@ -423,8 +406,8 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		}
 	}
 
-	// --- Step 6: Harness features & policies ---
-	u.step(6, 7, "Фишки и политики харнесса")
+	// --- Step 5: Harness features & policies ---
+	u.step(5, 6, "Фишки и политики харнесса")
 	withHooks, err := u.askYesNo("Установить git-гардрейлы (bash pre-commit для main и этапа reviewing + pre-push)?", true)
 	if err != nil {
 		return nil, err
@@ -537,8 +520,8 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	}
 	plan.AutoCommit = autoCommit
 
-	// --- Step 7: Summary & confirm ---
-	u.step(7, 7, "Сводка настроек")
+	// --- Step 6: Summary & confirm ---
+	u.step(6, 6, "Сводка настроек")
 	printSummary(u, plan)
 	if plan.Git != nil {
 		fmt.Fprintf(u.out, "Git %v\n", plan.Git)
@@ -750,7 +733,6 @@ func printSummary(u *ui, plan *Plan) {
 	if len(plan.RegisterServices) > 0 {
 		fmt.Fprintf(u.out, "  • Сервисы:       %s\n", strings.Join(plan.RegisterServices, ", "))
 	}
-	fmt.Fprintf(u.out, "  • Профиль:       %s\n", plan.Profile)
 	fmt.Fprintf(u.out, "  • Рантайм:       %s\n", plan.Runtime)
 	if len(plan.RoleModels) > 0 {
 		for _, r := range []string{"planner", "builder", "reviewer", "researcher"} {
@@ -791,7 +773,6 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 
 	if err := installer.Run(ctx, git, installer.Options{
 		Target:        plan.Target,
-		Profile:       plan.Profile,
 		WorkspaceMode: plan.WorkspaceMode,
 		WithHooks:     plan.WithHooks,
 		NoCommit:      !plan.AutoCommit,

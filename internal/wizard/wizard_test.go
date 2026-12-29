@@ -53,24 +53,22 @@ func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
 	// Simulated interactive user answers:
 	// 1. Target: Enter (default dir)
 	// 2. Mode: 1 (single-repo)
-	// 3. Profile: 2 (standard)
-	// 4. Runtime: 2 (orca)
-	// 5. Configure models? y
+	// 3. Runtime: 2 (orca)
+	// 4. Configure models? y
 	//    - planner: /gemini -> 1 (gemini-4-neon) -> 2 (medium)
 	//    - builder: 1 (gpt-6.3-astra) -> 3 (high)
 	//    - reviewer: /glm -> 1 (opencode-go/glm-5.4, no efforts)
 	//    - researcher: Enter (keep default)
-	// 6. Policies:
+	// 5. Policies:
 	//    - git hooks? y
 	//    - fresh-context: 2 (always)
 	//    - fs-observation: 2 (always)
 	//    - routine_checks: Enter (accept auto-suggested "go test ./...")
 	//    - auto-commit? y
-	// 7. Confirm apply? y
+	// 6. Confirm apply? y
 	input := strings.Join([]string{
 		"",        // target
 		"1",       // single-repo
-		"2",       // standard
 		"2",       // orca runtime
 		"y",       // configure models
 		"/gemini", // filter planner
@@ -118,6 +116,9 @@ func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
 	}
 	if plan.Runtime != "orca" || plan.FreshBuilderOnFix != "always" || plan.FSObservation != "always" {
 		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs", "agent-workflow", "workspace-services-guide.md")); !os.IsNotExist(err) {
+		t.Fatalf("single-repo wizard must not install workspace-services-guide.md")
 	}
 
 	// Verify merged .yah.json kept existing hook AND wrote all wizard selections!
@@ -169,7 +170,6 @@ func TestWizardMultiRepoWithOpenCodeAndServiceRegistration(t *testing.T) {
 		"y",    // register services now
 		svcDir, // first service
 		"",     // done adding services
-		"",     // profile default (full for multi-repo!)
 		"3",    // runtime = opencode
 		"y",    // configure models
 		"",     // planner default
@@ -203,8 +203,11 @@ func TestWizardMultiRepoWithOpenCodeAndServiceRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("multi-repo wizard failed: %v\n%s", err, out.String())
 	}
-	if !plan.WorkspaceMode || plan.Profile != "full" || plan.Runtime != "opencode" {
+	if !plan.WorkspaceMode || plan.Runtime != "opencode" {
 		t.Fatalf("unexpected multi-repo plan: %+v", plan)
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "docs", "agent-workflow", "workspace-services-guide.md")); err != nil {
+		t.Fatalf("multi-repo wizard should install workspace-services-guide.md")
 	}
 	if _, err := os.Stat(filepath.Join(wsDir, "workspace.json")); err != nil {
 		t.Fatalf("workspace.json not created")
@@ -226,7 +229,6 @@ func TestWizardOrcaManualEntryRequiresAgentPrefixAndDeduplicates(t *testing.T) {
 	input := strings.Join([]string{
 		"",              // target
 		"1",             // single-repo
-		"1",             // minimal
 		"2",             // orca
 		"y",             // configure models
 		"missing-agent", // rejected for orca (lacks agent:)
