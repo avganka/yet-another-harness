@@ -18,7 +18,8 @@ func seedWorkflowDocs(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		"planner-grilling.md": "# Planner Grilling\n",
+		"critical-thinking.md": "# Critical Thinking\nNo flattery. Treat proposals as hypotheses.\n",
+		"planner-grilling.md":  "# Planner Grilling\n",
 		"domain-modeling.md":  "# Domain Modeling\n",
 		"to-spec.md":          "# To Spec\n",
 		"implement.md":        "# Implement\n",
@@ -80,6 +81,12 @@ func TestPromptCacheStaticPrefixIdenticalAcrossFeatures(t *testing.T) {
 		}
 		if !strings.Contains(static1, "# UI Design Skill") {
 			t.Fatalf("%s static prefix should include ui-design/SKILL.md for frontend repo", roleName)
+		}
+		if roleName == "planner" && !strings.Contains(static1, "# Critical Thinking") {
+			t.Fatalf("planner static prefix must include critical-thinking.md")
+		}
+		if roleName == "builder" && strings.Contains(static1, "# Critical Thinking") {
+			t.Fatalf("builder static prefix should not include critical-thinking.md")
 		}
 		if !strings.HasPrefix(full1, static1) || !strings.HasPrefix(full2, static2) {
 			t.Fatalf("%s full prompt must start with static prefix", roleName)

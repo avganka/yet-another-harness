@@ -84,6 +84,8 @@ func run(args []string) int {
 		err = cmdUsage(ctx, rest)
 	case "dump":
 		err = cmdDump(ctx, rest)
+	case "council":
+		err = cmdCouncil(ctx, rest)
 	case "flow":
 		err = cmdFlow(ctx, rest)
 	case "role":
@@ -134,6 +136,7 @@ func printUsage() {
   yah info [runtime|models|config]         Окружение, рантаймы, модели и схема .yah.json
   yah usage [<slug>] [--all] [--json]      Статистика токенов и cache hit
   yah dump <slug> [--with-artifacts]       Диагностический .tar.gz архив задачи
+  yah council [--slug <slug>] [--file ...] Независимый консилиум моделей (read-only)
   yah version                              Версия yah
 
 Движок (для агентов и скриптов):

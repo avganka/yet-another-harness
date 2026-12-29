@@ -192,3 +192,35 @@ func TestSyncMatchesProjectMode(t *testing.T) {
 		t.Fatalf("single-repo Sync must not add workspace-services-guide.md")
 	}
 }
+
+func TestSyncPrintsCriticalThinkingHintEvenWithHooksInstalled(t *testing.T) {
+	dir := initGitProject(t, t.TempDir())
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	var buf bytes.Buffer
+	if err := Run(ctx, git, Options{
+		Target:    dir,
+		WithHooks: true,
+		NoCommit:  true,
+		Stdout:    &buf,
+		Stderr:    &buf,
+	}); err != nil {
+		t.Fatalf("initial install with hooks failed: %v", err)
+	}
+	// Simulate an older project AGENTS.md without critical-thinking.md reference.
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("# Legacy AGENTS\nARCHITECTURE.md\nrole-orchestrator.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	if err := Sync(ctx, git, SyncOptions{
+		Target:   dir,
+		NoCommit: true,
+		Stdout:   &buf,
+		Stderr:   &buf,
+	}); err != nil {
+		t.Fatalf("Sync with hooks failed: %v", err)
+	}
+	if !strings.Contains(buf.String(), "critical-thinking.md") {
+		t.Fatalf("expected Sync with installed hooks to print critical-thinking.md hint, got:\n%s", buf.String())
+	}
+}

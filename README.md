@@ -10,6 +10,7 @@
 - **Хуки и плагины:** проектные shell-хуки на любом языке в `.yah.json` и Go DI-плагины на `HookBus` ([подробнее](docs/plugins-and-hooks.md)).
 - **GitFlow и безопасность:** `FLOW sync`, `FLOW finish` (`local-merge` / `manual` / `pr`) и role-aware bash git-гардрейлы ([жизненный цикл](docs/lifecycle.md) · [GitFlow](docs/gitflow.md)).
 - **Защита правок и диагностика:** `EditGuard` сохраняет ручные правки между этапами, `FLOW dismiss` фиксирует принятые замечания ревью, `.worktreeinclude` переносит локальные файлы в worktree, а `yah dump` собирает диагностический `.tar.gz` архив с маскированием секретов (`core.Redact`).
+- **Анти-поддакивание и консилиум моделей:** постоянный протокол критического разбора (`critical-thinking.md` в `Orchestrator` и `Planner`, правило гипотез в `Researcher`) + независимый read-only консилиум `yah council` / `$council` с обезличенной подачей и параллельным запуском `claude`, `codex`, `agy`, `opencode` под разными линзами (`critic`, `minimalist`, `architect`).
 
 ## Установка и обновление
 

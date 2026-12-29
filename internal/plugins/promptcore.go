@@ -11,7 +11,7 @@ import (
 )
 
 var roleSkills = map[string][]string{
-	"planner":    {"planner-grilling", "domain-modeling", "to-spec"},
+	"planner":    {"critical-thinking", "planner-grilling", "domain-modeling", "to-spec"},
 	"researcher": {"grilling", "research"},
 	"builder":    {"implement", "tdd"},
 	"reviewer":   {"code-review"},

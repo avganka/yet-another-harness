@@ -68,6 +68,80 @@ type RoleModelConfig struct {
 	Effort string `json:"effort,omitempty"`
 }
 
+// CouncilMemberConfig specifies one participant for `yah council`.
+type CouncilMemberConfig struct {
+	CLI    string `json:"cli"`              // "claude" | "codex" | "agy" | "opencode" | "manual"
+	Model  string `json:"model,omitempty"`  // optional model override
+	Effort string `json:"effort,omitempty"` // optional reasoning effort
+	Lens   string `json:"lens,omitempty"`   // "critic" | "minimalist" | "architect"
+	Name   string `json:"name,omitempty"`   // optional display label
+}
+
+// CouncilConfig configures the independent multi-model council (`yah council`)
+// in .yah.json ("council" section).
+type CouncilConfig struct {
+	Members        []CouncilMemberConfig `json:"members,omitempty"`
+	TimeoutSeconds int                   `json:"timeout_seconds,omitempty"` // default 180
+}
+
+// ValidCouncilCLI reports whether cli is a supported council runner.
+func ValidCouncilCLI(cli string) bool {
+	switch strings.ToLower(strings.TrimSpace(cli)) {
+	case "claude", "codex", "agy", "opencode", "manual":
+		return true
+	}
+	return false
+}
+
+// ValidCouncilLens reports whether lens is a supported council lens.
+func ValidCouncilLens(lens string) bool {
+	switch strings.ToLower(strings.TrimSpace(lens)) {
+	case "critic", "minimalist", "architect":
+		return true
+	}
+	return false
+}
+
+// ValidCouncilFlagValue rejects leading dashes and control characters in CLI flag values
+// (e.g. model / effort) to prevent option injection into child CLI invocations.
+func ValidCouncilFlagValue(val string) bool {
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return true
+	}
+	if strings.HasPrefix(v, "-") {
+		return false
+	}
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// Validate checks CouncilConfig member CLIs, lenses, flag values, and timeout bounds.
+func (c CouncilConfig) Validate() error {
+	if c.TimeoutSeconds < 0 {
+		return fmt.Errorf("council.timeout_seconds не может быть отрицательным: %d", c.TimeoutSeconds)
+	}
+	for i, m := range c.Members {
+		if !ValidCouncilCLI(m.CLI) {
+			return fmt.Errorf("неизвестный council.members[%d].cli: %q (допустимо: claude, codex, agy, opencode, manual)", i, m.CLI)
+		}
+		if strings.TrimSpace(m.Lens) != "" && !ValidCouncilLens(m.Lens) {
+			return fmt.Errorf("неизвестная линза council.members[%d].lens: %q (допустимо: critic, minimalist, architect)", i, m.Lens)
+		}
+		if !ValidCouncilFlagValue(m.Model) {
+			return fmt.Errorf("некорректное значение council.members[%d].model: %q", i, m.Model)
+		}
+		if !ValidCouncilFlagValue(m.Effort) {
+			return fmt.Errorf("некорректное значение council.members[%d].effort: %q", i, m.Effort)
+		}
+	}
+	return nil
+}
+
 // GateConfig represents project-level harness configuration loaded from
 // .yah.json or docs/agent-workflow/config.json.
 type GateConfig struct {
@@ -79,6 +153,7 @@ type GateConfig struct {
 	Runtime           string                       `json:"runtime,omitempty"`              // "auto" | "orca" | "opencode" | "codex" | "claude" | "manual"
 	RuntimeModels     map[string]string            `json:"runtime_models,omitempty"`       // optional per-role model override for CLI runtimes
 	RoleModels        map[string][]RoleModelConfig `json:"role_models,omitempty"`          // optional per-role model priority override for Orca
+	Council           *CouncilConfig               `json:"council,omitempty"`              // optional multi-model adversarial council settings
 	Git               *GitConfig                   `json:"git,omitempty"`                  // optional GitFlow, branch/commit/ticket, push & PR policy
 	Hooks             map[string][]ShellHookConfig `json:"hooks,omitempty"`
 	HasPacks          bool                         `json:"-"`
@@ -400,6 +475,18 @@ func ConfigSchema() map[string]any {
 				"roles":       []string{"researcher", "planner", "builder", "reviewer"},
 				"description": "Приоритет моделей и квотный фолбэк для Orca (см. yah info models --runtime orca).",
 			},
+			"council": map[string]any{
+				"members": map[string]any{
+					"type":        "{cli, model?, effort?, lens?, name?}[]",
+					"cli_enum":    []string{"claude", "codex", "agy", "opencode", "manual"},
+					"lens_enum":   []string{"critic", "minimalist", "architect"},
+					"description": "Участники независимого консилиума `yah council` (если не задано — автодетект до 3 разных CLI в PATH).",
+				},
+				"timeout_seconds": map[string]any{
+					"type":    "int",
+					"default": 180,
+				},
+			},
 			"git": map[string]any{
 				"default_branch": map[string]any{
 					"type":        "string",
@@ -587,6 +674,11 @@ func LoadGateConfig(root string) (GateConfig, error) {
 		if cfg.Git != nil {
 			cfg.Git.raw = raw["git"]
 			if err := cfg.Git.validate(); err != nil {
+				return cfg, err
+			}
+		}
+		if cfg.Council != nil {
+			if err := cfg.Council.Validate(); err != nil {
 				return cfg, err
 			}
 		}

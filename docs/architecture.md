@@ -30,6 +30,7 @@ internal/
 ├── preview/            # Dev-сервер, встроенный HTTP-сервер статики и Orca browser
 ├── guardrails/         # Чистый bash pre-commit (protected branches + reviewing) и pre-push
 ├── ask/                # Интерактивные диалоги macOS (osascript с argv)
+├── council/            # Параллельный read-only консилиум моделей с обезличенной подачей и линзами
 ├── slop/               # Детектор текстового AI-slop
 ├── dump/               # Сбор диагностических .tar.gz архивов фичи с маскированием секретов (core.Redact)
 ├── usage/              # Подсчёт токенов и cache hit % по задаче (Antigravity, Codex, Claude Code, OpenCode + история yah-metrics.jsonl)
