@@ -112,18 +112,29 @@ func Plan(ctx context.Context, hctx *core.Context, slug string, state *core.Flow
 	return plan, nil
 }
 
-func requireCleanDefaultCheckout(ctx context.Context, git core.GitRunner, checkoutPath, defaultBranch, label string) error {
-	curBranch, err := git.Run(ctx, checkoutPath, "branch", "--show-current")
+// A closed branch is merged by object ID without touching any checkout.
+func targetCheckout(ctx context.Context, git core.GitRunner, root, branch string) (string, error) {
+	raw, err := git.RunRaw(ctx, root, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
-		return err
+		return "", err
 	}
-	if curBranch != defaultBranch {
-		if label == "" {
-			return fmt.Errorf("В основном checkout должна быть открыта %s.", defaultBranch)
+	var path string
+	for _, field := range strings.Split(raw, "\x00") {
+		if strings.HasPrefix(field, "worktree ") {
+			path = strings.TrimPrefix(field, "worktree ")
 		}
-		return fmt.Errorf("В основном checkout %s должна быть открыта ветка %s.", label, defaultBranch)
+		if field == "branch refs/heads/"+branch {
+			current, err := git.Run(ctx, path, "symbolic-ref", "HEAD")
+			if err != nil {
+				return "", err
+			}
+			if current != "refs/heads/"+branch {
+				return "", fmt.Errorf("ветка %s изменилась", branch)
+			}
+			return path, checkClean(ctx, git, path)
+		}
 	}
-	return checkClean(ctx, git, checkoutPath)
+	return "", nil
 }
 
 func planSingle(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (map[string]any, error) {
@@ -137,13 +148,13 @@ func planSingle(ctx context.Context, hctx *core.Context, slug string, state *cor
 	if err != nil {
 		return nil, err
 	}
-	defaultBranch := hctx.Scope.DefaultBranch()
+	defaultBranch := state.Target(hctx.Scope.DefaultBranch())
 	finishMode := hctx.Config.EffectiveGit().FinishMode
 	if branch == "" || branch == defaultBranch || hctx.Config.EffectiveGit().Protected(branch) || mainPath == root {
 		return nil, errors.New("Завершение доступно только из отдельного worktree фичи.")
 	}
 	if finishMode == "local-merge" {
-		if err := requireCleanDefaultCheckout(ctx, git, mainPath, defaultBranch, ""); err != nil {
+		if _, err := targetCheckout(ctx, git, mainPath, defaultBranch); err != nil {
 			return nil, err
 		}
 	}
@@ -260,7 +271,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 	if err != nil {
 		return nil, err
 	}
-	defaultBranch := cfg.DefaultBranch
+	defaultBranch := state.Target(cfg.DefaultBranch)
 	branch, err := git.Run(ctx, root, "branch", "--show-current")
 	if err != nil {
 		return nil, err
@@ -274,7 +285,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 		return nil, errors.New("Завершение доступно только из отдельного worktree фичи.")
 	}
 	if finishMode == "local-merge" {
-		if err := requireCleanDefaultCheckout(ctx, git, mainPath, defaultBranch, "workspace"); err != nil {
+		if _, err := targetCheckout(ctx, git, mainPath, defaultBranch); err != nil {
 			return nil, err
 		}
 	}
@@ -420,11 +431,13 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 			info := cfg.Repos[repoName]
 			repoMain := info.MainPath
 			repoWT := workspace.RepoWorktreePath(root, cfg, repoName)
-			repoDefault := info.DefaultBranch
+			repoDefault := rs.Target()
+			if repoDefault == "" {
+				repoDefault = info.DefaultBranch
+			}
 
 			if finishMode == "local-merge" {
-				label := fmt.Sprintf("«%s» (%s)", repoName, repoMain)
-				if err := requireCleanDefaultCheckout(ctx, git, repoMain, repoDefault, label); err != nil {
+				if _, err := targetCheckout(ctx, git, repoMain, repoDefault); err != nil {
 					childErrs[idx] = err
 					return
 				}
@@ -434,7 +447,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 				childErrs[idx] = err
 				return
 			}
-			if wb != rs.Branch {
+			if wb != rs.Branch || wb == repoDefault {
 				childErrs[idx] = fmt.Errorf("Worktree «%s» не на ветке %s.", repoName, rs.Branch)
 				return
 			}
@@ -610,10 +623,36 @@ func excludeLiteralArgs(files map[string]string) []string {
 	return out
 }
 
-func mergeSingleRepo(ctx context.Context, git core.GitRunner, repoMain, message, source, expectedTree, defaultBranch, strategy string) (string, error) {
+func mergeSingleRepo(ctx context.Context, git core.GitRunner, repoMain, message, source, expectedTree, defaultBranch, strategy, target string) (string, error) {
+	checkout, err := targetCheckout(ctx, git, repoMain, defaultBranch)
+	if err != nil {
+		return "", err
+	}
+	if checkout == "" {
+		next := source
+		if strategy != "ff-only" {
+			args := []string{"commit-tree", expectedTree, "-p", target}
+			if strategy == "no-ff" {
+				if merged, err := isAncestor(ctx, git, repoMain, source, target); err != nil || merged {
+					return target, err
+				}
+				args = append(args, "-p", source)
+			}
+			next, err = git.Run(ctx, repoMain, append(args, "-m", message)...)
+			if err != nil {
+				return "", err
+			}
+		}
+		_, err = git.Run(ctx, repoMain, "update-ref", "refs/heads/"+defaultBranch, next, target)
+		return next, err
+	}
+	repoMain = checkout
 	preMergeHead, err := git.Run(ctx, repoMain, "rev-parse", "HEAD")
 	if err != nil {
 		return "", err
+	}
+	if preMergeHead != target {
+		return "", errors.New("Целевая ветка изменилась после подтверждения.")
 	}
 	args := []string{"merge", "--no-overwrite-ignore", "--" + strategy}
 	if strategy == "no-ff" {
@@ -788,7 +827,7 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 
 			var commitSHA string
 			if hasChanges {
-				c, merr := mergeSingleRepo(ctx, git, rMain, rp["merge_message"].(string), rSource, rTree, rDefault, rp["merge_strategy"].(string))
+				c, merr := mergeSingleRepo(ctx, git, rMain, rp["merge_message"].(string), rSource, rTree, rDefault, rp["merge_strategy"].(string), rp["main"].(string))
 				if merr != nil {
 					var done []string
 					for dn := range mergedRepos {
@@ -806,11 +845,11 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 				commitSHA, _ = rp["main"].(string)
 			}
 			mergedRepos[name] = map[string]any{
-				"commit":             commitSHA,
-				"merge_strategy":     rp["merge_strategy"],
-				"source":             rSource,
-				"branch":             rp["branch"],
-				"default_branch":     rDefault,
+				"commit":         commitSHA,
+				"merge_strategy": rp["merge_strategy"],
+				"source":         rSource,
+				"branch":         rp["branch"],
+				"default_branch": rDefault, "target_branch": rDefault,
 				"worktree":           rp["worktree"],
 				"main_path":          rMain,
 				"skipped_no_changes": !hasChanges,
@@ -820,11 +859,19 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 		curSource, _ := current["source"].(string)
 		curTree, _ := current["tree"].(string)
 		defBranch, _ := info["default_branch"].(string)
-		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, defBranch, info["merge_strategy"].(string))
+		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, defBranch, info["merge_strategy"].(string), current["main"].(string))
 		if err != nil {
 			return nil, err
 		}
-		syncedCommit, wsSynced, err := syncWorkspaceAfterMerge(ctx, git, mainPath, slug)
+		checkout, err := targetCheckout(ctx, git, mainPath, defBranch)
+		if err != nil {
+			return nil, err
+		}
+		var syncedCommit string
+		var wsSynced bool
+		if checkout != "" {
+			syncedCommit, wsSynced, err = syncWorkspaceAfterMerge(ctx, git, checkout, slug)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -844,7 +891,7 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 	} else {
 		curSource, _ := current["source"].(string)
 		curTree, _ := current["tree"].(string)
-		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, hctx.Scope.DefaultBranch(), info["merge_strategy"].(string))
+		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, info["default_branch"].(string), info["merge_strategy"].(string), current["main"].(string))
 		if err != nil {
 			return nil, err
 		}
@@ -856,6 +903,10 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 		}
 	}
 
+	result["target_branch"] = info["default_branch"]
+	if hints, ok := current["backport_hints"]; ok {
+		result["backport_hints"] = hints
+	}
 	result["default_branch"] = info["default_branch"]
 	result["merge_strategy"] = info["merge_strategy"]
 	result["commit_artifacts"] = info["commit_artifacts"]
@@ -892,9 +943,12 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 	if resolveClean(mergedWT) != root || curBranch != mergedBranch || curHead != mergedSource {
 		return nil, errors.New("Worktree изменился после слияния.")
 	}
-	defaultBranch, _ := state.Merged["default_branch"].(string)
+	defaultBranch, _ := state.Merged["target_branch"].(string)
 	if defaultBranch == "" {
-		defaultBranch = hctx.Scope.DefaultBranch()
+		defaultBranch, _ = state.Merged["default_branch"].(string)
+	}
+	if defaultBranch == "" {
+		defaultBranch = state.Target(hctx.Scope.DefaultBranch())
 	}
 	if anc, err := isAncestor(ctx, git, root, mergedSource, expectedCommit); err != nil || (!anc && state.Merged["merge_strategy"] != "squash") {
 		return nil, errors.New("Worktree изменился после слияния.")
@@ -960,18 +1014,32 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 		return nil, fmt.Errorf("В worktree есть игнорируемые файлы (%s). Сохрани их перед удалением. Слияние уже выполнено.", remaining[0])
 	}
 
+	// git branch -d uses HEAD, which may be unrelated to the verified target.
+	removeRef := !prOpen && state.Merged["merge_strategy"] != "squash" && state.TargetBranch != ""
+	var mainPath string
+	if removeRef {
+		mainPath, err = workspace.MainCheckout(ctx, git, root)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var res map[string]any
 	if hctx.Runtime != nil {
-		res, err = hctx.Runtime.RemoveWorktree(ctx, root, wtInfo, !prOpen && state.Merged["merge_strategy"] != "squash")
+		res, err = hctx.Runtime.RemoveWorktree(ctx, root, wtInfo, !removeRef && !prOpen && state.Merged["merge_strategy"] != "squash")
 	} else {
 		args := []string{"worktree", "rm", "--worktree", "id:" + wtInfo.ID}
-		if !prOpen && state.Merged["merge_strategy"] != "squash" {
+		if !removeRef && !prOpen && state.Merged["merge_strategy"] != "squash" {
 			args = append(args, "--delete-branch")
 		}
 		res, err = hctx.Orca.JSON(ctx, root, args...)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if removeRef {
+		if _, err = git.Run(ctx, mainPath, "update-ref", "-d", "refs/heads/"+mergedBranch, mergedSource); err != nil {
+			return nil, err
+		}
 	}
 	ev.Result = res
 	_ = hctx.Hooks.EmitAfterCleanup(ctx, hctx, ev)

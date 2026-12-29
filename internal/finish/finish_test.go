@@ -186,3 +186,64 @@ func TestConfiguredFinish(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseTarget(t *testing.T) {
+	for _, strategy := range []string{"no-ff", "ff-only", "squash", "open"} {
+		t.Run(strategy, func(t *testing.T) {
+			main, _, base, end, s, h := setupAcceptedFeature(t)
+			ctx := context.Background()
+			run := func(args ...string) string {
+				out, err := h.Git.Run(ctx, main, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			s.TargetBranch = "release/v3"
+			s.WorkType = "feature"
+			run("branch", s.TargetBranch)
+			run("branch", "stable/v2")
+			h.Config.Git = &core.GitConfig{CommitArtifacts: "never", MergeMessageTemplate: "merge {target_branch} {default_branch}", MergeStrategy: strategy, Branches: map[string]core.BranchConfig{"feature": {Branch: "feature/{slug}", Into: "release", Backport: []string{"stable"}}, "release": {Branch: "release/v*"}, "stable": {Branch: "stable/v*"}}}
+			os.WriteFile(filepath.Join(main, "dirty"), []byte("keep"), 0644)
+			var dir string
+			if strategy == "open" {
+				h.Config.Git.MergeStrategy = "no-ff"
+				dir = filepath.Join(filepath.Dir(main), "release checkout")
+				run("worktree", "add", dir, s.TargetBranch)
+				dirty := filepath.Join(dir, "dirty")
+				os.WriteFile(dirty, []byte("x"), 0644)
+				if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+					t.Fatal("dirty target accepted")
+				}
+				os.Remove(dirty)
+			}
+			plan, err := finish.Plan(ctx, h, "demo", s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan["merge_message"] != "merge release/v3 release/v3" {
+				t.Fatal(plan)
+			}
+			fp, _ := finish.Fingerprint(plan)
+			res, err := finish.Merge(ctx, h, "demo", s, fp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run("rev-parse", "HEAD") != base || run("rev-parse", s.TargetBranch) != res["commit"] || run("rev-parse", s.TargetBranch+"^{tree}") != plan["tree"] || res["backport_hints"].([]string)[0] != "stable/v2" {
+				t.Fatal(res)
+			}
+			if strategy == "ff-only" && res["commit"] != end {
+				t.Fatal(res)
+			}
+			parents := strings.Fields(run("log", "-1", "--format=%P", s.TargetBranch))
+			if (len(parents) == 2) != (strategy == "no-ff" || strategy == "open") {
+				t.Fatal(parents)
+			}
+			if dir != "" {
+				if _, err := os.Stat(filepath.Join(dir, "feat.go")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}

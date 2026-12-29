@@ -598,28 +598,45 @@ func RemoveMountedWorktrees(
 			return
 		}
 		curBranch := worktreeBranch(ctx, git, wtPath)
+		var deleteSHA string
+		if m, ok := mergedRepos[name]; ok && deleteBranches && curBranch != "" {
+			target, _ := m["target_branch"].(string)
+			if target == "" {
+				target, _ = m["default_branch"].(string)
+			}
+			if target == "" {
+				target = info.DefaultBranch
+			}
+			src, _ := m["source"].(string)
+			commit, _ := m["commit"].(string)
+			if commit == "" {
+				commit = src
+			}
+			head, err := git.Run(ctx, wtPath, "rev-parse", "HEAD")
+			if err != nil || src == "" || head != src || m["branch"] != nil && m["branch"] != curBranch || curBranch == target {
+				outcomes[i] = removeOutcome{err: fmt.Errorf("%s: worktree изменился после слияния", name)}
+				return
+			}
+			if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", commit, "refs/heads/"+target); err != nil {
+				outcomes[i] = removeOutcome{err: err}
+				return
+			}
+			if m["merge_strategy"] != "squash" {
+				if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", src, commit); err != nil {
+					outcomes[i] = removeOutcome{err: err}
+					return
+				}
+				deleteSHA = src
+			}
+		}
 		if err := removeGitWorktree(ctx, git, info.MainPath, wtPath, false); err != nil {
 			outcomes[i] = removeOutcome{err: err}
 			return
 		}
-		if deleteBranches && curBranch != "" {
-			if mergedInfo, ok := mergedRepos[name]; ok {
-				if mergedInfo["merge_strategy"] != "squash" {
-					targetBranch, _ := mergedInfo["default_branch"].(string)
-					if targetBranch == "" {
-						targetBranch = info.DefaultBranch
-					}
-					if srcSHA, _ := mergedInfo["source"].(string); srcSHA != "" {
-						if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", srcSHA, "refs/heads/"+targetBranch); err != nil {
-							outcomes[i] = removeOutcome{err: err}
-							return
-						}
-					}
-					if _, err := git.Run(ctx, info.MainPath, "branch", "-d", curBranch); err != nil {
-						outcomes[i] = removeOutcome{err: err}
-						return
-					}
-				}
+		if deleteSHA != "" {
+			if _, err := git.Run(ctx, info.MainPath, "update-ref", "-d", "refs/heads/"+curBranch, deleteSHA); err != nil {
+				outcomes[i] = removeOutcome{err: err}
+				return
 			}
 		}
 		outcomes[i] = removeOutcome{name: name}
