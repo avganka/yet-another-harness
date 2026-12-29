@@ -37,7 +37,7 @@ yah info runtime --runtime opencode
 | `yah update [--check] [--version TAG] [--force]` | Самообновление бинарника `yah` из GitHub Releases (macOS / Linux / Windows) |
 | `yah migrate` | Открыть чат с помощником по миграции — см. [migration.md](migration.md) |
 | `yah workspace init \| register \| unregister \| sync \| list \| status \| find \| info \| grep \| read \| ls \| fetch \| mount \| migrate ...` | Управление multi-repo контейнером (`workspace.json`) и чтение/разведка — см. [multi-repo.md](multi-repo.md) |
-| `yah gates install-hooks [--only-current] \| check [base] [end] \| slop <files...>` | Установка bash git-гардрейлов, ручной прогон гейтов и локальный детектор текстового AI-slop (RU/EN) |
+| `yah gates install-hooks [--only-current] \| check [base] [end] \| slop (<files...> \| learn \| rules)` | Установка bash git-гардрейлов, ручной прогон гейтов, детектор текстового AI-slop (RU/EN) и проектные правила `.yah/slop.json` |
 | `yah ext list\|actions\|schema\|call\|doctor\|trust\|secrets ...` | Внешние коннекторы (HTTP, exec, MCP) и их секреты в `~/.yah/env.local` — см. [connectors.md](connectors.md) |
 | `yah info [runtime \| models \| config]` | Сводка окружения, матрица рантаймов (`Capabilities`), живой список моделей и JSON-схема `.yah.json` |
 | `yah usage [<slug>] [--all] [--worktree <path>] [--json]` | Подсчёт токенов и cache hit % по задаче (Antigravity, Codex, Claude, OpenCode и история `yah-metrics.jsonl`) |

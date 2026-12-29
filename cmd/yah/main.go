@@ -22,7 +22,6 @@ import (
 	"yah/internal/plugins"
 	"yah/internal/preview"
 	"yah/internal/role"
-	"yah/internal/slop"
 	"yah/internal/templates"
 	"yah/internal/updater"
 	"yah/internal/usage"
@@ -673,7 +672,7 @@ func cmdGates(ctx context.Context, args []string) error {
 	const usage = `Использование:
   yah gates install-hooks [--only-current]   Установить/обновить bash git-гардрейлы (автоматически обновляет устаревшие # orca-git-guardrail)
   yah gates check [base] [end]               Проверить git-политику, секреты и routine_checks (по умолчанию base=HEAD, end=HEAD)
-  yah gates slop <files...>                  Проверить файлы локальным детектором текстового AI-slop (RU/EN)`
+  yah gates slop (<files...> | learn | rules)  Проверить тексты на AI-slop (RU/EN) и вести правила проекта (.yah/slop.json)`
 	if len(args) == 0 {
 		fmt.Println(usage)
 		return nil
@@ -1550,32 +1549,6 @@ func cmdAsk(ctx context.Context, args []string) error {
 	encoded, _ := json.Marshal(map[string]any{"answer": out})
 	fmt.Println(string(encoded))
 	return nil
-}
-
-func runGatesSlop(args []string) error {
-	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah gates slop <files...>")
-		return nil
-	}
-	if len(args) == 0 {
-		return exitCodeError{code: 2, msg: "Использование: yah gates slop <files...>"}
-	}
-	total := 0
-	for _, p := range args {
-		findings, err := slop.ScanFile(p)
-		if err != nil {
-			return exitCodeError{code: 1, msg: fmt.Sprintf("%s: %v", p, err)}
-		}
-		for _, f := range findings {
-			fmt.Printf("%s:%d: [%s] %s\n", p, f.Line, f.Category, f.Snippet)
-			total++
-		}
-	}
-	if total == 0 {
-		fmt.Println("CLEAN")
-		return nil
-	}
-	return exitCodeError{code: 1}
 }
 
 func cmdMigrate(ctx context.Context, args []string) error {

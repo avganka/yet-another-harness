@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+- **Расширенный детектор AI-slop и проектная память (`.yah/slop.json`):**
+  - В `yah gates slop` добавлены категории на базе WP:AISIGNS (RU/EN: `ai-artifact`, `significance-puff`, `superficial-tail`, `copula-avoidance`, `canned-assurance`, `vague-attribution`, `marketing-cliche`, `bot-bureaucracy`, `inline-bold-list`, `emoji-list`, `ai-vocab-density`) с пропуском fenced code-блоков и флагами `--rules <path>` / `--no-project-rules`.
+  - Добавлены подкоманды `yah gates slop rules` и `yah gates slop learn` (`--ban`/`--regex`/`--replace`, `--allow`, `--rule`/`--type all|article|ticket|docs|public`, `--example-bad`/`--example-good`, `--disable`/`--enable`), а скилл `$de-slop` и `roles.md` обновлены под написание и вычитку статей, тикетов, доков, сайтов, UI и ботов с проектным самообучением.
+
 ### Изменено
 
 - **Упрощён интерфейс CLI `yah` и убрано дублирование команд и флагов:**
