@@ -65,7 +65,15 @@ if ($FromSource) {
     $tmpBin = Join-Path $InstallDir "yah.tmp.exe"
     Push-Location $scriptDir
     try {
-        & go build -trimpath -o $tmpBin ./cmd/yah
+        $ver = & go run ./cmd/buildversion
+        if ($LASTEXITCODE -ne 0) { throw "Не удалось определить версию yah." }
+        $commit = "none"
+        if (Get-Command git -ErrorAction SilentlyContinue) {
+            $sha = & git rev-parse --short HEAD 2>$null
+            if ($LASTEXITCODE -eq 0) { $commit = $sha }
+        }
+        $stamp = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+        & go build -trimpath -ldflags "-s -w -X main.version=$ver -X main.commit=$commit -X main.date=$stamp" -o $tmpBin ./cmd/yah
         if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать yah." }
     } finally {
         Pop-Location
