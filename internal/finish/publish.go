@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,11 +31,14 @@ type publication struct {
 }
 
 func planTarget(ctx context.Context, h *core.Context, dir, branch string, g core.GitConfig, publicationTarget bool) (string, error) {
-	ref := "refs/heads/" + branch
+	remote := g.Normalized().Remote
 	if publicationTarget && h.Config.EffectiveGit().FinishMode == "pr" {
-		ref = "refs/remotes/" + g.Remote + "/" + branch
+		return h.Git.Run(ctx, dir, "rev-parse", "--verify", "refs/remotes/"+remote+"/"+branch+"^{commit}")
 	}
-	return h.Git.Run(ctx, dir, "rev-parse", "--verify", ref+"^{commit}")
+	if sha, err := h.Git.Run(ctx, dir, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}"); err == nil {
+		return sha, nil
+	}
+	return h.Git.Run(ctx, dir, "rev-parse", "--verify", "refs/remotes/"+remote+"/"+branch+"^{commit}")
 }
 
 func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.FlowState, p map[string]any) error {
@@ -57,25 +61,31 @@ func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.Fl
 		if name != "repo" && s.Repos[name].WorkType != "" {
 			key = s.Repos[name].WorkType
 		}
-		if roles := c.Branches[key].Backport; len(roles) > 0 {
-			active, err := c.ActiveBranches(ctx, h.Git, r["worktree"].(string))
-			if err != nil {
-				return err
-			}
-			hints, _ := p["backport_hints"].([]string)
-			for _, role := range roles {
-				for _, candidate := range active[role] {
-					if candidate == target {
-						continue
+		if send {
+			if roles := c.Branches[key].Backport; len(roles) > 0 {
+				active, err := c.ActiveBranches(ctx, h.Git, r["worktree"].(string))
+				if err != nil {
+					return err
+				}
+				hints, _ := p["backport_hints"].([]string)
+				for _, role := range roles {
+					for _, candidate := range active[role] {
+						if candidate == target {
+							continue
+						}
+						if name != "repo" {
+							candidate = name + "=" + candidate
+						}
+						if !slices.Contains(hints, candidate) {
+							hints = append(hints, candidate)
+						}
 					}
-					if name != "repo" {
-						candidate = name + "=" + candidate
-					}
-					hints = append(hints, candidate)
+				}
+				if len(hints) > 0 {
+					sort.Strings(hints)
+					p["backport_hints"] = hints
 				}
 			}
-			sort.Strings(hints)
-			p["backport_hints"] = hints
 		}
 		vars := map[string]string{"ticket": s.Ticket, "title": title, "slug": slug, "branch": branch, "default_branch": target, "target_branch": target}
 		message := func(tmpl, def string) string {
@@ -106,11 +116,10 @@ func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.Fl
 			Branch: branch, Target: target, Title: message(pr.TitleTemplate, "[{ticket}] {title}"), PR: pr,
 		}
 		if g.FinishMode == "pr" {
-			rule := c.PushRule(branch)
-			if c.PushRule(target) == "deny" {
+			if c.IsTargetPublicationDenied(target) {
 				return fmt.Errorf("%s: push_policy запрещает публикацию в %s", name, target)
 			}
-			if c.Branches[key].Push == "deny" || rule == "deny" || c.PushPolicy == "deny" && rule != "allow" || c.Protected(branch) || branch == target {
+			if c.IsFeaturePushDenied(key, branch, target) {
 				return fmt.Errorf("%s: push_policy запрещает push в %s", name, branch)
 			}
 			if r["files"] != nil && p["commit_artifacts"] == false {

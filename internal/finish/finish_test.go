@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"yah/internal/agentrt"
 	"yah/internal/core"
 	"yah/internal/finish"
 )
@@ -246,4 +247,86 @@ func TestReleaseTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRemoteOnlyTargetAndUnrelatedMainCheckoutCleanup(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("remote-only target branch merges atomically and cleans up without null backport_hints", func(t *testing.T) {
+		mainDir, wtDir, base, _, s, h := setupAcceptedFeature(t)
+		run := func(args ...string) string {
+			out, err := h.Git.Run(ctx, mainDir, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		// Simulate origin/release/v4 existing without local refs/heads/release/v4.
+		run("update-ref", "refs/remotes/origin/release/v4", base)
+		s.TargetBranch = "release/v4"
+		s.WorkType = "feature"
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		h.Config.Git = &core.GitConfig{
+			CommitArtifacts: "never",
+			Branches: map[string]core.BranchConfig{
+				"feature": {Branch: "feature/{slug}", Into: "release", Backport: []string{"stable"}},
+				"release": {Branch: "release/v*"},
+				"stable":  {Branch: "stable/v*"},
+			},
+		}
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("plan on remote-only target failed: %v", err)
+		}
+		if _, hasBackport := plan["backport_hints"]; hasBackport {
+			t.Fatalf("expected backport_hints omitted when empty, got %#v", plan["backport_hints"])
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatalf("merge on remote-only target failed: %v", err)
+		}
+		commitSHA, _ := res["commit"].(string)
+		if got := run("rev-parse", "refs/heads/release/v4"); got != commitSHA {
+			t.Fatalf("expected local refs/heads/release/v4 created at %s, got %s", commitSHA, got)
+		}
+		_ = os.RemoveAll(filepath.Join(wtDir, "docs"))
+		s.Stage = "merged"
+		s.Merged = res
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("cleanup after remote-only target merge failed: %v", err)
+		}
+		if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+			t.Fatalf("expected feature/demo ref deleted, got %q", refs)
+		}
+	})
+
+	t.Run("cleanup deletes legacy merged branch even when main checkout is on another branch", func(t *testing.T) {
+		mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		h.Config.Git = &core.GitConfig{CommitArtifacts: "never"}
+		// Switch main checkout off `main` onto `experiment` so atomic merge + cleanup cannot rely on main HEAD.
+		if _, err := h.Git.Run(ctx, mainDir, "checkout", "-b", "experiment"); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.RemoveAll(filepath.Join(wtDir, "docs"))
+		commitSHA, _ := res["commit"].(string)
+		s.Stage = "merged"
+		s.Merged = res
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("cleanup failed when main checkout was on experiment: %v", err)
+		}
+		if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+			t.Fatalf("expected feature/demo ref deleted, got %q", refs)
+		}
+	})
 }
