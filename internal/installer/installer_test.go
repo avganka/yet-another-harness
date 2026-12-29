@@ -192,3 +192,31 @@ func TestSyncMatchesProjectMode(t *testing.T) {
 		t.Fatalf("single-repo Sync must not add workspace-services-guide.md")
 	}
 }
+
+func TestEmbeddedInstallAndSync(t *testing.T) {
+	for _, source := range []bool{false, true} {
+		dir := t.TempDir()
+		if source {
+			os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module yah\n"), 0644)
+			os.MkdirAll(filepath.Join(dir, "internal/templates/files"), 0755)
+			os.WriteFile(filepath.Join(dir, "internal/templates/files/AGENTS.md"), []byte("source"), 0644)
+		} else {
+			os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"embedded_docs":true}`), 0644)
+		}
+		var buf bytes.Buffer
+		if err := Run(t.Context(), nil, Options{Target: dir, Stdout: &buf}); err != nil {
+			t.Fatal(err)
+		}
+		if err := Sync(t.Context(), nil, SyncOptions{Target: dir, Stdout: &buf}); err != nil {
+			t.Fatal(err)
+		}
+		for _, rel := range []string{"AGENTS.md", ".agents/skills", "docs/agent-workflow"} {
+			if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
+				t.Fatal(rel)
+			}
+		}
+		if !strings.Contains(buf.String(), "yah doc orchestrator") {
+			t.Fatal(buf.String())
+		}
+	}
+}

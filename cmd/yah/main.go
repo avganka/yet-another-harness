@@ -78,6 +78,8 @@ func run(args []string) int {
 		err = cmdGates(ctx, rest)
 	case "ext":
 		err = cmdExt(ctx, rest)
+	case "doc":
+		err = cmdDoc(rest, os.Stdout)
 	case "info":
 		err = cmdInfo(ctx, rest)
 	case "usage":
@@ -131,7 +133,8 @@ func printUsage() {
   yah gates install-hooks | check | slop   Git-гардрейлы и проверки качества
   yah ext list|actions|schema|call|doctor|trust|secrets
                                            Внешние коннекторы и их секреты
-  yah info [runtime|models|config]         Окружение, рантаймы, модели и схема .yah.json
+  yah doc <name>                          Встроенная инструкция роли или процесса
+  yah info [runtime|models|config|git]         Окружение, рантаймы, модели и схема .yah.json
   yah usage [<slug>] [--all] [--json]      Статистика токенов и cache hit
   yah dump <slug> [--with-artifacts]       Диагностический .tar.gz архив задачи
   yah version                              Версия yah
@@ -2064,4 +2067,22 @@ func infoGit(ctx context.Context, args []string) error {
 		fmt.Printf("%s  %s  [%s]\n", k, desc, strings.Join(active[k], ", "))
 	}
 	return nil
+}
+
+func cmdDoc(args []string, out io.Writer) error {
+	if hasHelpFlag(args) {
+		fmt.Fprintln(out, "yah doc <orchestrator|planner|builder|reviewer|researcher|roles|имя документа>")
+		return nil
+	}
+	if len(args) != 1 || strings.ContainsAny(args[0], "/\\") {
+		return errors.New("yah doc <name>")
+	}
+	name := strings.TrimSuffix(args[0], ".md")
+	for _, file := range []string{name, "role-" + name} {
+		if doc, ok := templates.ReadDoc("docs/agent-workflow/" + file + ".md"); ok {
+			_, err := io.WriteString(out, doc)
+			return err
+		}
+	}
+	return fmt.Errorf("нет встроенного документа %q", name)
 }

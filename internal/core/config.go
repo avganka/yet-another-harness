@@ -72,6 +72,7 @@ type RoleModelConfig struct {
 // GateConfig represents project-level harness configuration loaded from
 // .yah.json or docs/agent-workflow/config.json.
 type GateConfig struct {
+	EmbeddedDocs      bool                         `json:"embedded_docs,omitempty"`
 	Packs             []string                     `json:"packs,omitempty"` // e.g. ["backend"], ["backend","frontend"], ["auto"], or [] to disable auto-detection
 	RoutineChecks     []string                     `json:"routine_checks,omitempty"`
 	TimeoutSeconds    int                          `json:"timeout_seconds,omitempty"`
@@ -365,6 +366,7 @@ func ConfigSchema() map[string]any {
 		"config_files":    []string{".yah.json", "docs/agent-workflow/config.json"},
 		"multi_repo_note": "Единый источник правды для default_branch и git-политики — .yah.json (в single-repo и в корне multi-repo; сервис наследует git.default_branch из корневого .yah.json и может переопределить его в своём <service>/.yah.json). Поле default_branch в workspace.json остаётся только как legacy-фолбэк.",
 		"fields": map[string]any{
+			"embedded_docs": map[string]any{"type": "boolean", "default": false, "description": "Использовать встроенные инструкции без копирования в проект."},
 			"runtime": map[string]any{
 				"type":    "string",
 				"default": "auto",

@@ -68,7 +68,7 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 	}
 
 	wsMode := workspace.IsWorkspace(absTarget)
-	if !wsMode && !hasInstalledHarness(absTarget) {
+	if !wsMode && !hasInstalledHarness(absTarget) && !embeddedDocs(absTarget) {
 		return fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah install.", absTarget)
 	}
 
@@ -78,7 +78,7 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		Target:        absTarget,
 		DryRun:        opts.DryRun,
 		WithHooks:     withHooks,
-		WorkspaceMode: wsMode,
+		WorkspaceMode: wsMode && !embeddedDocs(absTarget),
 		NoCommit:      opts.NoCommit,
 		Stdout:        opts.Stdout,
 		Stderr:        opts.Stderr,
@@ -86,7 +86,7 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		return err
 	}
 
-	if wsMode && !opts.DryRun {
+	if wsMode && !opts.DryRun && !embeddedDocs(absTarget) {
 		stdout := opts.Stdout
 		if stdout == nil {
 			stdout = os.Stdout
@@ -161,9 +161,14 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 		fmt.Fprintf(stdout, ".yah.json — --git-flow %s\n", opts.GitFlow)
 	}
 	wsExisted := workspace.IsWorkspace(absTarget)
-	plan, err := planTemplates(absTarget, opts.WorkspaceMode || wsExisted)
-	if err != nil {
-		return err
+	plan := &templatePlan{root: absTarget}
+	if embeddedDocs(absTarget) {
+		fmt.Fprintln(stdout, "Используются встроенные инструкции. Открой их через yah doc orchestrator или yah doc roles.")
+	} else {
+		plan, err = planTemplates(absTarget, opts.WorkspaceMode || wsExisted)
+		if err != nil {
+			return err
+		}
 	}
 	touched, hadUpdates, err := plan.install(opts.DryRun, stdout)
 	if err != nil {
@@ -225,7 +230,7 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 			encoded, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(encoded))
 		}
-	} else if !opts.DryRun {
+	} else if !opts.DryRun && !embeddedDocs(absTarget) {
 		isGit := workspace.IsGitRepo(ctx, git, absTarget)
 		hooksInstalled := isGit && guardrails.HasManagedHooks(ctx, git, absTarget)
 		printOptionalHints(absTarget, opts.WorkspaceMode, wsExisted, isGit, hooksInstalled, stdout)
@@ -554,4 +559,22 @@ func commitManagedFiles(ctx context.Context, git core.GitRunner, target string, 
 	}
 	sha, _ := git.Run(ctx, target, "rev-parse", "--short", "HEAD")
 	fmt.Fprintf(reportOut, "Автокоммит — %s (%s)\n", sha, msg)
+}
+
+func embeddedDocs(root string) bool {
+	if data, err := os.ReadFile(filepath.Join(root, "go.mod")); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == "module yah" {
+				info, err := os.Stat(filepath.Join(root, "internal/templates/files/AGENTS.md"))
+				if err == nil && info.Mode().IsRegular() {
+					return true
+				}
+			}
+		}
+	}
+	var opts struct {
+		Embedded bool `json:"embedded_docs"`
+	}
+	data, err := os.ReadFile(filepath.Join(root, ".yah.json"))
+	return err == nil && json.Unmarshal(data, &opts) == nil && opts.Embedded
 }
