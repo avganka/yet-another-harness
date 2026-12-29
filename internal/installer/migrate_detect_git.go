@@ -316,6 +316,18 @@ func inspectRepoGit(root string) repoGitInfo {
 			protSet["release/*"] = true
 		}
 	}
+	var preset string
+	switch {
+	case protSet["release/*"] && slices.Contains(allRefs, "develop"):
+		preset = "gitflow"
+	case protSet["release/*"]:
+		preset = "release"
+	case slices.Contains(allRefs, "dev") && slices.Contains(allRefs, "stage"):
+		preset = "env"
+	}
+	if preset != "" {
+		info.signals = append(info.signals, "Рекомендуемая схема веток — yah install --git-flow "+preset)
+	}
 	for _, ciProt := range detectCIProtectedBranches(root) {
 		if ciProt != info.defaultBranch {
 			protSet[ciProt] = true

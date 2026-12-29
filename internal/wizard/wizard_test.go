@@ -11,6 +11,7 @@ import (
 
 	"yah/internal/agentrt"
 	"yah/internal/core"
+	"yah/internal/installer"
 )
 
 func initRepo(t *testing.T, dir string, files map[string]string) string {
@@ -267,5 +268,30 @@ func TestWizardOrcaManualEntryRequiresAgentPrefixAndDeduplicates(t *testing.T) {
 	}
 	if len(plan.RoleModels["planner"]) != 1 || plan.RoleModels["planner"][0].Agent != "codex" || plan.RoleModels["planner"][0].Model != "gpt-5.4" {
 		t.Fatalf("expected single deduplicated codex/gpt-5.4 for planner, got %+v", plan.RoleModels["planner"])
+	}
+}
+
+func TestWizardGitFlowPresets(t *testing.T) {
+	for preset, into := range map[string]string{"trunk": "", "gitflow": "develop", "release": "release", "env": "dev"} {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"git":{"branch_template":"old/{slug}","finish_mode":"manual"}}`), 0644)
+		fields, err := installer.GitFlowPreset(preset, "master", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = writeMergedGateConfig(&Plan{Target: dir, Git: fields}); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := core.LoadGateConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := cfg.Git
+		if g.DefaultBranch != "master" || g.FinishMode != "manual" || g.Branches["feature"].Into != into || g.ForTask("feature").RenderBranchName("demo", "APP-42") != "feature/APP-42-demo" {
+			t.Fatal(preset, g)
+		}
+		if preset != "trunk" && (g.BranchTemplate != "" || g.Branches["hotfix"].Into != "master" || g.ForTask("hotfix").RenderBranchName("x", "APP-42") != "hotfix/APP-42-x") {
+			t.Fatal(g)
+		}
 	}
 }

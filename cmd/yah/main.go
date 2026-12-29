@@ -1741,6 +1741,7 @@ func cmdInstall(ctx context.Context, args []string) error {
 
 Флаги:
   -y, --yes                         Не запрашивать интерактивный ввод (для скриптов и агентов)
+  --git-flow trunk|release|gitflow|env  Записать схему веток в .yah.json
   --workspace                       Инициализировать multi-repo контейнер (workspace.json)
   --with-hooks                      Установить/обновить git-гардрейлы
   --dry-run                         Показать план без записи
@@ -1753,6 +1754,13 @@ func cmdInstall(ctx context.Context, args []string) error {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
+		case "--git-flow":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return errors.New("--git-flow требует имя пресета")
+			}
+			i++
+			opts.GitFlow = args[i]
+			hasScriptFlag = true
 		case "-y", "--yes":
 			hasScriptFlag = true
 		case "--dry-run":

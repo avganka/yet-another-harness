@@ -19,6 +19,7 @@ import (
 
 // Options configures a non-interactive `yah install` invocation.
 type Options struct {
+	GitFlow       string
 	Target        string
 	DryRun        bool
 	WithHooks     bool
@@ -151,6 +152,14 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 		return fmt.Errorf("Папка проекта недоступна: %s", targetDir)
 	}
 
+	var preset []byte
+	if opts.GitFlow != "" {
+		preset, err = presetConfig(absTarget, opts.GitFlow)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, ".yah.json — --git-flow %s\n", opts.GitFlow)
+	}
 	wsExisted := workspace.IsWorkspace(absTarget)
 	plan, err := planTemplates(absTarget, opts.WorkspaceMode || wsExisted)
 	if err != nil {
@@ -159,6 +168,12 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	touched, hadUpdates, err := plan.install(opts.DryRun, stdout)
 	if err != nil {
 		return err
+	}
+	if preset != nil && !opts.DryRun {
+		if err := core.WriteFileAtomic(filepath.Join(absTarget, ".yah.json"), preset, 0644); err != nil {
+			return err
+		}
+		touched = append(touched, ".yah.json")
 	}
 	if opts.WorkspaceMode {
 		if opts.DryRun {

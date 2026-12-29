@@ -748,3 +748,26 @@ func TestMigrateDetectsDevOpsForCaddyComposeProxyService(t *testing.T) {
 		t.Fatalf("expected packs in auto_fields, got %v", svcRep.AutoFields)
 	}
 }
+
+func TestMigrationSuggestsGitFlowPreset(t *testing.T) {
+	for preset, branches := range map[string][]string{"gitflow": {"develop", "release/v1"}, "release": {"release/v2"}, "env": {"dev", "stage"}} {
+		dir := initGitProject(t, t.TempDir())
+		git := core.NewExecGitRunner()
+		for _, branch := range branches {
+			if _, err := git.Run(t.Context(), dir, "branch", branch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, signals := detectGitPolicy(dir, false, nil, nil)
+		if !strings.Contains(strings.Join(signals, " "), "--git-flow "+preset) {
+			t.Fatal(signals)
+		}
+		if err := Run(t.Context(), git, Options{Target: dir, GitFlow: preset, NoCommit: true, Stdout: io.Discard}); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := core.LoadGateConfig(dir)
+		if err != nil || cfg.EffectiveGit().DefaultType() != "feature" {
+			t.Fatal(err, cfg)
+		}
+	}
+}
