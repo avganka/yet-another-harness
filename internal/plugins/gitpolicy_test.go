@@ -199,3 +199,34 @@ func TestGitPolicyInheritance(t *testing.T) {
 		t.Fatalf("expected target.DefaultBranch override respected, got branch=%q hasPolicy=%v err=%v", resolved.DefaultBranch, hasPolicy, err)
 	}
 }
+
+func TestCompactGitGraphPrompts(t *testing.T) {
+	cfg := core.GateConfig{Git: &core.GitConfig{Branches: map[string]core.BranchConfig{"feature": {Branch: "feature/{slug}", Into: "release"}, "release": {Branch: "release/v*"}}}}
+	h := core.NewContext(t.TempDir(), nil, nil, nil, nil, cfg)
+	if err := h.Register(plugins.NewGitPolicyPlugin()); err != nil {
+		t.Fatal(err)
+	}
+	for role, want := range map[string]string{"researcher": "", "reviewer": "feature/x → release/v3", "planner": "work_type=feature target_branch=release/v3", "builder": "feature/x. Без прямых коммитов и push в защищённые ветки."} {
+		ev := &core.PromptEvent{Role: role, Branch: "feature/x", State: &core.FlowState{WorkType: "feature", TargetBranch: "release/v3"}}
+		if err := h.Hooks.EmitPromptStatic(t.Context(), h, ev); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Hooks.EmitPromptDynamic(t.Context(), h, ev); err != nil {
+			t.Fatal(err)
+		}
+		if role == "planner" {
+			if len(ev.StaticSections) != 1 || ev.StaticSections[0].Content != "feature → release/v*" {
+				t.Fatal(ev)
+			}
+		} else if len(ev.StaticSections) != 0 {
+			t.Fatal(ev)
+		}
+		if want == "" {
+			if len(ev.DynamicSections) != 0 {
+				t.Fatal(ev)
+			}
+		} else if len(ev.DynamicSections) != 1 || ev.DynamicSections[0].Content != want {
+			t.Fatal(ev)
+		}
+	}
+}

@@ -36,6 +36,8 @@ func (b BranchConfig) Pattern(key string) string {
 	return (GitConfig{BranchTemplate: b.Name(key)}).RenderBranchName("*", "*")
 }
 
+func (b BranchConfig) Matches(key, branch string) bool { return matches(b.Pattern(key), branch) }
+
 func (b BranchConfig) IsProtected() bool {
 	if b.Protected != nil {
 		return *b.Protected
@@ -158,7 +160,7 @@ func (g GitConfig) ActiveBranches(ctx context.Context, git GitRunner, root strin
 	for k, b := range g.Branches {
 		out[k] = []string{}
 		for name := range names {
-			if matches(b.Pattern(k), name) {
+			if b.Matches(k, name) {
 				out[k] = append(out[k], name)
 			}
 		}
@@ -170,7 +172,7 @@ func (g GitConfig) ActiveBranches(ctx context.Context, git GitRunner, root strin
 func (g GitConfig) PushRule(branch string) string {
 	rule := ""
 	for k, b := range g.Branches {
-		if b.Push != "" && matches(b.Pattern(k), branch) {
+		if b.Push != "" && b.Matches(k, branch) {
 			if b.Push == "deny" {
 				return "deny"
 			}

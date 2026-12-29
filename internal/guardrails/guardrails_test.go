@@ -275,3 +275,21 @@ func TestGuardrailsUpgradesLegacyOrcaHooksAndPreservesCustom(t *testing.T) {
 		t.Fatalf("unexpected uninstall result: %v", unres)
 	}
 }
+
+func TestPerRoleHooks(t *testing.T) {
+	dir, git := initTestRepo(t, "release/v3")
+	g := core.GitConfig{PushPolicy: "deny", Branches: map[string]core.BranchConfig{"release": {Branch: "release/v*", Push: "deny"}, "feature": {Branch: "feature/{slug}", Into: "release", Push: "allow"}}}
+	if _, err := InstallConfig(t.Context(), git, dir, g); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(t.Context(), dir, "commit", "--allow-empty", "-m", "blocked"); err == nil {
+		t.Fatal("commit allowed")
+	}
+	for _, branch := range []string{"release/v3", "feature/x", "other"} {
+		cmd := exec.Command("bash", filepath.Join(dir, ".git", "hooks", "pre-push"))
+		cmd.Stdin = strings.NewReader("HEAD a refs/heads/" + branch + " b\n")
+		if (cmd.Run() == nil) != (branch == "feature/x") {
+			t.Fatal(branch)
+		}
+	}
+}
