@@ -106,7 +106,11 @@ func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.Fl
 			Branch: branch, Target: target, Title: message(pr.TitleTemplate, "[{ticket}] {title}"), PR: pr,
 		}
 		if g.FinishMode == "pr" {
-			if c.PushRule(target) == "deny" || c.PushRule(branch) == "deny" || c.PushPolicy == "deny" && c.PushRule(branch) != "allow" || c.Protected(branch) || branch == target {
+			rule := c.PushRule(branch)
+			if c.PushRule(target) == "deny" {
+				return fmt.Errorf("%s: push_policy запрещает публикацию в %s", name, target)
+			}
+			if c.Branches[key].Push == "deny" || rule == "deny" || c.PushPolicy == "deny" && rule != "allow" || c.Protected(branch) || branch == target {
 				return fmt.Errorf("%s: push_policy запрещает push в %s", name, branch)
 			}
 			if r["files"] != nil && p["commit_artifacts"] == false {

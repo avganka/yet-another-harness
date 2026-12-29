@@ -90,10 +90,6 @@ func (p *GitPolicyPlugin) addStaticPolicy(_ context.Context, hctx *core.Context,
 	if ev.Role != "planner" && ev.Role != "builder" && ev.Role != "reviewer" {
 		return nil
 	}
-	if hctx.Scope != nil && hctx.Scope.IsWorkspace() {
-		// In multi-repo mode, policies can differ per affected service -> emitted in PromptDynamic.
-		return nil
-	}
 	if !hctx.Config.HasGitPolicy() {
 		return nil
 	}
@@ -101,6 +97,9 @@ func (p *GitPolicyPlugin) addStaticPolicy(_ context.Context, hctx *core.Context,
 		if ev.Role == "planner" {
 			ev.AddStatic("git-policy-static", 15, branchGraph(g))
 		}
+		return nil
+	}
+	if hctx.Scope != nil && hctx.Scope.IsWorkspace() {
 		return nil
 	}
 	section := formatGitPolicyBlock("GitFlow и правила коммитов проекта", hctx.Config.EffectiveGit(), ev.Role)
@@ -123,6 +122,9 @@ func (p *GitPolicyPlugin) addDynamicPolicy(_ context.Context, hctx *core.Context
 		legacy := false
 		targets := hctx.Scope.Targets(ev.State, nil, "", "")
 		if len(targets) == 0 && len(rootGit.Branches) > 0 {
+			if ev.Role == "planner" && ev.State != nil {
+				ev.AddDynamic("git-policy-dynamic", 35, taskLine(ev.Role, rootGit, ev.Branch, ev.State.WorkType, ev.State.TargetBranch, ticket))
+			}
 			return nil
 		}
 		if len(targets) == 0 && hctx.Config.HasGitPolicy() {
@@ -134,7 +136,7 @@ func (p *GitPolicyPlugin) addDynamicPolicy(_ context.Context, hctx *core.Context
 			if err != nil {
 				return err
 			}
-			if !hasPolicy {
+			if !hasPolicy && ev.State.Repos[t.Name].TargetBranch == "" {
 				continue
 			}
 			if len(g.Branches) > 0 || ev.State.Repos[t.Name].TargetBranch != "" {
