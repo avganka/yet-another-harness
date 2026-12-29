@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // RepoState holds per-repository state inside multi-repo FlowState.
@@ -193,6 +194,91 @@ func (r RepoState) Target() string {
 type TaskSelection struct {
 	WorkType, TargetBranch string
 	RepoTargets            map[string]string
+}
+
+// FindExistingFeature scans linked git worktrees of root for an existing persisted FlowState for slug.
+func FindExistingFeature(ctx context.Context, git GitRunner, store StateStore, root, slug string) (string, string, FlowState, bool) {
+	if git == nil || store == nil || root == "" || !ValidSlug(slug) {
+		return "", "", FlowState{}, false
+	}
+	raw, err := git.RunRaw(ctx, root, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return "", "", FlowState{}, false
+	}
+	for idx, block := range strings.Split(raw, "\x00\x00") {
+		if idx == 0 || strings.TrimSpace(block) == "" {
+			continue
+		}
+		var wtPath, wtBranch string
+		for _, field := range strings.Split(block, "\x00") {
+			if strings.HasPrefix(field, "worktree ") {
+				wtPath = strings.TrimPrefix(field, "worktree ")
+			} else if strings.HasPrefix(field, "branch ") {
+				wtBranch = strings.TrimPrefix(strings.TrimPrefix(field, "branch "), "refs/heads/")
+			}
+		}
+		if wtPath == "" {
+			continue
+		}
+		statePath, err := store.StatePath(ctx, wtPath, slug)
+		if err != nil {
+			continue
+		}
+		if _, err := os.Stat(statePath); err != nil {
+			continue
+		}
+		st, err := store.Load(statePath)
+		if err != nil {
+			continue
+		}
+		return wtPath, wtBranch, st, true
+	}
+	return "", "", FlowState{}, false
+}
+
+// HydrateExisting populates missing selection, branch and ticket fields from an existing feature worktree
+// and rejects conflicting --type / --target / --ticket overrides before worktree resolution.
+func (sel *TaskSelection) HydrateExisting(ctx context.Context, git GitRunner, store StateStore, root, slug string, branch, ticket *string) error {
+	_, wtBranch, st, ok := FindExistingFeature(ctx, git, store, root, slug)
+	if !ok {
+		return nil
+	}
+	if st.WorkType != "" {
+		if sel.WorkType != "" && sel.WorkType != st.WorkType {
+			return fmt.Errorf("для %s уже выбраны --type %s --target %s", slug, st.WorkType, st.TargetBranch)
+		}
+		sel.WorkType = st.WorkType
+	}
+	if st.TargetBranch != "" {
+		if sel.TargetBranch != "" && sel.TargetBranch != st.TargetBranch {
+			return fmt.Errorf("для %s уже выбраны --type %s --target %s", slug, st.WorkType, st.TargetBranch)
+		}
+		sel.TargetBranch = st.TargetBranch
+	}
+	for name, savedTarget := range st.RepoTargets {
+		if cur := sel.RepoTargets[name]; cur != "" && cur != savedTarget {
+			return fmt.Errorf("для %s уже выбрана цель %s", name, savedTarget)
+		}
+		if sel.RepoTargets == nil {
+			sel.RepoTargets = map[string]string{}
+		}
+		sel.RepoTargets[name] = savedTarget
+	}
+	for name, cur := range sel.RepoTargets {
+		if old := st.Repos[name].Target(); old != "" && old != cur {
+			return fmt.Errorf("для %s уже выбрана цель %s", name, old)
+		}
+	}
+	if ticket != nil && st.Ticket != "" {
+		if *ticket != "" && *ticket != st.Ticket {
+			return fmt.Errorf("для %s уже задан тикет %s", slug, st.Ticket)
+		}
+		*ticket = st.Ticket
+	}
+	if branch != nil && *branch == "" && wtBranch != "" {
+		*branch = wtBranch
+	}
+	return nil
 }
 
 func (sel TaskSelection) Remember(ctx context.Context, store StateStore, root, slug, ticket string) error {

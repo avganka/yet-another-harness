@@ -407,11 +407,8 @@ func EnsureTaskWorktrees(ctx context.Context, git core.GitRunner, root, slug str
 		}
 		branch := serviceBranch
 		startRef := "refs/heads/" + baseBranch
-		if !hasPrev && !g.FetchEnabled() {
-			startRef = core.CachedBase(ctx, git, repoMain, g.Remote, baseBranch)
-		}
-		if !hasPrev && g.FetchEnabled() {
-			startRef, err = core.RefreshBase(ctx, git, repoMain, g.Remote, baseBranch, "")
+		if !hasPrev {
+			startRef, err = core.ResolveTargetBase(ctx, git, repoMain, g.FetchEnabled(), g.Remote, baseBranch, "")
 			if err != nil {
 				return nil, nil, err
 			}
@@ -601,7 +598,7 @@ func RemoveMountedWorktrees(
 			return
 		}
 		curBranch := worktreeBranch(ctx, git, wtPath)
-		var deleteSHA string
+		var verifyDelete func() error
 		if m, ok := mergedRepos[name]; ok && deleteBranches && curBranch != "" {
 			target, _ := m["target_branch"].(string)
 			if target == "" {
@@ -615,29 +612,33 @@ func RemoveMountedWorktrees(
 			if commit == "" {
 				commit = src
 			}
+			strategy, _ := m["merge_strategy"].(string)
 			head, err := git.Run(ctx, wtPath, "rev-parse", "HEAD")
 			if err != nil || src == "" || head != src || m["branch"] != nil && m["branch"] != curBranch || curBranch == target {
 				outcomes[i] = removeOutcome{err: fmt.Errorf("%s: worktree изменился после слияния", name)}
 				return
 			}
+			// Pre-check ancestry before removing the worktree directory.
 			if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", commit, "refs/heads/"+target); err != nil {
 				outcomes[i] = removeOutcome{err: err}
 				return
 			}
-			if m["merge_strategy"] != "squash" {
+			if strategy != "squash" {
 				if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", src, commit); err != nil {
 					outcomes[i] = removeOutcome{err: err}
 					return
 				}
-				deleteSHA = src
+			}
+			verifyDelete = func() error {
+				return core.VerifyAndDeleteMergedRef(ctx, git, info.MainPath, curBranch, target, src, commit, strategy)
 			}
 		}
 		if err := removeGitWorktree(ctx, git, info.MainPath, wtPath, false); err != nil {
 			outcomes[i] = removeOutcome{err: err}
 			return
 		}
-		if deleteSHA != "" {
-			if _, err := git.Run(ctx, info.MainPath, "update-ref", "-d", "refs/heads/"+curBranch, deleteSHA); err != nil {
+		if verifyDelete != nil {
+			if err := verifyDelete(); err != nil {
 				outcomes[i] = removeOutcome{err: err}
 				return
 			}
@@ -733,20 +734,77 @@ func InstallWorkspaceGuardrails(ctx context.Context, git core.GitRunner, root st
 	}, nil
 }
 
-// ResolveSelection resolves the root now. Child branches are selected when the spec is approved.
+// ResolveSelection resolves the root now and validates service overrides or service-defined task types.
 func ResolveSelection(ctx context.Context, git core.GitRunner, root string, g core.GitConfig, sel *core.TaskSelection) error {
-	if len(sel.RepoTargets) > 0 {
-		cfg, err := LoadConfig(ctx, git, root)
+	if !IsWorkspace(root) {
+		if len(sel.RepoTargets) > 0 {
+			return errors.New("--target repo=branch доступен только в multi-repo workspace")
+		}
+		var err error
+		sel.WorkType, sel.TargetBranch, err = g.ResolveTask(ctx, git, root, sel.WorkType, sel.TargetBranch)
+		return err
+	}
+	cfg, err := LoadConfig(ctx, git, root)
+	if err != nil {
+		return err
+	}
+	rootGate, err := core.LoadGateConfig(root)
+	if err != nil {
+		return err
+	}
+	loadServiceGit := func(info RepoEntry) (core.GitConfig, bool, error) {
+		if !IsGitRepo(ctx, git, info.MainPath) {
+			return core.GitConfig{}, false, nil
+		}
+		localCfg, err := core.LoadGateConfig(info.MainPath)
+		if err != nil {
+			return core.GitConfig{}, false, err
+		}
+		sg := core.MergeGitConfig(rootGate.Git, localCfg.Git)
+		sg.DefaultBranch = info.DefaultBranch
+		return sg, true, nil
+	}
+	for name, target := range sel.RepoTargets {
+		info, ok := cfg.Repos[name]
+		if !ok {
+			return fmt.Errorf("--target: неизвестный сервис %s", name)
+		}
+		sg, ready, err := loadServiceGit(info)
 		if err != nil {
 			return err
 		}
-		for name := range sel.RepoTargets {
-			if _, ok := cfg.Repos[name]; !ok {
-				return fmt.Errorf("--target: неизвестный сервис %s", name)
+		if ready {
+			svcKey := sel.WorkType
+			if svcKey != "" && sg.Branches[svcKey].Into == "" {
+				svcKey = sg.DefaultType()
+			}
+			if _, _, err := sg.ResolveTask(ctx, git, info.MainPath, svcKey, target); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
 			}
 		}
 	}
-	var err error
+	if sel.WorkType != "" && g.Branches[sel.WorkType].Into == "" {
+		knownInService := false
+		for _, info := range cfg.Repos {
+			sg, ready, err := loadServiceGit(info)
+			if err != nil {
+				return err
+			}
+			if ready && sg.Branches[sel.WorkType].Into != "" {
+				knownInService = true
+				break
+			}
+		}
+		if !knownInService {
+			return fmt.Errorf("неизвестный --type %q", sel.WorkType)
+		}
+		_, rootTarget, err := g.ResolveTask(ctx, git, root, "", sel.TargetBranch)
+		if err != nil {
+			return err
+		}
+		sel.TargetBranch = rootTarget
+		return nil
+	}
 	sel.WorkType, sel.TargetBranch, err = g.ResolveTask(ctx, git, root, sel.WorkType, sel.TargetBranch)
 	return err
 }

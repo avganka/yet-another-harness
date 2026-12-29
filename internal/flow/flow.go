@@ -709,11 +709,7 @@ func handleDispatch(
 			state.SyncStrategy = hctx.Config.EffectiveGit().SyncStrategy
 			state.SyncTargets = map[string]string{}
 			for _, t := range hctx.Scope.Targets(state, nil, "", "") {
-				target := state.Target(t.DefaultBranch)
-				if rs, ok := state.Repos[t.Name]; ok {
-					target = rs.Target()
-				}
-				var ref string
+				target := t.EffectiveTarget()
 				g := hctx.Config.EffectiveGit()
 				if !t.IsWorkspaceRoot {
 					local, e := core.LoadGateConfig(t.MainPath)
@@ -722,13 +718,9 @@ func handleDispatch(
 					}
 					g = core.MergeGitConfig(hctx.Config.Git, local.Git)
 				}
-				if !g.FetchEnabled() {
-					ref = core.CachedBase(ctx, hctx.Git, t.Path, g.Remote, target)
-				} else {
-					ref, err = core.RefreshBase(ctx, hctx.Git, t.Path, g.Remote, target, "")
-					if err != nil {
-						return nil, err
-					}
+				ref, err := core.ResolveTargetBase(ctx, hctx.Git, t.Path, g.FetchEnabled(), g.Remote, target, "")
+				if err != nil {
+					return nil, err
 				}
 				tip, err := hctx.Git.Run(ctx, t.Path, "rev-parse", "--verify", ref+"^{commit}")
 				if err != nil {

@@ -98,3 +98,40 @@ func CachedBase(ctx context.Context, git GitRunner, root, remote, branch string)
 	}
 	return local
 }
+
+// ResolveTargetBase picks the base ref for target, fetching from remote when fetch is true.
+func ResolveTargetBase(ctx context.Context, git GitRunner, root string, fetch bool, remote, target, explicit string) (string, error) {
+	if fetch {
+		return RefreshBase(ctx, git, root, remote, target, explicit)
+	}
+	if explicit != "" {
+		return explicit, nil
+	}
+	return CachedBase(ctx, git, root, remote, target), nil
+}
+
+// ValidateFeatureBranchTarget rejects attempts to use main, defaultBranch or target as a feature branch.
+func ValidateFeatureBranchTarget(branch, target, defaultBranch string) error {
+	if target == "" {
+		target = defaultBranch
+	}
+	if branch == "main" || branch == target || branch == defaultBranch {
+		return fmt.Errorf("Для фичи нужна отдельная ветка. В %s пишет только подтверждённый FLOW finish.", target)
+	}
+	return nil
+}
+
+// VerifyAndDeleteMergedRef verifies commit ancestry against targetBranch and atomically removes branch at expectedSourceSHA.
+func VerifyAndDeleteMergedRef(ctx context.Context, git GitRunner, repoMain, branch, targetBranch, expectedSourceSHA, mergedCommitSHA, mergeStrategy string) error {
+	if _, err := git.Run(ctx, repoMain, "merge-base", "--is-ancestor", mergedCommitSHA, "refs/heads/"+targetBranch); err != nil {
+		return err
+	}
+	if mergeStrategy == "squash" {
+		return nil
+	}
+	if _, err := git.Run(ctx, repoMain, "merge-base", "--is-ancestor", expectedSourceSHA, mergedCommitSHA); err != nil {
+		return err
+	}
+	_, err := git.Run(ctx, repoMain, "update-ref", "-d", "refs/heads/"+branch, expectedSourceSHA)
+	return err
+}

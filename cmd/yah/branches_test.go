@@ -1,11 +1,13 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"yah/internal/core"
+	"yah/internal/role"
 )
 
 func TestReleaseWorktreeCLI(t *testing.T) {
@@ -75,5 +77,52 @@ func TestReleaseWorktreeCLI(t *testing.T) {
 	}
 	if run("rev-parse", "hotfix/urgent") != run("rev-parse", "master") {
 		t.Fatal("wrong hotfix base")
+	}
+
+	// Explicit --target must match the task's `into` role pattern and exist in Git.
+	if err := cmdWorktree(ctx, []string{root, "bad-role", "--runtime", "manual", "--type", "feature", "--target", "master"}); err == nil || !strings.Contains(err.Error(), "не подходит") {
+		t.Fatalf("expected role mismatch error for --type feature --target master, got %v", err)
+	}
+	if err := cmdWorktree(ctx, []string{root, "bad-ref", "--runtime", "manual", "--type", "feature", "--target", "release/v999", "--base", "HEAD"}); err == nil || !strings.Contains(err.Error(), "не найдена") {
+		t.Fatalf("expected missing branch error for nonexistent --target, got %v", err)
+	}
+
+	// Re-running planner / --existing worktree without repeating --type / --target hydrates persisted selection,
+	// even when multiple release/v* branches exist or when feature was created as hotfix.
+	if err := cmdWorktree(ctx, []string{root, "demo", "--runtime", "manual", "--existing"}); err != nil {
+		t.Fatalf("worktree --existing without --target failed: %v", err)
+	}
+	hctx, err := buildHarnessContext(ctx, root, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := role.Launch(ctx, hctx, role.LaunchOptions{Role: "planner", Slug: "demo", Task: "resume brief"}); err != nil {
+		t.Fatalf("planner resume on multi-release feature without --target failed: %v", err)
+	}
+	if _, err := role.Launch(ctx, hctx, role.LaunchOptions{Role: "planner", Slug: "urgent", Fallback: true, Task: "fallback brief"}); err != nil {
+		t.Fatalf("planner fallback on hotfix without --type failed: %v", err)
+	}
+	urgentWT := filepath.Join(base, "urgent")
+	urgentFeatDir := filepath.Join(urgentWT, "docs", "features", "urgent")
+	if err := os.MkdirAll(urgentFeatDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	specContent := []byte("# Spec\n- Ревизия — 1\n- Состояние — согласована\n\n## Критерии приёмки\n- ok\n")
+	if err := os.WriteFile(filepath.Join(urgentFeatDir, "spec.md"), specContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WithLock(ctx, urgentWT, "urgent", func(st *core.FlowState, save func(string) error) error {
+		st.Token = "tok123"
+		st.Rev = "1"
+		st.Spec = core.BytesDigest(specContent)
+		return save("building")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := role.Launch(ctx, hctx, role.LaunchOptions{Role: "builder", Slug: "urgent", DispatchToken: "tok123"}); err != nil {
+		t.Fatalf("builder launch on hotfix branch without --branch failed: %v", err)
+	}
+	if _, err := role.Launch(ctx, hctx, role.LaunchOptions{Role: "planner", Slug: "demo", Task: "conflict", Selection: core.TaskSelection{WorkType: "hotfix"}}); err == nil || !strings.Contains(err.Error(), "уже выбраны") {
+		t.Fatalf("expected conflicting --type on existing feature to fail, got %v", err)
 	}
 }

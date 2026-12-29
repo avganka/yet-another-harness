@@ -412,4 +412,22 @@ func TestServiceTaskTargets(t *testing.T) {
 	if err != nil || repos["api"].Target() != "release/1" || repos["web"].Target() != "release/2" || repos["web"].Branch != "task/APP-42-demo" {
 		t.Fatal(repos, err)
 	}
+
+	// ResolveSelection accepts service-only --type and validates --target repo=branch early.
+	rootCfg, err := core.LoadGateConfig(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := core.TaskSelection{WorkType: "feature", RepoTargets: map[string]string{"web": "release/2"}}
+	if err := ResolveSelection(ctx, git, ws, rootCfg.EffectiveGit(), &sel); err != nil {
+		t.Fatalf("expected service-defined --type feature to resolve on workspace, got %v", err)
+	}
+	badType := core.TaskSelection{WorkType: "unknown-type"}
+	if err := ResolveSelection(ctx, git, ws, rootCfg.EffectiveGit(), &badType); err == nil {
+		t.Fatal("expected unknown --type across workspace and services to fail")
+	}
+	badTarget := core.TaskSelection{WorkType: "feature", RepoTargets: map[string]string{"web": "main"}}
+	if err := ResolveSelection(ctx, git, ws, rootCfg.EffectiveGit(), &badTarget); err == nil {
+		t.Fatal("expected mismatched --target web=main for into=release to fail")
+	}
 }

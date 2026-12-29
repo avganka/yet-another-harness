@@ -207,8 +207,8 @@ func Prepare(ctx context.Context, git core.GitRunner, orca core.OrcaClient, opts
 	if target == "" {
 		target = defaultBranch
 	}
-	if branch == "main" || branch == target || branch == defaultBranch {
-		return nil, fmt.Errorf("Для фичи нужна отдельная ветка. В %s пишет только подтверждённый FLOW finish.", target)
+	if err := core.ValidateFeatureBranchTarget(branch, target, defaultBranch); err != nil {
+		return nil, err
 	}
 
 	showRes, err := orca.JSON(ctx, root, "worktree", "show", "--worktree", "path:"+root)
@@ -228,11 +228,8 @@ func Prepare(ctx context.Context, git core.GitRunner, orca core.OrcaClient, opts
 	}
 	created := wt == nil
 	if created {
-		if !opts.FetchBeforeBranch && opts.Base == "" && (opts.DefaultBranchFn != nil || opts.TargetBranch != "") && !opts.Existing {
-			opts.Base = core.CachedBase(ctx, git, root, opts.Remote, target)
-		}
-		if opts.FetchBeforeBranch && !opts.Existing {
-			opts.Base, err = core.RefreshBase(ctx, git, root, opts.Remote, target, opts.Base)
+		if !opts.Existing && (opts.FetchBeforeBranch || opts.DefaultBranchFn != nil || opts.TargetBranch != "") {
+			opts.Base, err = core.ResolveTargetBase(ctx, git, root, opts.FetchBeforeBranch, opts.Remote, target, opts.Base)
 			if err != nil {
 				return nil, err
 			}

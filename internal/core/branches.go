@@ -197,6 +197,21 @@ func (g GitConfig) PushRule(branch string) string {
 	return rule
 }
 
+// IsTargetPublicationDenied reports whether push rules forbid publishing PRs into target.
+func (g GitConfig) IsTargetPublicationDenied(target string) bool {
+	return g.PushRule(target) == "deny"
+}
+
+// IsFeaturePushDenied reports whether pushing feature branch (of workType) for target is forbidden.
+func (g GitConfig) IsFeaturePushDenied(workType, branch, target string) bool {
+	rule := g.PushRule(branch)
+	return g.Branches[workType].Push == "deny" ||
+		rule == "deny" ||
+		(g.PushPolicy == "deny" && rule != "allow") ||
+		g.Protected(branch) ||
+		branch == target
+}
+
 func (g GitConfig) ForTask(key string) GitConfig {
 	if b := g.Branches[key]; b.Into != "" {
 		g.BranchTemplate = b.Name(key)
@@ -207,17 +222,44 @@ func (g GitConfig) ForTask(key string) GitConfig {
 	return g
 }
 
+func (g GitConfig) branchExists(ctx context.Context, git GitRunner, root, branch string) (bool, error) {
+	if git == nil || root == "" {
+		return true, nil
+	}
+	remote := g.Normalized().Remote
+	check := func() (bool, error) {
+		out, err := git.Run(ctx, root, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch, "refs/remotes/"+remote+"/"+branch)
+		if err != nil {
+			return false, err
+		}
+		return strings.TrimSpace(out) != "", nil
+	}
+	ok, err := check()
+	if err != nil || ok || !g.FetchEnabled() {
+		return ok, err
+	}
+	remotes, err := git.Run(ctx, root, "remote")
+	if err != nil || !strings.Contains("\n"+remotes+"\n", "\n"+remote+"\n") {
+		return false, err
+	}
+	if _, err := git.Run(ctx, root, "fetch", "--quiet", "--", remote); err != nil {
+		return false, err
+	}
+	return check()
+}
+
 func (g GitConfig) ResolveTask(ctx context.Context, git GitRunner, root, key, target string) (string, string, error) {
 	if key == "" {
 		key = g.DefaultType()
 	}
+	var missingHint string
 	if key != "" {
 		b := g.Branches[key]
 		if b.Into == "" {
 			return "", "", fmt.Errorf("неизвестный --type %q", key)
 		}
+		dest := g.Branches[b.Into]
 		if target == "" {
-			dest := g.Branches[b.Into]
 			target = dest.Name(b.Into)
 			if strings.ContainsAny(target, "*?") {
 				active, err := g.ActiveBranches(ctx, git, root)
@@ -237,12 +279,26 @@ func (g GitConfig) ResolveTask(ctx context.Context, git GitRunner, root, key, ta
 				default:
 					return "", "", fmt.Errorf("найдено несколько веток: %s. Укажи --target <branch>", strings.Join(found, ", "))
 				}
+			} else if dest.From != "" {
+				missingHint = g.Branches[dest.From].Name(dest.From)
 			}
+		} else if strings.ContainsAny(target, "*?") || !dest.Matches(b.Into, target) {
+			return "", "", fmt.Errorf("целевая ветка %q не подходит для --type %s (ожидается %s)", target, key, dest.Name(b.Into))
 		}
 	}
-	if target != "" {
+	if target != "" && git != nil && root != "" {
 		if _, err := git.Run(ctx, root, "check-ref-format", "refs/heads/"+target); err != nil || strings.HasPrefix(target, "-") {
 			return "", "", fmt.Errorf("неверная целевая ветка %q", target)
+		}
+		exists, err := g.branchExists(ctx, git, root, target)
+		if err != nil {
+			return "", "", err
+		}
+		if !exists {
+			if missingHint != "" {
+				return "", "", fmt.Errorf("целевая ветка %q не найдена в Git (создай ветку от %s)", target, missingHint)
+			}
+			return "", "", fmt.Errorf("целевая ветка %q не найдена в Git", target)
 		}
 	}
 	return key, target, nil

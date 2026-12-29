@@ -132,12 +132,18 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 		return nil, err
 	}
 	opts.Packs = normPacks
+	if roleName != "planner" && (opts.Selection.WorkType != "" || opts.Selection.TargetBranch != "" || len(opts.Selection.RepoTargets) > 0) {
+		return nil, errors.New("--type и --target доступны только Planner")
+	}
+	if roleName != "researcher" && !opts.NoWorktree {
+		if err := opts.Selection.HydrateExisting(ctx, hctx.Git, hctx.Store, hctx.Root, slug, &opts.Branch, &opts.Ticket); err != nil {
+			return nil, err
+		}
+	}
 	if roleName == "planner" {
 		if err := workspace.ResolveSelection(ctx, hctx.Git, hctx.Root, hctx.Config.EffectiveGit(), &opts.Selection); err != nil {
 			return nil, err
 		}
-	} else if opts.Selection.WorkType != "" || opts.Selection.TargetBranch != "" || len(opts.Selection.RepoTargets) > 0 {
-		return nil, errors.New("--type и --target доступны только Planner")
 	}
 	info := opts.WorktreeInfo
 	if info == nil {

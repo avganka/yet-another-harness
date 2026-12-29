@@ -465,13 +465,9 @@ func cmdRole(ctx context.Context, args []string) error {
 			baseRef = args[i+1]
 			i++
 		case "--type", "--target":
-			if i+1 >= len(args) {
-				return fmt.Errorf("%s требует значение", args[i])
-			}
-			if err := parseTaskFlag(&sel, args[i], args[i+1]); err != nil {
+			if err := consumeTaskFlag(&sel, args, &i); err != nil {
 				return err
 			}
-			i++
 		case "--ticket":
 			if i+1 >= len(args) {
 				return errors.New("--ticket требует ID")
@@ -544,6 +540,11 @@ func cmdRole(ctx context.Context, args []string) error {
 	}
 
 	if roleName == "planner" {
+		if !noWorktree {
+			if err := sel.HydrateExisting(ctx, hctx.Git, hctx.Store, root, slug, &branchName, &ticket); err != nil {
+				return err
+			}
+		}
 		g := hctx.Config.EffectiveGit()
 		key := sel.WorkType
 		if key == "" {
@@ -602,13 +603,9 @@ func cmdWorktree(ctx context.Context, args []string) error {
 			baseRef = args[i+1]
 			i++
 		case "--type", "--target":
-			if i+1 >= len(args) {
-				return fmt.Errorf("%s требует значение", args[i])
-			}
-			if err := parseTaskFlag(&sel, args[i], args[i+1]); err != nil {
+			if err := consumeTaskFlag(&sel, args, &i); err != nil {
 				return err
 			}
-			i++
 		case "--ticket":
 			if i+1 >= len(args) {
 				return errors.New("--ticket требует ID")
@@ -649,6 +646,10 @@ func cmdWorktree(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	store := core.NewFileStateStore(git)
+	if err := sel.HydrateExisting(ctx, git, store, positional[0], positional[1], &branchName, &ticket); err != nil {
+		return err
+	}
 	if err := workspace.ResolveSelection(ctx, git, positional[0], g, &sel); err != nil {
 		return err
 	}
@@ -682,7 +683,7 @@ func cmdWorktree(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("Не удалось подготовить worktree — %w", err)
 	}
-	if err := sel.Remember(ctx, core.NewFileStateStore(git), wtInfo.Path, positional[1], ticket); err != nil {
+	if err := sel.Remember(ctx, store, wtInfo.Path, positional[1], ticket); err != nil {
 		return err
 	}
 	payload := wtInfo.ToMap()
@@ -1999,6 +2000,15 @@ func cmdInfoModels(ctx context.Context, args []string) error {
 	}, "", "  ")
 	fmt.Println(string(encoded))
 	return nil
+}
+
+func consumeTaskFlag(sel *core.TaskSelection, args []string, idx *int) error {
+	flag := args[*idx]
+	if *idx+1 >= len(args) {
+		return fmt.Errorf("%s требует значение", flag)
+	}
+	*idx++
+	return parseTaskFlag(sel, flag, args[*idx])
 }
 
 func parseTaskFlag(sel *core.TaskSelection, flag, value string) error {

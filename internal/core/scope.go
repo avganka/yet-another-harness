@@ -11,13 +11,24 @@ import (
 type RepoTarget struct {
 	Name            string
 	Path            string
+	Branch          string
 	BaseSHA         string
 	EndSHA          string
 	DefaultBranch   string
+	TargetBranch    string
+	WorkType        string
 	MainPath        string
 	IsWorkspaceRoot bool
 	FallbackChecks  []string
 	FallbackTimeout int
+}
+
+// EffectiveTarget returns TargetBranch when set, falling back to DefaultBranch.
+func (t RepoTarget) EffectiveTarget() string {
+	if t.TargetBranch != "" {
+		return t.TargetBranch
+	}
+	return t.DefaultBranch
 }
 
 // ReadonlyTarget describes a repository mounted in a workspace that is NOT
@@ -61,7 +72,12 @@ func (s *SingleRepoScope) IsWorkspace() bool     { return false }
 func (s *SingleRepoScope) Root() string          { return s.root }
 func (s *SingleRepoScope) DefaultBranch() string { return s.defaultBranch }
 
-func (s *SingleRepoScope) Targets(_ *FlowState, _ map[string]string, singleBase, singleEnd string) []RepoTarget {
+func (s *SingleRepoScope) Targets(state *FlowState, _ map[string]string, singleBase, singleEnd string) []RepoTarget {
+	var targetBranch, workType string
+	if state != nil {
+		targetBranch = state.TargetBranch
+		workType = state.WorkType
+	}
 	return []RepoTarget{
 		{
 			Name:            "repo",
@@ -69,6 +85,8 @@ func (s *SingleRepoScope) Targets(_ *FlowState, _ map[string]string, singleBase,
 			BaseSHA:         singleBase,
 			EndSHA:          singleEnd,
 			DefaultBranch:   s.defaultBranch,
+			TargetBranch:    targetBranch,
+			WorkType:        workType,
 			IsWorkspaceRoot: true,
 			FallbackTimeout: 120,
 		},
