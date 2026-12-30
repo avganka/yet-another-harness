@@ -61,9 +61,12 @@ func (s *WorkspaceRepoScope) Targets(state *core.FlowState, endMap map[string]st
 		targets = append(targets, core.RepoTarget{
 			Name:            name,
 			Path:            RepoWorktreePath(s.root, s.cfg, name),
+			Branch:          rs.Branch,
 			BaseSHA:         rs.Base,
 			EndSHA:          endSHA,
 			DefaultBranch:   rs.DefaultBranch,
+			TargetBranch:    rs.TargetBranch,
+			WorkType:        rs.WorkType,
 			MainPath:        mainPath,
 			IsWorkspaceRoot: name == WorkspaceRepoName,
 			FallbackChecks:  fallbackChecks,
@@ -140,9 +143,9 @@ func (s *WorkspaceRepoScope) MergeCommandHint(state *core.FlowState, _ string) s
 	for i, name := range names {
 		rs := state.Repos[name]
 		if name == WorkspaceRepoName {
-			cmds[i] = fmt.Sprintf("git merge %s", rs.DefaultBranch)
+			cmds[i] = fmt.Sprintf("git merge %s", rs.Target())
 		} else {
-			cmds[i] = fmt.Sprintf("git -C %s/%s merge %s", s.cfg.ReposDir, name, rs.DefaultBranch)
+			cmds[i] = fmt.Sprintf("git -C %s/%s merge %s", s.cfg.ReposDir, name, rs.Target())
 		}
 	}
 	return strings.Join(cmds, "; ")

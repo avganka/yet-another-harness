@@ -573,7 +573,8 @@ func AddRepo(ctx context.Context, git core.GitRunner, workspaceRoot, repoPath st
 			return nil, err
 		}
 		g := core.MergeGitConfig(ws.Git, local.Git)
-		hooksResult, err = guardrails.InstallWithPolicy(ctx, git, resolvedRepo, g.PushPolicy, append([]string{branch}, g.EffectiveProtectedBranches()...))
+		g.DefaultBranch = branch
+		hooksResult, err = guardrails.InstallConfig(ctx, git, resolvedRepo, g)
 		if err != nil {
 			return nil, err
 		}
@@ -685,7 +686,7 @@ func AddReposBulk(ctx context.Context, git core.GitRunner, workspaceRoot string,
 		hooksRes    map[string]string
 		hooksUsed   bool
 		skipped     bool
-		err       error
+		err         error
 	}
 	wsBranch := workspaceDefaultBranch(resolvedWS, raw)
 	items := make([]bulkItem, len(repoPaths))
@@ -714,7 +715,8 @@ func AddReposBulk(ctx context.Context, git core.GitRunner, workspaceRoot string,
 				return
 			}
 			g := core.MergeGitConfig(wsGateCfg.Git, localCfg.Git)
-			hres, herr := guardrails.InstallWithPolicy(ctx, git, resolvedRepo, g.PushPolicy, append([]string{branch}, g.EffectiveProtectedBranches()...))
+			g.DefaultBranch = branch
+			hres, herr := guardrails.InstallConfig(ctx, git, resolvedRepo, g)
 			if herr != nil {
 				items[i] = bulkItem{resolved: resolvedRepo, err: herr}
 				return

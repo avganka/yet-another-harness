@@ -748,3 +748,192 @@ func TestMigrateDetectsDevOpsForCaddyComposeProxyService(t *testing.T) {
 		t.Fatalf("expected packs in auto_fields, got %v", svcRep.AutoFields)
 	}
 }
+
+func TestMigrationSuggestsGitFlowPreset(t *testing.T) {
+	for preset, branches := range map[string][]string{"gitflow": {"develop", "release/v1"}, "release": {"release/v2"}, "env": {"dev", "stage"}} {
+		dir := initGitProject(t, t.TempDir())
+		git := core.NewExecGitRunner()
+		for _, branch := range branches {
+			if _, err := git.Run(t.Context(), dir, "branch", branch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, signals := detectGitPolicy(dir, false, nil, nil)
+		if !strings.Contains(strings.Join(signals, " "), "--git-flow "+preset) {
+			t.Fatal(signals)
+		}
+		if err := Run(t.Context(), git, Options{Target: dir, GitFlow: preset, NoCommit: true, Stdout: io.Discard}); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := core.LoadGateConfig(dir)
+		if err != nil || cfg.EffectiveGit().DefaultType() != "feature" {
+			t.Fatal(err, cfg)
+		}
+	}
+
+	// Workspace with plain `main` root still surfaces preset hint from child service branches.
+	wsRoot := initGitProject(t, t.TempDir())
+	svcDir := initGitProject(t, t.TempDir())
+	git := core.NewExecGitRunner()
+	for _, b := range []string{"develop", "release/v1"} {
+		if _, err := git.Run(t.Context(), svcDir, "branch", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, wsSignals := detectGitPolicy(wsRoot, true, []string{svcDir}, nil)
+	if !strings.Contains(strings.Join(wsSignals, " "), "--git-flow gitflow") {
+		t.Fatalf("expected workspace signals to include child service preset hint, got %v", wsSignals)
+	}
+}
+
+func TestMigrationV030BranchesNoBranchTemplateAndRecommendedPreset(t *testing.T) {
+	dir := initGitProject(t, t.TempDir())
+	git := core.NewExecGitRunner()
+	for _, b := range []string{"develop", "release/v1"} {
+		if _, err := git.Run(t.Context(), dir, "branch", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migrationFile(t, dir, ".yah.json", `{"git":{"default_branch":"main","branches":{"main":{},"develop":{},"feature":{"branch":"feature/{slug}","into":"develop","default":true}}}}`)
+	opts := MigrationOptions{Target: dir}
+	r := report(t, opts)
+	if r.Detected == nil || r.Detected.Git == nil || r.Detected.Git.RecommendedPreset != "gitflow" {
+		t.Fatalf("expected recommended_preset=gitflow, got %+v", r.Detected)
+	}
+	if slices.Contains(r.AutoFields, "git.branch_template") {
+		t.Fatalf("unexpected git.branch_template when git.branches already defines tasks: %v", r.AutoFields)
+	}
+	opts.Apply = r.Fingerprint
+	if !report(t, opts).Applied {
+		t.Fatal("apply failed")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, ".yah.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "recommended_preset") || strings.Contains(string(raw), "branch_template") {
+		t.Fatalf("unexpected recommended_preset or branch_template in .yah.json: %s", string(raw))
+	}
+	if _, err := core.LoadGateConfig(dir); err != nil {
+		t.Fatalf("LoadGateConfig failed: %v", err)
+	}
+
+	// Non-trunk preset without git.branches must add git.branches guidance to agent_analyze.
+	dir2 := initGitProject(t, t.TempDir())
+	if _, err := git.Run(t.Context(), dir2, "branch", "release/v2"); err != nil {
+		t.Fatal(err)
+	}
+	r2 := report(t, MigrationOptions{Target: dir2})
+	if r2.Detected == nil || r2.Detected.Git == nil || r2.Detected.Git.RecommendedPreset != "release" {
+		t.Fatalf("expected recommended_preset=release, got %+v", r2.Detected)
+	}
+	if !strings.Contains(strings.Join(r2.AgentAnalyze, "\n"), "yah install --git-flow release") {
+		t.Fatalf("expected git.branches task in agent_analyze, got %v", r2.AgentAnalyze)
+	}
+	opts2 := MigrationOptions{Target: dir2, Apply: r2.Fingerprint}
+	if !report(t, opts2).Applied {
+		t.Fatal("apply dir2 failed")
+	}
+	raw2, err := os.ReadFile(filepath.Join(dir2, ".yah.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw2), "recommended_preset") {
+		t.Fatalf("recommended_preset leaked into .yah.json: %s", string(raw2))
+	}
+}
+
+func TestMigrationCompatibleCouncilAndEmbeddedDocs(t *testing.T) {
+	dir := t.TempDir()
+	migrationFile(t, dir, ".orca-gates.json", `{"embedded_docs":true,"council":{"members":[{"cli":"codex","lens":"critic"}],"timeout_seconds":120}}`)
+	r := report(t, MigrationOptions{Target: dir, ConfigOnly: true})
+	if !slices.Equal(r.AddFields, []string{"council", "embedded_docs"}) {
+		t.Fatalf("expected council and embedded_docs in add_fields, got add=%v manual=%v", r.AddFields, r.ManualFields)
+	}
+	if len(r.ManualFields) != 0 {
+		t.Fatalf("unexpected manual_fields: %v", r.ManualFields)
+	}
+
+	dirBad := t.TempDir()
+	migrationFile(t, dirBad, ".orca-gates.json", `{"embedded_docs":"yes","council":{"members":[{"cli":"unknown"}]}}`)
+	rBad := report(t, MigrationOptions{Target: dirBad, ConfigOnly: true})
+	if !slices.Equal(rBad.ManualFields, []string{"council", "embedded_docs"}) {
+		t.Fatalf("expected invalid council and embedded_docs in manual_fields, got add=%v manual=%v", rBad.AddFields, rBad.ManualFields)
+	}
+}
+
+func TestMigrationEmbeddedDocsSkipsTemplatesAndDetectsLegacyCLI(t *testing.T) {
+	dir := t.TempDir()
+	migrationFile(t, dir, ".yah.json", `{"embedded_docs":true,"routine_checks":["go test ./..."]}`)
+	migrationFile(t, dir, "scripts/ci.sh", "#!/bin/sh\nSECRET=PRIVATE\nyah setup\nyah runtime\nyah secrets\nyah slop-check\nyah role planner foo --profile fast\n")
+
+	r := report(t, MigrationOptions{Target: dir})
+	if len(r.Templates) != 0 {
+		t.Fatalf("expected no templates planned in embedded_docs mode, got %+v", r.Templates)
+	}
+	if !slices.Contains(r.Missing, "agents_entrypoint") {
+		t.Fatalf("expected agents_entrypoint missing when AGENTS.md absent in embedded_docs mode, got %v", r.Missing)
+	}
+	if r.Detected == nil || len(r.Detected.LegacyCLI) != 1 || r.Detected.LegacyCLI[0].Path != "scripts/ci.sh" {
+		t.Fatalf("expected legacy_cli detection for scripts/ci.sh, got %+v", r.Detected)
+	}
+	for _, want := range []string{"yah setup -> yah install", "yah runtime -> yah info runtime", "yah secrets -> yah ext secrets", "yah slop-check -> yah gates slop", "--profile (removed in v0.3.0)"} {
+		if !slices.Contains(r.Detected.LegacyCLI[0].Markers, want) {
+			t.Fatalf("missing marker %q in %v", want, r.Detected.LegacyCLI[0].Markers)
+		}
+	}
+	analyze := strings.Join(r.AgentAnalyze, "\n")
+	for _, want := range []string{"legacy_cli", "council", "critical-thinking", ".yah/slop.json"} {
+		if !strings.Contains(analyze, want) {
+			t.Fatalf("missing %q in agent_analyze: %v", want, r.AgentAnalyze)
+		}
+	}
+
+	opts := MigrationOptions{Target: dir, Apply: r.Fingerprint}
+	if !report(t, opts).Applied {
+		t.Fatal("apply failed")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs/agent-workflow")); !os.IsNotExist(err) {
+		t.Fatalf("docs/agent-workflow should not be created in embedded_docs mode")
+	}
+
+	// AGENTS.md with `yah doc` + `orchestrator` satisfies agents_entrypoint, and missing critical-thinking triggers hint.
+	migrationFile(t, dir, "AGENTS.md", "Read `yah doc orchestrator` and `yah doc roles`.\n")
+	r2 := report(t, MigrationOptions{Target: dir})
+	if slices.Contains(r2.Missing, "agents_entrypoint") {
+		t.Fatalf("yah doc entrypoint should satisfy agents_entrypoint, got %v", r2.Missing)
+	}
+	if !strings.Contains(strings.Join(r2.AgentAnalyze, "\n"), "critical-thinking") {
+		t.Fatalf("expected critical-thinking hint in agent_analyze, got %v", r2.AgentAnalyze)
+	}
+}
+
+func TestMigrationAddFieldsSuppressesAgentAnalyzeDuplicatesAndScansYahJSON(t *testing.T) {
+	dir := t.TempDir()
+	migrationFile(t, dir, ".orca-gates.json", `{"embedded_docs":true,"council":{"members":[{"cli":"codex","lens":"critic"}]},"git":{"branches":{"main":{},"feature":{"branch":"feature/{slug}","into":"main"}}}}`)
+	migrationFile(t, dir, "AGENTS.md", "Read `yah doc orchestrator` and `yah doc roles`, plus `critical-thinking.md`.\n")
+	migrationFile(t, dir, ".yah.json", `{"routine_checks":["echo PRIVATE && yah slop-check README.md"]}`)
+
+	r := report(t, MigrationOptions{Target: dir})
+	if !slices.Contains(r.AddFields, "council") || !slices.Contains(r.AddFields, "embedded_docs") {
+		t.Fatalf("expected council and embedded_docs in add_fields, got %v", r.AddFields)
+	}
+	analyze := strings.Join(r.AgentAnalyze, "\n")
+	if strings.Contains(analyze, "council:") || strings.Contains(analyze, "embedded_docs:") || strings.Contains(analyze, "git.branches:") {
+		t.Fatalf("expected add_fields to suppress duplicate agent_analyze items, got %v", r.AgentAnalyze)
+	}
+	if r.Detected == nil || len(r.Detected.LegacyCLI) != 1 || r.Detected.LegacyCLI[0].Path != ".yah.json" {
+		t.Fatalf("expected legacy_cli detection in .yah.json, got %+v", r.Detected)
+	}
+
+	// --config-only must not emit root-level harness tasks (council, AGENTS.md, .yah/slop.json, embedded_docs).
+	svcDir := t.TempDir()
+	migrationFile(t, svcDir, ".orca-gates.json", `{"routine_checks":["go test ./..."]}`)
+	rSvc := report(t, MigrationOptions{Target: svcDir, ConfigOnly: true})
+	svcAnalyze := strings.Join(rSvc.AgentAnalyze, "\n")
+	for _, forbidden := range []string{"council:", "AGENTS.md", ".yah/slop.json", "embedded_docs:"} {
+		if strings.Contains(svcAnalyze, forbidden) {
+			t.Fatalf("unexpected root-level task %q in --config-only agent_analyze: %v", forbidden, rSvc.AgentAnalyze)
+		}
+	}
+}

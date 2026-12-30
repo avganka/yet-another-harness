@@ -5,10 +5,21 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Добавлено
 
+- **Декларативная схема веток (`git.branches`), пресеты GitFlow и маршрутизация целей (`--type` / `--target`):**
+  - Единая секция `git.branches` в `.yah.json` описывает постоянные/релизные ветки (`from`, `merge_to`, `tags`, `protected`, `push`) и рабочие задачи (`into`, `branch` с `{slug}`/`{ticket}`, `default`, `backport`, `branch_pattern`, `push`) с проверкой графа без циклов, автовыводом защищённых веток и генерацией per-role `pre-commit`/`pre-push` хуков (включая multi-repo).
+  - Флаги `--type <key>` и `--target <[repo=]branch>` в `yah role planner` и `yah worktree` с автоподбором единственной активной ветки по glob-маске (`release/v*`), валидацией явной цели по маске и существованию в Git, сохранением выбора в `FlowState` и автоматическим подхватом при повторных запусках и `--fallback`.
+  - В интерактивном мастере `yah install` и CLI (`--git-flow trunk|release|gitflow|env`) добавлены готовые пресеты веток с учётом тикетов (`{ticket}-{slug}`), в `yah migrate` — рекомендация пресета по веткам репозитория и сервисов workspace, а команда `yah info git [--json]` показывает граф ролей и активные ветки.
+  - `FLOW sync`, `FLOW finish-plan`, `FLOW finish` и `FLOW cleanup` работают с выбранной `TargetBranch` (и per-repo целями в multi-repo): при `finish_mode: "local-merge"` поддерживается как открытый worktree целевой ветки, так и атомарное продвижение закрытой или remote-only ветки через `git merge-tree` + CAS `git update-ref` без переключения основного checkout, а также подсказки `backport_hints` для хотфиксов.
+  - Компактная инжекция контекста веток в промпты с сохранением Prefix Prompt Cache (`Planner`: граф в `PromptStatic` + выбранная цель в `PromptDynamic`; `Builder`: неизменные правила коммитов в `PromptStatic` + ветка задачи в `PromptDynamic`; `Reviewer`: `branch → target`; `Researcher`: 0 токенов).
+- **Встроенный режим инструкций (`yah doc`, `embedded_docs`), самохостинг и локальные RC-сборки:**
+  - Новая команда `yah doc <name>` читает встроенные инструкции ролей и процессов прямо из `//go:embed` бинарника; при `"embedded_docs": true` в `.yah.json` или в исходном репозитории самого `yah` команды `yah install` и `yah sync` не дублируют `docs/agent-workflow/` и `.agents/skills/` на диск (сам `yet-another-harness` переведён на self-host с корневыми `AGENTS.md`, `ARCHITECTURE.md` и `.yah.json`).
+  - Сборка из исходников (`install.sh --from-source`, `install.ps1 -FromSource`) вычисляет детерминированную версию через `cmd/buildversion`: чистый тег на релизном коммите (`v0.3.0`, с `-dirty` при грязном дереве), `vX.Y.Z-rc.N+g<sha>` на ветках `release/v*` и `<lastTag>+dev.N.g<sha>` на рабочих ветках; `yah update` распознаёт локальные RC/dev сборки и не предлагает ложный откат на старый релиз без `--force`, а публикация `v*-rc.*` тегов заблокирована в GitHub Actions.
 - **Протокол критического разбора и независимый кросс-модельный консилиум (`yah council` / `$council`):**
-  - Добавлен компактный протокол анти-поддакивания `docs/agent-workflow/critical-thinking.md` (запрет оценочной лести, проверка предложений пользователя как гипотез по фактам кода, red-team, 1–2 альтернативы и триггер `$council`); автоматически включается в `Static Prefix` роли `Planner`, действует в `Orchestrator` на `main`, а в `Researcher` добавлено компактное правило в `role-researcher.md` (`Builder` и `Reviewer` не раздуваются).
+  - Добавлен компактный протокол анти-поддакивания `docs/agent-workflow/critical-thinking.md` (запрет оценочной лести, проверка предложений пользователя как гипотез по фактам кода, red-team, 1–2 альтернативы и триггер `$council`); автоматически включается в `Static Prefix` роли `Planner`, действует в `Orchestrator` на защищённых ветках, а в `Researcher` добавлено компактное правило в `role-researcher.md` (`Builder` и `Reviewer` не раздуваются).
   - Новая команда `yah council` (`internal/council`, 0 внешних зависимостей) и скилл `$council`: параллельный read-only запуск независимых CLI (`claude`, `codex`, `agy`, `opencode`) с обезличенным промптом и разными линзами (`critic`, `minimalist`, `architect`), без хардкода дефолтных ID моделей (автодетект установленных CLI в `PATH` + опциональная секция `"council"` в `.yah.json` и `--members`).
   - Изолированные read-only/ephemeral запуски (`claude --permission-mode plan --restricted --no-session-persistence`, `codex exec -s read-only --ephemeral`, `agy --mode plan --sandbox`, `opencode run --agent plan --archived`), чистка `CLAUDECODE` env, таймауты с kill-группой процессов, частичная деградация при сбое части участников, UTF-8-безопасный лимит брифа, маскирование секретов через `core.Redact` (включая `--dry-run`/`manual`) и предупреждение в отчёте (`Markdown`/`--json`) при односемейном консилиуме или единственном успешном участнике.
   - В `yah sync` добавлена подсказка обновить существующий `AGENTS.md` ссылкой на `critical-thinking.md` и `$council` (исправлен показ подсказок и при уже установленных git-хуках).
@@ -28,6 +39,13 @@
 ### Исправлено
 
 - Расширена автодетекция пака `devops` (`workspace.DetectRepoKind`, `yah migrate`, `DomainPacksPlugin`): добавлены edge/reverse-proxy и observability-конфиги (`Caddyfile`, `sites/*.caddy`, `traefik.*`, `haproxy.cfg`, `envoy.*`, `prometheus.*`, `alertmanager.*`), дополнительные IaC-маркеры (`kustomization.*`, `ansible.cfg`, `playbook.*`, `Pulumi.*`, `*.pkr.hcl`, `Vagrantfile`, `*.nomad*`), а также чистые Docker Compose / Nginx / systemd стеки без манифестов приложений — без ложных срабатываний на обычные приложения и CLI.
+- Закрыты предрелизные краевые случаи `v0.3.0`:
+  - `yah migrate` и `$migrate` / `docs/migration.md`: поддержка `embedded_docs` и `council` в `compatible()`, пропуск копирования шаблонов при `"embedded_docs": true` / self-host, учёт `yah doc` и `critical-thinking` / `$council` в `inspectMissing` / `agent_analyze`, добавление `detected.git.recommended_preset` (без записи в `.yah.json`) и детекция устаревших CLI `v0.1–0.2` без утечки содержимого.
+  - `GitFlowPreset`: защита от коллизии `PrimaryBranchForPreset` с промежуточными ветками пресета (`develop`, `dev`, `stage`, `release/*`) с выбором `main`/`master` по refs репозитория.
+  - `cmd/buildversion`, `yah update`, `install.sh` и `install.ps1`: фильтрация тегов `--match "v[0-9]*"`, `--end-of-options`, санитизация версии, безопасное экранирование `-ldflags`, распознавание `-dirty` на тегах в `yah update` как локальной сборки и проброс флагов установки в `install.ps1`.
+  - `GitPolicyPlugin`, `guardrails.pushHook` и `cmd/yah`: сохранение `require_ticket_in_commit`, `commit_example`, `ticket` и `RepoTargets` в промптах; пропуск пустых строк stdin, проверка `refs/tags/*` и согласование приоритета правил `pre-push` с `IsFeaturePushDenied`; ранний вызов `ResolveSelection` в `cmdRole` и `--help` в `yah info git`.
+  - `FLOW finish` / `cleanup` и `installer`: поддержка remote-only целевых веток при `has_changes == false`, исключение пустого squash-коммита на закрытой ветке при неизменном дереве, безопасный CAS fast-forward отстающей закрытой `refs/heads/<target>` с явными ошибками для открытого checkout и расхождения веток, автоочистка 5 untracked-артефактов `docs/features/<slug>/*.md` в `FLOW cleanup` при `commit_artifacts == false`, `workspace.SyncWorkspace` и точка входа `AGENTS.md` при внешнем `"embedded_docs": true`, `--end-of-options` в `merge-base --is-ancestor` и полная матрица `TestLayerBoundaries`.
+  - `yah info git` и `role.Launch`: пометка уже влитых в `merge_to` релизных веток (`уже в ...` и поле `merged` в `--json`) с защитой от ложных срабатываний на свежесозданных ветках и поддержка статуса доставки Orca `"journaled"`.
 
 ## [0.2.0] - 2026-12-28
 
@@ -88,6 +106,7 @@
   - GitFlow (`FLOW sync`, `FLOW finish`), role-aware bash git-гардрейлы, `EditGuard`, `FLOW dismiss`, `.worktreeinclude` и `yah dump` с маскированием секретов (`core.Redact`).
   - Интерактивный мастер `yah setup` и помощник по миграции `yah migrate`.
 
-[Unreleased]: https://github.com/avganka/yet-another-harness/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/avganka/yet-another-harness/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/avganka/yet-another-harness/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/avganka/yet-another-harness/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/avganka/yet-another-harness/releases/tag/v0.1.0

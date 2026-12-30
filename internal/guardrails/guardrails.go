@@ -77,7 +77,12 @@ func bashGlobExpr(pattern string) string {
 // 1. Direct commits to protected branches (main, master, default_branch, globs) unless YAH_ALLOW_MAIN_COMMIT=1.
 // 2. Commits during active "reviewing" stage in .git/yah-*.json unless YAH_ALLOW_REVIEW_COMMIT=1.
 func PreCommitHook(protectedBranches []string) string {
-	branches := normalizeProtectedBranches(protectedBranches)
+	return commitHook(normalizeProtectedBranches(protectedBranches))
+}
+func commitHook(branches []string) string {
+	if len(branches) == 0 {
+		branches = []string{"refs/heads/.invalid"}
+	}
 	checks := make([]string, len(branches))
 	for i, b := range branches {
 		checks[i] = fmt.Sprintf(`[[ "$branch" == %s ]]`, bashGlobExpr(b))
@@ -229,12 +234,110 @@ func Install(ctx context.Context, git core.GitRunner, root string, protectedBran
 		return nil, err
 	}
 	g := cfg.EffectiveGit()
-	return InstallWithPolicy(ctx, git, root, g.PushPolicy, append(protectedBranches, g.EffectiveProtectedBranches()...))
+	g.ProtectedBranches = append(g.ProtectedBranches, protectedBranches...)
+	return InstallConfig(ctx, git, root, g)
 }
 
 // InstallWithPolicy installs non-destructive pre-commit and pre-push guardrail hooks
 // respecting pushPolicy ("deny" | "feature-only" | "allow") and protectedBranches.
 func InstallWithPolicy(ctx context.Context, git core.GitRunner, root, pushPolicy string, protectedBranches []string) (map[string]string, error) {
+	return installHooks(ctx, git, root, PreCommitHook(protectedBranches), PrePushHookForPolicy(pushPolicy, protectedBranches))
+}
+
+func InstallConfig(ctx context.Context, git core.GitRunner, root string, g core.GitConfig) (map[string]string, error) {
+	if len(g.Branches) == 0 {
+		return InstallWithPolicy(ctx, git, root, g.PushPolicy, g.EffectiveProtectedBranches())
+	}
+	return installHooks(ctx, git, root, commitHook(g.GuardedBranches()), pushHook(g))
+}
+
+func pushHook(g core.GitConfig) string {
+	var script strings.Builder
+	script.WriteString(`#!/usr/bin/env bash
+` + ManagedHookMarker + `
+set -euo pipefail
+if [[ "${YAH_ALLOW_PUSH:-0}" == 1 ]]; then exit 0; fi
+deny() { echo "yah guardrail: push $remote_ref запрещён" >&2; exit 1; }
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -n "${remote_ref:-}" ]] || continue
+`)
+	// Tags (refs/tags/*) respect BranchConfig.Tags and per-role push rules, falling back to push_policy.
+	script.WriteString("  if [[ $remote_ref == refs/tags/* ]]; then\n")
+	for _, rule := range []string{"deny", "allow"} {
+		for _, key := range g.BranchKeys() {
+			b := g.Branches[key]
+			if b.Tags == "" || b.Push != rule {
+				continue
+			}
+			tagPat := bashGlobExpr("refs/tags/" + b.Tags)
+			if rule == "deny" {
+				fmt.Fprintf(&script, "    if [[ $remote_ref == %s ]]; then deny; fi\n", tagPat)
+			} else {
+				fmt.Fprintf(&script, "    if [[ $remote_ref == %s ]]; then continue; fi\n", tagPat)
+			}
+		}
+	}
+	if g.PushPolicy == "allow" {
+		script.WriteString("    continue\n")
+	} else {
+		script.WriteString("    deny\n")
+	}
+	script.WriteString("  fi\n")
+
+	if g.PushPolicy == "allow" {
+		script.WriteString("  [[ $remote_ref == refs/heads/* ]] || continue\n")
+	} else {
+		script.WriteString("  [[ $remote_ref == refs/heads/* ]] || deny\n")
+	}
+
+	// Priority matches IsFeaturePushDenied:
+	// 1. explicit push: "deny"
+	for _, key := range g.BranchKeys() {
+		b := g.Branches[key]
+		if b.Push != "deny" {
+			continue
+		}
+		for _, glob := range b.Patterns(key) {
+			pattern := bashGlobExpr("refs/heads/" + glob)
+			fmt.Fprintf(&script, "  if [[ $remote_ref == %s || $local_ref == %s ]]; then deny; fi\n", pattern, pattern)
+		}
+	}
+	// 2. explicit push: "allow" on project branches (into == "")
+	for _, key := range g.BranchKeys() {
+		b := g.Branches[key]
+		if b.Into != "" || b.Push != "allow" {
+			continue
+		}
+		for _, glob := range b.Patterns(key) {
+			fmt.Fprintf(&script, "  if [[ $remote_ref == %s ]]; then continue; fi\n", bashGlobExpr("refs/heads/"+glob))
+		}
+	}
+	// 3. GuardedBranches() when push_policy != "allow"
+	if g.PushPolicy != "allow" {
+		for _, pat := range g.GuardedBranches() {
+			fmt.Fprintf(&script, "  if [[ $remote_ref == %s ]]; then deny; fi\n", bashGlobExpr("refs/heads/"+pat))
+		}
+	}
+	// 4. explicit push: "allow" on task branches (into != "")
+	for _, key := range g.BranchKeys() {
+		b := g.Branches[key]
+		if b.Into == "" || b.Push != "allow" {
+			continue
+		}
+		for _, glob := range b.Patterns(key) {
+			fmt.Fprintf(&script, "  if [[ $remote_ref == %s ]]; then continue; fi\n", bashGlobExpr("refs/heads/"+glob))
+		}
+	}
+	// 5. fallback push_policy
+	switch g.PushPolicy {
+	case "feature-only", "allow":
+	default:
+		script.WriteString("  deny\n")
+	}
+	return script.String() + "done\n"
+}
+
+func installHooks(ctx context.Context, git core.GitRunner, root, commit, push string) (map[string]string, error) {
 	commonDir, err := core.GitCommonDir(ctx, git, root)
 	if err != nil {
 		return nil, err
@@ -244,8 +347,8 @@ func InstallWithPolicy(ctx context.Context, git core.GitRunner, root, pushPolicy
 		return nil, err
 	}
 	hooks := map[string]string{
-		"pre-commit": PreCommitHook(protectedBranches),
-		"pre-push":   PrePushHookForPolicy(pushPolicy, protectedBranches),
+		"pre-commit": commit,
+		"pre-push":   push,
 	}
 	results := make(map[string]string, 2)
 	for name, body := range hooks {

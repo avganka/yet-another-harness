@@ -46,6 +46,7 @@ type repoGitInfo struct {
 	ticketInBranch       bool
 	ticketInCommit       bool
 	branchPrefix         string
+	branchPreset         string
 	signals              []string
 }
 
@@ -242,6 +243,28 @@ func detectGitPolicy(root string, isWS bool, servicePaths []string, connectors [
 	for _, sig := range rootInfo.signals {
 		addSig(sig)
 	}
+	preset := rootInfo.branchPreset
+	if preset == "" {
+		presetCounts := map[string]int{}
+		for _, info := range allInfos {
+			if info.branchPreset != "" {
+				presetCounts[info.branchPreset]++
+			}
+		}
+		bestPresetCount := 0
+		for _, cand := range []string{"gitflow", "release", "env"} {
+			if presetCounts[cand] > bestPresetCount {
+				bestPresetCount = presetCounts[cand]
+				preset = cand
+			}
+		}
+	}
+	if preset != "" {
+		g.RecommendedPreset = preset
+		addSig("Рекомендуемая схема веток — yah install --git-flow " + preset)
+	} else {
+		g.RecommendedPreset = "trunk"
+	}
 	return g, signals
 }
 
@@ -315,6 +338,14 @@ func inspectRepoGit(root string) repoGitInfo {
 		if strings.HasPrefix(ref, "release/") {
 			protSet["release/*"] = true
 		}
+	}
+	switch {
+	case protSet["release/*"] && slices.Contains(allRefs, "develop"):
+		info.branchPreset = "gitflow"
+	case protSet["release/*"]:
+		info.branchPreset = "release"
+	case slices.Contains(allRefs, "dev") && slices.Contains(allRefs, "stage"):
+		info.branchPreset = "env"
 	}
 	for _, ciProt := range detectCIProtectedBranches(root) {
 		if ciProt != info.defaultBranch {

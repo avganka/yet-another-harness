@@ -463,21 +463,38 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		return nil, err
 	}
 	if customGit {
-		plan.Git = map[string]any{}
-		branch, err := u.readLine("Основная ветка [main]: ")
+		primary := installer.PrimaryBranch(targetAbs)
+		branchInput, err := u.readLine("Основная ветка [" + primary + "]: ")
 		if err != nil {
 			return nil, err
 		}
-		if branch != "" {
-			plan.Git["default_branch"] = branch
+		branch := branchInput
+		if branch == "" {
+			branch = primary
+		}
+		preset, err := u.askChoice("Схема веток", []choiceOption{
+			{Value: "trunk", Label: "trunk", Desc: "задачи → " + branch},
+			{Value: "release", Label: "release", Desc: "задачи → release/v* → " + branch},
+			{Value: "gitflow", Label: "gitflow", Desc: "задачи → develop → release/v*"},
+			{Value: "env", Label: "env", Desc: "задачи → dev → stage → " + branch},
+		}, 0)
+		if err != nil {
+			return nil, err
+		}
+		if branchInput == "" {
+			branch = installer.PrimaryBranchForPreset(targetAbs, preset)
 		}
 		ticket, err := u.askYesNo("Требовать ID вида PROJ-123 в ветке и коммитах?", false)
 		if err != nil {
 			return nil, err
 		}
+		plan.Git, err = installer.GitFlowPreset(preset, branch, ticket)
+		if err != nil {
+			return nil, err
+		}
 		if ticket {
 			plan.Git["ticket_pattern"] = "[A-Z]+-[0-9]+"
-			plan.Git["branch_template"] = "feature/{ticket}-{slug}"
+
 			plan.Git["require_ticket_in_branch"] = true
 			plan.Git["require_ticket_in_commit"] = true
 			plan.Git["artifacts_commit_message"] = "docs: [{ticket}] record {slug} artifacts"
@@ -842,14 +859,7 @@ func writeMergedGateConfig(plan *Plan) (bool, error) {
 		}
 	}
 	if plan.Git != nil {
-		g, _ := raw["git"].(map[string]any)
-		if g == nil {
-			g = map[string]any{}
-		}
-		for k, v := range plan.Git {
-			g[k] = v
-		}
-		raw["git"] = g
+		installer.MergePreset(raw, plan.Git)
 	}
 	if plan.Runtime != "" && plan.Runtime != "auto" {
 		raw["runtime"] = plan.Runtime

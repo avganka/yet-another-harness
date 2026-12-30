@@ -296,3 +296,17 @@ func TestRunUpdatesWindowsZipBinary(t *testing.T) {
 		t.Fatalf("windows binary not replaced: got %q, want %q", got, newBin)
 	}
 }
+
+func TestLocalVersionCheck(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(githubRelease{TagName: "v0.2.0"})
+	}))
+	defer srv.Close()
+	for _, version := range []string{"v0.3.0-dirty", "v0.3.0-rc.2+gabc", "v0.2.0+dev.3.g123", "v0.2.0-3-gabcdef-dirty"} {
+		var out bytes.Buffer
+		_, err := Run(t.Context(), Options{CurrentVersion: version, CheckOnly: true, Token: "tok", APIBaseURL: srv.URL, Stdout: &out})
+		if err != nil || !strings.Contains(out.String(), "--force") || !strings.Contains(out.String(), "v0.2.0") || strings.Contains(out.String(), "Доступно обновление") {
+			t.Fatal(err, out.String())
+		}
+	}
+}

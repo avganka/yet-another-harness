@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"yah/internal/agentrt"
 	"yah/internal/core"
 	"yah/internal/finish"
+	"yah/internal/workspace"
 )
 
 func setupAcceptedFeature(t *testing.T) (mainDir, wtDir, baseSHA, endSHA string, state *core.FlowState, hctx *core.Context) {
@@ -184,5 +186,428 @@ func TestConfiguredFinish(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReleaseTarget(t *testing.T) {
+	for _, strategy := range []string{"no-ff", "ff-only", "squash", "open"} {
+		t.Run(strategy, func(t *testing.T) {
+			main, _, base, end, s, h := setupAcceptedFeature(t)
+			ctx := context.Background()
+			run := func(args ...string) string {
+				out, err := h.Git.Run(ctx, main, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			s.TargetBranch = "release/v3"
+			s.WorkType = "feature"
+			run("branch", s.TargetBranch)
+			run("branch", "stable/v2")
+			h.Config.Git = &core.GitConfig{CommitArtifacts: "never", MergeMessageTemplate: "merge {target_branch} {default_branch}", MergeStrategy: strategy, Branches: map[string]core.BranchConfig{"feature": {Branch: "feature/{slug}", Into: "release", Backport: []string{"stable"}}, "release": {Branch: "release/v*"}, "stable": {Branch: "stable/v*"}}}
+			os.WriteFile(filepath.Join(main, "dirty"), []byte("keep"), 0644)
+			var dir string
+			if strategy == "open" {
+				h.Config.Git.MergeStrategy = "no-ff"
+				dir = filepath.Join(filepath.Dir(main), "release checkout")
+				run("worktree", "add", dir, s.TargetBranch)
+				dirty := filepath.Join(dir, "dirty")
+				os.WriteFile(dirty, []byte("x"), 0644)
+				if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+					t.Fatal("dirty target accepted")
+				}
+				os.Remove(dirty)
+			}
+			plan, err := finish.Plan(ctx, h, "demo", s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan["merge_message"] != "merge release/v3 release/v3" {
+				t.Fatal(plan)
+			}
+			fp, _ := finish.Fingerprint(plan)
+			res, err := finish.Merge(ctx, h, "demo", s, fp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run("rev-parse", "HEAD") != base || run("rev-parse", s.TargetBranch) != res["commit"] || run("rev-parse", s.TargetBranch+"^{tree}") != plan["tree"] || res["backport_hints"].([]string)[0] != "stable/v2" {
+				t.Fatal(res)
+			}
+			if strategy == "ff-only" && res["commit"] != end {
+				t.Fatal(res)
+			}
+			parents := strings.Fields(run("log", "-1", "--format=%P", s.TargetBranch))
+			if (len(parents) == 2) != (strategy == "no-ff" || strategy == "open") {
+				t.Fatal(parents)
+			}
+			if dir != "" {
+				if _, err := os.Stat(filepath.Join(dir, "feat.go")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestRemoteOnlyTargetAndUnrelatedMainCheckoutCleanup(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("remote-only target branch merges atomically and cleans up without null backport_hints", func(t *testing.T) {
+		mainDir, wtDir, base, _, s, h := setupAcceptedFeature(t)
+		run := func(args ...string) string {
+			out, err := h.Git.Run(ctx, mainDir, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		// Simulate origin/release/v4 existing without local refs/heads/release/v4.
+		run("update-ref", "refs/remotes/origin/release/v4", base)
+		s.TargetBranch = "release/v4"
+		s.WorkType = "feature"
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		h.Config.Git = &core.GitConfig{
+			CommitArtifacts: "never",
+			Branches: map[string]core.BranchConfig{
+				"feature": {Branch: "feature/{slug}", Into: "release", Backport: []string{"stable"}},
+				"release": {Branch: "release/v*"},
+				"stable":  {Branch: "stable/v*"},
+			},
+		}
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("plan on remote-only target failed: %v", err)
+		}
+		if _, hasBackport := plan["backport_hints"]; hasBackport {
+			t.Fatalf("expected backport_hints omitted when empty, got %#v", plan["backport_hints"])
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatalf("merge on remote-only target failed: %v", err)
+		}
+		commitSHA, _ := res["commit"].(string)
+		if got := run("rev-parse", "refs/heads/release/v4"); got != commitSHA {
+			t.Fatalf("expected local refs/heads/release/v4 created at %s, got %s", commitSHA, got)
+		}
+		_ = os.RemoveAll(filepath.Join(wtDir, "docs"))
+		s.Stage = "merged"
+		s.Merged = res
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("cleanup after remote-only target merge failed: %v", err)
+		}
+		if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+			t.Fatalf("expected feature/demo ref deleted, got %q", refs)
+		}
+	})
+
+	t.Run("cleanup deletes legacy merged branch even when main checkout is on another branch", func(t *testing.T) {
+		mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		h.Config.Git = &core.GitConfig{CommitArtifacts: "never"}
+		// Switch main checkout off `main` onto `experiment` so atomic merge + cleanup cannot rely on main HEAD.
+		if _, err := h.Git.Run(ctx, mainDir, "checkout", "-b", "experiment"); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.RemoveAll(filepath.Join(wtDir, "docs"))
+		commitSHA, _ := res["commit"].(string)
+		s.Stage = "merged"
+		s.Merged = res
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("cleanup failed when main checkout was on experiment: %v", err)
+		}
+		if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+			t.Fatalf("expected feature/demo ref deleted, got %q", refs)
+		}
+	})
+
+	t.Run("closed squash without tree changes does not create empty commit", func(t *testing.T) {
+		mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		h.Config.Git = &core.GitConfig{CommitArtifacts: "never", MergeStrategy: "squash"}
+		// Switch main checkout off `main` so `main` is closed.
+		if _, err := h.Git.Run(ctx, mainDir, "checkout", "-b", "experiment"); err != nil {
+			t.Fatal(err)
+		}
+		// Revert feature commit in feature worktree so tree matches `main` identically.
+		featHead, _ := h.Git.Run(ctx, wtDir, "rev-parse", "HEAD")
+		if _, err := h.Git.Run(ctx, wtDir, "revert", "--no-edit", featHead); err != nil {
+			t.Fatal(err)
+		}
+		newHead, _ := h.Git.Run(ctx, wtDir, "rev-parse", "HEAD")
+		s.End = newHead
+		s.ReposEnd = map[string]string{"repo": newHead}
+		mainBefore, _ := h.Git.Run(ctx, mainDir, "rev-parse", "refs/heads/main")
+
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res["commit"] != mainBefore {
+			t.Fatalf("expected no empty squash commit when tree unchanged: got %v, want %s", res["commit"], mainBefore)
+		}
+	})
+
+	t.Run("lagging closed local target fast-forwards via CAS; open or diverged errors clearly", func(t *testing.T) {
+		mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		h.Config.Git = &core.GitConfig{CommitArtifacts: "never"}
+		ctx := t.Context()
+		runMain := func(args ...string) string {
+			out, err := h.Git.Run(ctx, mainDir, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		localMain := runMain("rev-parse", "refs/heads/main")
+		// Advance origin/main ahead of local main, and move main checkout to `experiment` (closed).
+		runMain("checkout", "-b", "advance")
+		runMain("commit", "--allow-empty", "-m", "remote advance")
+		remoteMain := runMain("rev-parse", "HEAD")
+		runMain("update-ref", "refs/remotes/origin/main", remoteMain)
+
+		// 1. Open lagging checkout on `main` -> clear error (not "история переписана").
+		runMain("checkout", "main")
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil || !strings.Contains(err.Error(), "отстаёт") {
+			t.Fatalf("expected lagging open checkout error, got %v", err)
+		}
+
+		// 2. Closed lagging `main` -> Plan uses origin/main and records main_local; Merge CAS fast-forwards `main`.
+		runMain("checkout", "advance")
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("plan on closed lagging main failed: %v", err)
+		}
+		if plan["main"] != remoteMain || plan["main_local"] != localMain {
+			t.Fatalf("expected main=%s main_local=%s, got main=%v main_local=%v", remoteMain, localMain, plan["main"], plan["main_local"])
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatalf("merge on closed lagging main failed: %v", err)
+		}
+		commitSHA, _ := res["commit"].(string)
+		if got := runMain("rev-parse", "refs/heads/main"); got != commitSHA {
+			t.Fatalf("expected refs/heads/main advanced to %s, got %s", commitSHA, got)
+		}
+		if anc, err := h.Git.Run(ctx, mainDir, "merge-base", "--is-ancestor", remoteMain, commitSHA); err != nil {
+			t.Fatalf("expected remoteMain %s to be ancestor of %s: %v %s", remoteMain, commitSHA, err, anc)
+		}
+
+		// 3. Diverged local vs remote -> clear diverged error.
+		_ = wtDir
+		runMain("checkout", "-b", "div-remote", localMain)
+		runMain("commit", "--allow-empty", "-m", "remote diverge")
+		divRemote := runMain("rev-parse", "HEAD")
+		runMain("update-ref", "refs/remotes/origin/main", divRemote)
+		runMain("checkout", "advance")
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil || !strings.Contains(err.Error(), "разошлись") {
+			t.Fatalf("expected diverged error, got %v", err)
+		}
+	})
+
+	t.Run("multi-repo remote-only target with has_changes false", func(t *testing.T) {
+		ctx := t.Context()
+		git := core.NewExecGitRunner()
+		base := t.TempDir()
+		wsMain := filepath.Join(base, "ws-main")
+		wsWT := filepath.Join(base, "ws-wt")
+		svcMain := filepath.Join(base, "svc-api")
+
+		initRepo := func(dir, branch string) {
+			_ = os.MkdirAll(dir, 0o755)
+			for _, args := range [][]string{
+				{"init", "-b", branch},
+				{"config", "user.name", "Test"},
+				{"config", "user.email", "test@example.com"},
+			} {
+				if _, err := git.Run(ctx, dir, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		initRepo(wsMain, "main")
+		initRepo(svcMain, "main")
+		if _, err := git.Run(ctx, svcMain, "commit", "--allow-empty", "-m", "svc init"); err != nil {
+			t.Fatal(err)
+		}
+		svcHead, _ := git.Run(ctx, svcMain, "rev-parse", "HEAD")
+		// Create remote-only target branch on custom remote "upstream" (no local refs/heads/release/v4).
+		if _, err := git.Run(ctx, svcMain, "update-ref", "refs/remotes/upstream/release/v4", svcHead); err != nil {
+			t.Fatal(err)
+		}
+
+		// Configure workspace root with remote="upstream" and service api.
+		_ = os.WriteFile(filepath.Join(wsMain, ".gitignore"), []byte("repos/\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(wsMain, ".yah.json"), []byte(`{"git":{"remote":"upstream","commit_artifacts":"never"}}`), 0o644)
+		_ = os.WriteFile(filepath.Join(wsMain, "workspace.json"), []byte(`{"version":1,"default_branch":"main","repos":{"api":{"path":"`+filepath.ToSlash(svcMain)+`","kind":"backend"}}}`), 0o644)
+		if _, err := git.Run(ctx, wsMain, "add", ".gitignore", ".yah.json", "workspace.json"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, wsMain, "commit", "-m", "ws init"); err != nil {
+			t.Fatal(err)
+		}
+		wsBase, _ := git.Run(ctx, wsMain, "rev-parse", "HEAD")
+		if _, err := git.Run(ctx, wsMain, "worktree", "add", "-b", "feature/demo", wsWT, "HEAD"); err != nil {
+			t.Fatal(err)
+		}
+		// Mount service worktree at repos/api on feature/demo at svcHead (has_changes == false against upstream/release/v4).
+		svcWT := filepath.Join(wsWT, "repos", "api")
+		if _, err := git.Run(ctx, svcMain, "worktree", "add", "-b", "feature/demo", svcWT, svcHead); err != nil {
+			t.Fatal(err)
+		}
+		// Add a root workspace change so root has_changes == true while svc has_changes == false.
+		_ = os.WriteFile(filepath.Join(wsWT, "README.md"), []byte("demo\n"), 0o644)
+		if _, err := git.Run(ctx, wsWT, "add", "README.md"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, wsWT, "commit", "-m", "ws feature"); err != nil {
+			t.Fatal(err)
+		}
+		wsEnd, _ := git.Run(ctx, wsWT, "rev-parse", "HEAD")
+
+		featDir := filepath.Join(wsWT, "docs", "features", "demo")
+		_ = os.MkdirAll(featDir, 0o755)
+		spec := "# Spec\n- Ревизия — 1\n- Состояние — согласована\n\n## Критерии приёмки\n- ok\n"
+		analysis := "# Analysis\n- Базовый SHA всей фичи — " + wsBase + "\n"
+		impl := "# Impl\n- Ревизия spec.md — 1\n- Состояние — готова к ревью\n- Базовый SHA всей фичи — " + wsBase + "\n- Итоговый SHA кода — api:" + svcHead + ", workspace:" + wsEnd + "\n"
+		review := "# Review\n- Ревизия spec.md — 1\n- Базовый SHA всей фичи — " + wsBase + "\n- Итоговый SHA кода — api:" + svcHead + ", workspace:" + wsEnd + "\n- Вердикт — принято\n"
+		summary := "# Summary\nDone\n"
+		_ = os.WriteFile(filepath.Join(featDir, "spec.md"), []byte(spec), 0o644)
+		_ = os.WriteFile(filepath.Join(featDir, "analysis.md"), []byte(analysis), 0o644)
+		_ = os.WriteFile(filepath.Join(featDir, "implementation.md"), []byte(impl), 0o644)
+		_ = os.WriteFile(filepath.Join(featDir, "review.md"), []byte(review), 0o644)
+		_ = os.WriteFile(filepath.Join(featDir, "summary.md"), []byte(summary), 0o644)
+
+		// Move wsMain off `main` so main is closed.
+		if _, err := git.Run(ctx, wsMain, "checkout", "-b", "unrelated"); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg, err := core.LoadGateConfig(wsWT)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &core.FlowState{
+			Stage:          "accepted",
+			Rev:            "1",
+			Spec:           core.BytesDigest([]byte(spec)),
+			Implementation: core.BytesDigest([]byte(impl)),
+			Report:         core.BytesDigest([]byte(review)),
+			End:            wsEnd,
+			RepoTargets:    map[string]string{"api": "release/v4"},
+			Repos: map[string]core.RepoState{
+				workspace.WorkspaceRepoName: {Branch: "feature/demo", Base: wsBase, TargetBranch: "main"},
+				"api":                       {Branch: "feature/demo", Base: svcHead, TargetBranch: "release/v4"},
+			},
+			ReposEnd: map[string]string{
+				workspace.WorkspaceRepoName: wsEnd,
+				"api":                       svcHead,
+			},
+		}
+		wsCfg, err := workspace.LoadConfig(ctx, git, wsWT)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := workspace.NewWorkspaceRepoScope(wsWT, wsCfg)
+		h := core.NewContext(wsWT, git, nil, scope, core.NewFileStateStore(git), cfg)
+		h.Runtime = agentrt.NewManualRuntime(git)
+
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("multi-repo plan on remote-only target failed: %v", err)
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatalf("multi-repo merge on remote-only target failed: %v", err)
+		}
+		_ = os.RemoveAll(filepath.Join(wsWT, "docs"))
+		commitSHA, _ := res["commit"].(string)
+		s.Stage = "merged"
+		s.Merged = res
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("multi-repo cleanup on remote-only target failed: %v", err)
+		}
+		if refs, _ := git.Run(ctx, svcMain, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+			t.Fatalf("expected service feature/demo ref deleted, got %q", refs)
+		}
+	})
+}
+
+func TestCleanupUntrackedFeatureArtifactsWhenCommitArtifactsFalse(t *testing.T) {
+	ctx := t.Context()
+	mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+	h.Runtime = agentrt.NewManualRuntime(h.Git)
+	h.Config.Git = &core.GitConfig{CommitArtifacts: "never"}
+	plan, err := finish.Plan(ctx, h, "demo", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := finish.Fingerprint(plan)
+	res, err := finish.Merge(ctx, h, "demo", s, fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitSHA, _ := res["commit"].(string)
+	s.Stage = "merged"
+	s.Merged = res
+
+	// Any stray untracked file (even inside docs/features/<slug>/) must still block Cleanup.
+	stray := filepath.Join(wtDir, "docs", "features", "demo", "stray.md")
+	if err := os.WriteFile(stray, []byte("stray\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+		t.Fatal("expected Cleanup to reject stray untracked file inside docs/features/demo")
+	}
+	_ = os.Remove(stray)
+
+	// A symlinked docs/features/<slug> pointing outside the worktree must be rejected and never modified.
+	demoDir := filepath.Join(wtDir, "docs", "features", "demo")
+	backupDir := filepath.Join(wtDir, "docs", "features", "demo.bak")
+	if err := os.Rename(demoDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	extDir := t.TempDir()
+	extSpec := filepath.Join(extDir, "spec.md")
+	if err := os.WriteFile(extSpec, []byte("external\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(extDir, demoDir); err == nil {
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+			t.Fatal("expected Cleanup to reject symlinked docs/features/demo directory")
+		}
+		if _, err := os.Stat(extSpec); err != nil {
+			t.Fatalf("expected external spec.md to remain untouched, got %v", err)
+		}
+		_ = os.Remove(demoDir)
+	}
+	if err := os.Rename(backupDir, demoDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// With only the 5 known untracked artifacts remaining, Cleanup must succeed and remove them.
+	if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+		t.Fatalf("Cleanup with 5 untracked artifacts failed: %v", err)
+	}
+	if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+		t.Fatalf("expected feature/demo ref deleted, got %q", refs)
 	}
 }

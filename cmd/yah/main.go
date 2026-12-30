@@ -78,6 +78,8 @@ func run(args []string) int {
 		err = cmdGates(ctx, rest)
 	case "ext":
 		err = cmdExt(ctx, rest)
+	case "doc":
+		err = cmdDoc(rest, os.Stdout)
 	case "info":
 		err = cmdInfo(ctx, rest)
 	case "usage":
@@ -133,7 +135,8 @@ func printUsage() {
   yah gates install-hooks | check | slop   Git-гардрейлы и проверки качества
   yah ext list|actions|schema|call|doctor|trust|secrets
                                            Внешние коннекторы и их секреты
-  yah info [runtime|models|config]         Окружение, рантаймы, модели и схема .yah.json
+  yah doc <name>                          Встроенная инструкция роли или процесса
+  yah info [runtime|models|config|git]         Окружение, рантаймы, модели и схема .yah.json
   yah usage [<slug>] [--all] [--json]      Статистика токенов и cache hit
   yah dump <slug> [--with-artifacts]       Диагностический .tar.gz архив задачи
   yah council [--slug <slug>] [--file ...] Независимый консилиум моделей (read-only)
@@ -430,9 +433,10 @@ func validateFeatureBranch(g core.GitConfig, slug, branchName, ticket string) er
 
 func cmdRole(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah role <researcher|planner|builder|reviewer> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--pack PACKS] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]")
+		fmt.Println("Использование: yah role <researcher|planner|builder|reviewer> <slug> [--dispatch TOK] [--base REF] [--branch NAME] [--ticket ID] [--type KEY] [--target [repo=]branch] [--pack PACKS] [--research SLUG] [--quick] [--no-worktree] [--cleanup] [--fallback] [--fresh|--reuse] [--runtime ...]")
 		return nil
 	}
+	var sel core.TaskSelection
 	var (
 		dispatchToken string
 		baseRef       string
@@ -463,6 +467,10 @@ func cmdRole(ctx context.Context, args []string) error {
 			}
 			baseRef = args[i+1]
 			i++
+		case "--type", "--target":
+			if err := consumeTaskFlag(&sel, args, &i); err != nil {
+				return err
+			}
 		case "--ticket":
 			if i+1 >= len(args) {
 				return errors.New("--ticket требует ID")
@@ -535,7 +543,20 @@ func cmdRole(ctx context.Context, args []string) error {
 	}
 
 	if roleName == "planner" {
-		if err := validateFeatureBranch(hctx.Config.EffectiveGit(), slug, branchName, ticket); err != nil {
+		if !noWorktree {
+			if err := sel.HydrateExisting(ctx, hctx.Git, hctx.Store, root, slug, &branchName, &ticket); err != nil {
+				return err
+			}
+		}
+		g := hctx.Config.EffectiveGit()
+		if err := workspace.ResolveSelection(ctx, hctx.Git, root, g, &sel); err != nil {
+			return err
+		}
+		key := sel.WorkType
+		if key == "" {
+			key = g.DefaultType()
+		}
+		if err := validateFeatureBranch(g.ForTask(key), slug, branchName, ticket); err != nil {
 			return err
 		}
 	}
@@ -546,7 +567,7 @@ func cmdRole(ctx context.Context, args []string) error {
 		}
 	}
 	_, err = role.Launch(ctx, hctx, role.LaunchOptions{
-		Role:          roleName,
+		Role: roleName, Selection: sel,
 		Slug:          slug,
 		DispatchToken: dispatchToken,
 		Base:          baseRef,
@@ -566,9 +587,10 @@ func cmdRole(ctx context.Context, args []string) error {
 
 func cmdWorktree(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah worktree <repository> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]")
+		fmt.Println("Использование: yah worktree <repository> <slug> [--base REF] [--branch NAME] [--ticket ID] [--type KEY] [--target [repo=]branch] [--existing] [--activate] [--runtime ...]")
 		return nil
 	}
+	var sel core.TaskSelection
 	var (
 		baseRef     string
 		ticket      string
@@ -586,6 +608,10 @@ func cmdWorktree(ctx context.Context, args []string) error {
 			}
 			baseRef = args[i+1]
 			i++
+		case "--type", "--target":
+			if err := consumeTaskFlag(&sel, args, &i); err != nil {
+				return err
+			}
 		case "--ticket":
 			if i+1 >= len(args) {
 				return errors.New("--ticket требует ID")
@@ -613,7 +639,7 @@ func cmdWorktree(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) != 2 {
-		return errors.New("Использование: yah worktree <repository> <slug> [--base REF] [--branch NAME] [--ticket ID] [--existing] [--activate] [--runtime ...]")
+		return errors.New("Использование: yah worktree <repository> <slug> [--base REF] [--branch NAME] [--ticket ID] [--type KEY] [--target [repo=]branch] [--existing] [--activate] [--runtime ...]")
 	}
 	git := core.NewExecGitRunner()
 	orca := core.NewExecOrcaClient()
@@ -626,6 +652,14 @@ func cmdWorktree(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	store := core.NewFileStateStore(git)
+	if err := sel.HydrateExisting(ctx, git, store, positional[0], positional[1], &branchName, &ticket); err != nil {
+		return err
+	}
+	if err := workspace.ResolveSelection(ctx, git, positional[0], g, &sel); err != nil {
+		return err
+	}
+	g = g.ForTask(sel.WorkType)
 	if err := validateFeatureBranch(g, positional[1], branchName, ticket); err != nil {
 		return err
 	}
@@ -637,6 +671,7 @@ func cmdWorktree(ctx context.Context, args []string) error {
 		Branch:            branchName,
 		Ticket:            ticket,
 		BranchTemplate:    g.BranchTemplate,
+		TargetBranch:      sel.TargetBranch,
 		FetchBeforeBranch: g.FetchEnabled(),
 		Remote:            g.Remote,
 		Existing:          existing,
@@ -654,10 +689,14 @@ func cmdWorktree(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("Не удалось подготовить worktree — %w", err)
 	}
-	if err := core.RememberTicket(ctx, core.NewFileStateStore(git), wtInfo.Path, positional[1], ticket); err != nil {
+	if err := sel.Remember(ctx, store, wtInfo.Path, positional[1], ticket); err != nil {
 		return err
 	}
 	payload := wtInfo.ToMap()
+	if sel.TargetBranch != "" {
+		payload["target_branch"] = sel.TargetBranch
+		payload["work_type"] = sel.WorkType
+	}
 	if workspace.IsWorkspace(wtInfo.Path) {
 		mounted, err := workspace.PrepareReadonly(ctx, git, wtInfo.Path, os.Stderr)
 		if err != nil {
@@ -1710,6 +1749,7 @@ func cmdInstall(ctx context.Context, args []string) error {
 
 Флаги:
   -y, --yes                         Не запрашивать интерактивный ввод (для скриптов и агентов)
+  --git-flow trunk|release|gitflow|env  Записать схему веток в .yah.json
   --workspace                       Инициализировать multi-repo контейнер (workspace.json)
   --with-hooks                      Установить/обновить git-гардрейлы
   --dry-run                         Показать план без записи
@@ -1722,6 +1762,13 @@ func cmdInstall(ctx context.Context, args []string) error {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
+		case "--git-flow":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return errors.New("--git-flow требует имя пресета")
+			}
+			i++
+			opts.GitFlow = args[i]
+			hasScriptFlag = true
 		case "-y", "--yes":
 			hasScriptFlag = true
 		case "--dry-run":
@@ -1839,6 +1886,7 @@ func cmdInfo(ctx context.Context, args []string) error {
 Подкоманды:
   runtime [--runtime auto|orca|opencode|codex|claude|manual]   Активный рантайм и Capabilities
   models [--runtime auto|orca|opencode|codex|claude]           Доступные модели на машине
+  git [--json]                                                 Роли и активные ветки
   config                                                       Полная схема .yah.json и значения по умолчанию`
 	if len(args) > 0 {
 		switch args[0] {
@@ -1846,6 +1894,8 @@ func cmdInfo(ctx context.Context, args []string) error {
 			return cmdInfoRuntime(ctx, args[1:])
 		case "models":
 			return cmdInfoModels(ctx, args[1:])
+		case "git":
+			return infoGit(ctx, args[1:])
 		case "config":
 			if hasHelpFlag(args[1:]) {
 				fmt.Println("Использование: yah info config — полная схема .yah.json и значения по умолчанию")
@@ -1956,4 +2006,120 @@ func cmdInfoModels(ctx context.Context, args []string) error {
 	}, "", "  ")
 	fmt.Println(string(encoded))
 	return nil
+}
+
+func consumeTaskFlag(sel *core.TaskSelection, args []string, idx *int) error {
+	flag := args[*idx]
+	if *idx+1 >= len(args) {
+		return fmt.Errorf("%s требует значение", flag)
+	}
+	*idx++
+	return parseTaskFlag(sel, flag, args[*idx])
+}
+
+func parseTaskFlag(sel *core.TaskSelection, flag, value string) error {
+	if value == "" || strings.HasPrefix(value, "--") {
+		return fmt.Errorf("%s требует значение", flag)
+	}
+	if flag == "--type" {
+		sel.WorkType = value
+		return nil
+	}
+	if name, target, ok := strings.Cut(value, "="); ok {
+		if name == "" || target == "" {
+			return errors.New("ожидается --target repo=branch")
+		}
+		if sel.RepoTargets == nil {
+			sel.RepoTargets = map[string]string{}
+		}
+		sel.RepoTargets[name] = target
+	} else {
+		sel.TargetBranch = value
+	}
+	return nil
+}
+
+func infoGit(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah info git [--json]")
+		return nil
+	}
+	if len(args) > 1 || len(args) == 1 && args[0] != "--json" {
+		return errors.New("yah info git [--json]")
+	}
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		return err
+	}
+	cfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return err
+	}
+	g := cfg.EffectiveGit()
+	active, err := g.ActiveBranches(ctx, core.NewExecGitRunner(), root)
+	if err != nil {
+		return err
+	}
+	merged, err := g.MergedBranches(ctx, core.NewExecGitRunner(), root, active)
+	if err != nil {
+		return err
+	}
+	if len(args) > 0 {
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"branches":           g.Branches,
+			"default_branch":     g.DefaultBranch,
+			"protected_branches": g.GuardedBranches(),
+			"active":             active,
+			"merged":             merged,
+			"default_type":       g.DefaultType(),
+		})
+	}
+	fmt.Printf("Основная ветка %s · %s\nЗащищены %s\n", g.DefaultBranch, g.FinishMode, strings.Join(g.GuardedBranches(), ", "))
+	for _, k := range g.BranchKeys() {
+		b := g.Branches[k]
+		desc := b.Name(k)
+		if b.Into != "" {
+			desc += " → " + b.Into
+		}
+		if b.From != "" {
+			desc += " от " + b.From
+		}
+		if len(b.MergeTo) > 0 {
+			desc += " → " + strings.Join(b.MergeTo, ",")
+		}
+		if len(b.Backport) > 0 {
+			desc += " backport " + strings.Join(b.Backport, ",")
+		}
+		if k == g.DefaultType() {
+			desc += " (default)"
+		}
+		var labels []string
+		for _, br := range active[k] {
+			if dsts := merged[k][br]; len(dsts) > 0 {
+				labels = append(labels, fmt.Sprintf("%s (уже в %s)", br, strings.Join(dsts, ", ")))
+			} else {
+				labels = append(labels, br)
+			}
+		}
+		fmt.Printf("%s  %s  [%s]\n", k, desc, strings.Join(labels, ", "))
+	}
+	return nil
+}
+
+func cmdDoc(args []string, out io.Writer) error {
+	if hasHelpFlag(args) {
+		fmt.Fprintln(out, "yah doc <orchestrator|planner|builder|reviewer|researcher|roles|имя документа>")
+		return nil
+	}
+	if len(args) != 1 || strings.ContainsAny(args[0], "/\\") {
+		return errors.New("yah doc <name>")
+	}
+	name := strings.TrimSuffix(args[0], ".md")
+	for _, file := range []string{name, "role-" + name} {
+		if doc, ok := templates.ReadDoc("docs/agent-workflow/" + file + ".md"); ok {
+			_, err := io.WriteString(out, doc)
+			return err
+		}
+	}
+	return fmt.Errorf("нет встроенного документа %q", name)
 }

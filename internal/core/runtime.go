@@ -41,6 +41,7 @@ func (w WorktreeInfo) ToMap() map[string]any {
 
 // WorktreeRequest configures finding or creating a feature worktree via Runtime.
 type WorktreeRequest struct {
+	TargetBranch      string
 	Repository        string
 	Slug              string
 	Ticket            string
@@ -73,7 +74,7 @@ type DispatchResult struct {
 	SessionID      string      `json:"session"`
 	Reused         bool        `json:"reused"`
 	RequestedModel any         `json:"requested_model"`
-	Delivery       string      `json:"delivery"` // "sent" | "submitted" | "delivered" | "queued" | "completed" | "printed"
+	Delivery       string      `json:"delivery"` // "sent" | "submitted" | "delivered" | "queued" | "completed" | "printed" | "journaled"
 	ArchivedID     string      `json:"archived_session,omitempty"`
 	FallbackFrom   string      `json:"fallback_from,omitempty"`
 	FreshContext   bool        `json:"fresh_context,omitempty"`

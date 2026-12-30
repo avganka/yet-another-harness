@@ -34,9 +34,10 @@ func TestFinishViaPublicationConnector(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			ctx := context.Background()
 			main, wt, base, end, state, harness := setupAcceptedFeature(t)
+			state.TargetBranch = "release/v3"
 			remote := filepath.Join(t.TempDir(), "origin.git")
 			git := harness.Git
-			for _, args := range [][]string{{"init", "--bare", remote}, {"remote", "add", "origin", remote}, {"push", "origin", "main"}} {
+			for _, args := range [][]string{{"init", "--bare", remote}, {"remote", "add", "origin", remote}, {"branch", "release/v3"}, {"push", "origin", "release/v3"}} {
 				if _, err := git.Run(ctx, main, args...); err != nil {
 					t.Fatal(err)
 				}
@@ -63,18 +64,18 @@ func TestFinishViaPublicationConnector(t *testing.T) {
 				url := "http://" + r.Host + "/team/app" + urlSuffix
 				var obj string
 				if provider == "github" {
-					obj = fmt.Sprintf(`{"html_url":%q,"state":"open","head":{"ref":"feature/demo","repo":{"full_name":"team/app"}},"base":{"ref":"main","repo":{"full_name":"team/app"}}}`, url)
+					obj = fmt.Sprintf(`{"html_url":%q,"state":"open","head":{"ref":"feature/demo","repo":{"full_name":"team/app"}},"base":{"ref":"release/v3","repo":{"full_name":"team/app"}}}`, url)
 				} else {
-					obj = fmt.Sprintf(`{"web_url":%q,"state":"opened","source_branch":"feature/demo","target_branch":"main","source_project_id":23,"target_project_id":23}`, url)
+					obj = fmt.Sprintf(`{"web_url":%q,"state":"opened","source_branch":"feature/demo","target_branch":"release/v3","source_project_id":23,"target_project_id":23}`, url)
 				}
 				switch r.Method {
 				case http.MethodGet:
 					reads.Add(1)
 					if provider == "gitlab" {
-						if r.URL.Query().Get("source_branch") != "feature/demo" || r.URL.Query().Get("target_branch") != "main" {
+						if r.URL.Query().Get("source_branch") != "feature/demo" || r.URL.Query().Get("target_branch") != "release/v3" {
 							t.Error("missing GitLab branch filters")
 						}
-					} else if r.URL.Query().Get("head") != "team:feature/demo" || r.URL.Query().Get("base") != "main" {
+					} else if r.URL.Query().Get("head") != "team:feature/demo" || r.URL.Query().Get("base") != "release/v3" {
 						t.Error("missing GitHub branch filters")
 					}
 					if posts.Load() == 0 {
@@ -92,14 +93,14 @@ func TestFinishViaPublicationConnector(t *testing.T) {
 						t.Error(err)
 					}
 					if provider == "gitlab" {
-						if body["source_branch"] != "feature/demo" || body["target_branch"] != "main" || body["description"] != "# Summary\nDone\n" {
+						if body["source_branch"] != "feature/demo" || body["target_branch"] != "release/v3" || body["description"] != "# Summary\nDone\n" {
 							t.Errorf("wrong GitLab request: %v", body)
 						}
 						// The API applied the write but the response reports a failure.
 						w.WriteHeader(503)
 						return
 					}
-					if body["head"] != "feature/demo" || body["base"] != "main" || body["body"] != "# Summary\nDone\n" {
+					if body["head"] != "feature/demo" || body["base"] != "release/v3" || body["body"] != "# Summary\nDone\n" {
 						t.Errorf("wrong GitHub request: %v", body)
 					}
 					w.WriteHeader(http.StatusCreated)
@@ -146,6 +147,13 @@ func TestFinishViaPublicationConnector(t *testing.T) {
 				t.Fatalf("push policy was ignored: %v", err)
 			}
 			harness.Config.Git.PushPolicy = "feature-only"
+			for _, blocked := range []string{"feature/demo", "release/v3"} {
+				harness.Config.Git.Branches = map[string]core.BranchConfig{"blocked": {Branch: blocked, Push: "deny", Protected: new(bool)}}
+				if _, err := finish.Plan(ctx, harness, "demo", state); err == nil || !strings.Contains(err.Error(), "push_policy") {
+					t.Fatalf("ignored deny on %s: %v", blocked, err)
+				}
+			}
+			harness.Config.Git.Branches = nil
 			harness.Config.Git.PR.Connector = ""
 			if _, err := finish.Plan(ctx, harness, "demo", state); err == nil || !strings.Contains(err.Error(), "git.pr.connector") {
 				t.Fatalf("plan without publication connector accepted: %v", err)

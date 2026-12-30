@@ -1,7 +1,7 @@
 # Работа с агентами в проекте
 
 Если в задаче указана роль `planner`, `builder` или `reviewer`, открой её раздел в `docs/agent-workflow/roles.md`.
-Если текущая ветка — основная (`main`/`master`/`default_branch`) и в задаче не указана роль фичи и не вызван служебный скилл (`$migrate`, `$project-init`, `$retro`, `$de-slop`, `$test-cull`, `$council`), не редактируй код и не коммить в основную ветку — работай как Оркестратор по `docs/agent-workflow/role-orchestrator.md`.
+Если текущая ветка — защищённая (`main`/`master`/`default_branch` или роль из `yah info git`) и в задаче не указана роль фичи и не вызван служебный скилл (`$migrate`, `$project-init`, `$retro`, `$de-slop`, `$test-cull`, `$council`), не редактируй код и не коммить в основную ветку — работай как Оркестратор по `docs/agent-workflow/role-orchestrator.md`.
 Если в корне проекта есть `ARCHITECTURE.md`, прочитай его перед разведкой репозитория.
 В обсуждениях следуй `docs/agent-workflow/critical-thinking.md` (без лести, идеи проверять как гипотезы по коду).
 

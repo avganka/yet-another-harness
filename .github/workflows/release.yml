@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v*-rc.*'
   workflow_dispatch:
     inputs:
       tag:
@@ -43,6 +44,7 @@ jobs:
             TAG="${INPUT_TAG}"
             [[ "$TAG" == v* ]] || TAG="v${TAG}"
           fi
+          [[ "$TAG" != *-rc.* ]] || { echo "RC builds are local only"; exit 1; }
           VERSION="${TAG#v}"
           COMMIT="$(git rev-parse --short HEAD)"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

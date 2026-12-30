@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -90,11 +91,21 @@ func (p *GitPolicyPlugin) addStaticPolicy(_ context.Context, hctx *core.Context,
 	if ev.Role != "planner" && ev.Role != "builder" && ev.Role != "reviewer" {
 		return nil
 	}
-	if hctx.Scope != nil && hctx.Scope.IsWorkspace() {
-		// In multi-repo mode, policies can differ per affected service -> emitted in PromptDynamic.
+	if !hctx.Config.HasGitPolicy() {
 		return nil
 	}
-	if !hctx.Config.HasGitPolicy() {
+	if g := hctx.Config.EffectiveGit(); len(g.Branches) > 0 {
+		switch ev.Role {
+		case "planner":
+			ev.AddStatic("git-policy-static", 15, branchGraph(g))
+		case "builder":
+			if hctx.Scope == nil || !hctx.Scope.IsWorkspace() {
+				ev.AddStatic("git-policy-static", 15, builderStaticPolicy(g))
+			}
+		}
+		return nil
+	}
+	if hctx.Scope != nil && hctx.Scope.IsWorkspace() {
 		return nil
 	}
 	section := formatGitPolicyBlock("GitFlow и правила коммитов проекта", hctx.Config.EffectiveGit(), ev.Role)
@@ -114,11 +125,29 @@ func (p *GitPolicyPlugin) addDynamicPolicy(_ context.Context, hctx *core.Context
 
 	if hctx.Scope != nil && hctx.Scope.IsWorkspace() {
 		var blocks []string
-		if ticket != "" {
-			blocks = append(blocks, fmt.Sprintf("ID задачи (тикет): `%s`.", ticket))
-		}
+		legacy := false
 		targets := hctx.Scope.Targets(ev.State, nil, "", "")
+		if len(targets) == 0 && len(rootGit.Branches) > 0 {
+			if ev.Role == "planner" && ev.State != nil {
+				line := taskLine(ev.Role, rootGit, ev.Branch, ev.State.WorkType, ev.State.TargetBranch, ticket, false)
+				if len(ev.State.RepoTargets) > 0 {
+					keys := make([]string, 0, len(ev.State.RepoTargets))
+					for k := range ev.State.RepoTargets {
+						keys = append(keys, k)
+					}
+					sort.Strings(keys)
+					pairs := make([]string, 0, len(keys))
+					for _, k := range keys {
+						pairs = append(pairs, k+"="+ev.State.RepoTargets[k])
+					}
+					line += " targets=" + strings.Join(pairs, ",")
+				}
+				ev.AddDynamic("git-policy-dynamic", 35, line)
+			}
+			return nil
+		}
 		if len(targets) == 0 && hctx.Config.HasGitPolicy() {
+			legacy = true
 			blocks = append(blocks, formatGitPolicyBlock("GitFlow и правила коммитов workspace", rootGit, ev.Role))
 		}
 		for _, t := range targets {
@@ -126,17 +155,35 @@ func (p *GitPolicyPlugin) addDynamicPolicy(_ context.Context, hctx *core.Context
 			if err != nil {
 				return err
 			}
-			if !hasPolicy {
+			if !hasPolicy && t.TargetBranch == "" {
 				continue
 			}
+			if len(g.Branches) > 0 || t.TargetBranch != "" {
+				blocks = append(blocks, t.Name+" "+taskLine(ev.Role, g, t.Branch, t.WorkType, t.EffectiveTarget(), ticket, false))
+				continue
+			}
+			legacy = true
 			blocks = append(blocks, formatGitPolicyBlock(fmt.Sprintf("GitFlow и правила коммитов (`%s`)", t.Name), g, ev.Role))
 		}
+		if legacy && ticket != "" {
+			blocks = append(blocks, "Тикет "+ticket)
+		}
 		if len(blocks) > 0 {
-			ev.AddDynamic("git-policy-dynamic", 35, strings.Join(blocks, "\n\n"))
+			ev.AddDynamic("git-policy-dynamic", 35, strings.Join(blocks, "\n"))
 		}
 		return nil
 	}
 
+	if len(rootGit.Branches) > 0 || ev.State != nil && ev.State.TargetBranch != "" {
+		var key, target string
+		if ev.State != nil {
+			key, target = ev.State.WorkType, ev.State.TargetBranch
+		}
+		if line := taskLine(ev.Role, rootGit, ev.Branch, key, target, ticket, len(rootGit.Branches) > 0); line != "" {
+			ev.AddDynamic("git-policy-dynamic", 35, line)
+		}
+		return nil
+	}
 	if ticket != "" {
 		ev.AddDynamic("git-ticket", 35, fmt.Sprintf("ID задачи (тикет): `%s` (используй его в ветке и коммитах согласно правилам проекта).", ticket))
 	}
@@ -236,6 +283,9 @@ func (p *GitPolicyPlugin) validateBeforeTransition(_ context.Context, hctx *core
 			ev.State.Ticket = ticket
 		}
 	}
+	if ev.State != nil {
+		g = g.ForTask(ev.State.WorkType)
+	}
 	return CheckBranchPolicy(ev.Branch, ticket, g, "")
 }
 
@@ -280,6 +330,11 @@ func (p *GitPolicyPlugin) validateDone(ctx context.Context, hctx *core.Context, 
 			if hctx.Scope.IsWorkspace() {
 				label = target.Name
 			}
+			if target.WorkType != "" {
+				g = g.ForTask(target.WorkType)
+			} else if ev.State != nil && ev.State.WorkType != "" {
+				g = g.ForTask(ev.State.WorkType)
+			}
 			errs[idx] = CheckGitPolicyForRepo(ctx, hctx.Git, target.Path, label, branch, target.BaseSHA, target.EndSHA, ticket, g)
 		}(i, t)
 	}
@@ -305,6 +360,12 @@ func CheckGitPolicy(ctx context.Context, git core.GitRunner, root, baseSHA, endS
 	branch, err := git.Run(ctx, root, "branch", "--show-current")
 	if err != nil {
 		return err
+	}
+	for _, key := range g.BranchKeys() {
+		if g.Branches[key].Into != "" && g.Branches[key].Matches(key, branch) {
+			g = g.ForTask(key)
+			break
+		}
 	}
 	ticket := g.ExtractTicket(branch)
 	return CheckGitPolicyForRepo(ctx, git, root, "", branch, baseSHA, endSHA, ticket, g)
@@ -465,10 +526,78 @@ func (p *GitPolicyPlugin) checkServices(_ context.Context, h *core.Context, ev *
 			continue
 		}
 		branch := ev.State.Repos[t.Name].Branch
-		if err := CheckBranchPolicy(branch, ev.State.Ticket, g, t.Name); err != nil {
+		if err := CheckBranchPolicy(branch, ev.State.Ticket, g.ForTask(ev.State.Repos[t.Name].WorkType), t.Name); err != nil {
 			return err
 		}
 		ev.DispatchTask += fmt.Sprintf(" В %s используй ветку %s.", t.Name, branch)
 	}
 	return nil
+}
+
+func branchGraph(g core.GitConfig) string {
+	var edges []string
+	for _, key := range g.BranchKeys() {
+		b := g.Branches[key]
+		if b.Into != "" {
+			edges = append(edges, key+" → "+g.Branches[b.Into].Name(b.Into))
+		}
+		if len(b.MergeTo) > 0 {
+			edges = append(edges, b.Name(key)+" → "+strings.Join(b.MergeTo, ","))
+		}
+	}
+	return strings.Join(edges, " · ")
+}
+
+func builderStaticPolicy(g core.GitConfig) string {
+	line := "Без прямых коммитов и push в защищённые ветки."
+	format := strings.TrimSpace(g.CommitPattern)
+	if format == "" {
+		format = strings.TrimSpace(g.CommitPreset)
+	}
+	if format != "" {
+		line += " Коммиты " + format + "."
+	}
+	if g.RequireTicketInCommit {
+		line += " В сообщениях коммитов указывай ID задачи."
+	}
+	if ex := strings.TrimSpace(g.CommitExample); ex != "" {
+		line += " Пример: " + ex + "."
+	}
+	if note := strings.TrimSpace(g.RulesNote); note != "" {
+		line += " " + note
+	}
+	return line
+}
+
+func taskLine(role string, g core.GitConfig, branch, key, target, ticket string, staticSplit bool) string {
+	if target == "" {
+		target = g.DefaultBranch
+	}
+	if key == "" {
+		key = g.DefaultType()
+	}
+	switch role {
+	case "planner":
+		line := fmt.Sprintf("work_type=%s target_branch=%s", key, target)
+		if ticket != "" {
+			line += " ticket=" + ticket
+		}
+		return line
+	case "reviewer":
+		return branch + " → " + target
+	case "builder":
+		needTicket := (g.RequireTicketInCommit || strings.Contains(g.CommitPattern, "{ticket}")) && ticket != ""
+		if staticSplit {
+			if needTicket {
+				return fmt.Sprintf("%s (тикет: %s)", branch, ticket)
+			}
+			return branch
+		}
+		line := branch + ". " + builderStaticPolicy(g)
+		if needTicket {
+			line += " Тикет " + ticket + "."
+		}
+		return line
+	}
+	return ""
 }

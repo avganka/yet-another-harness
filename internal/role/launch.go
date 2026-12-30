@@ -71,6 +71,7 @@ func joinSortedSections(sections []core.PromptSection) string {
 
 // LaunchOptions configures launching or continuing a role chat.
 type LaunchOptions struct {
+	Selection     core.TaskSelection
 	Role          string
 	Slug          string
 	DispatchToken string
@@ -131,6 +132,19 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 		return nil, err
 	}
 	opts.Packs = normPacks
+	if roleName != "planner" && (opts.Selection.WorkType != "" || opts.Selection.TargetBranch != "" || len(opts.Selection.RepoTargets) > 0) {
+		return nil, errors.New("--type и --target доступны только Planner")
+	}
+	if roleName != "researcher" && !opts.NoWorktree {
+		if err := opts.Selection.HydrateExisting(ctx, hctx.Git, hctx.Store, hctx.Root, slug, &opts.Branch, &opts.Ticket); err != nil {
+			return nil, err
+		}
+	}
+	if roleName == "planner" {
+		if err := workspace.ResolveSelection(ctx, hctx.Git, hctx.Root, hctx.Config.EffectiveGit(), &opts.Selection); err != nil {
+			return nil, err
+		}
+	}
 	info := opts.WorktreeInfo
 	if info == nil {
 		var err error
@@ -165,7 +179,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	}
 
 	if roleName == "planner" {
-		if err := core.RememberTicket(ctx, workCtx.Store, wtRoot, slug, opts.Ticket); err != nil {
+		if err := opts.Selection.Remember(ctx, workCtx.Store, wtRoot, slug, opts.Ticket); err != nil {
 			return nil, err
 		}
 		if err := core.RememberPacks(ctx, workCtx.Store, wtRoot, slug, opts.Packs); err != nil {
@@ -313,7 +327,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 			}
 		}
 		switch res.Delivery {
-		case "sent", "submitted", "delivered", "queued", "completed", "printed":
+		case "sent", "submitted", "delivered", "queued", "completed", "printed", "journaled":
 			return payload, nil
 		default:
 			return nil, errors.New("Проверь первое сообщение в чате. Не отправляй повторно автоматически.")
@@ -502,7 +516,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 		}
 	}
 	switch status {
-	case "sent", "submitted", "delivered", "queued":
+	case "sent", "submitted", "delivered", "queued", "journaled":
 		return payload, nil
 	default:
 		return nil, errors.New("Проверь первое сообщение в чате. Не отправляй повторно автоматически.")
@@ -620,7 +634,7 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 	if err != nil {
 		return nil, err
 	}
-	g := cfg.EffectiveGit()
+	g := cfg.EffectiveGit().ForTask(opts.Selection.WorkType)
 	defaultBranchFn := func(r string) (string, error) {
 		if workspace.IsWorkspace(r) {
 			cfg, err := workspace.LoadConfig(ctx, git, r)
@@ -670,6 +684,7 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 			Branch:            opts.Branch,
 			Ticket:            opts.Ticket,
 			BranchTemplate:    g.BranchTemplate,
+			TargetBranch:      opts.Selection.TargetBranch,
 			FetchBeforeBranch: g.FetchEnabled(),
 			Remote:            g.Remote,
 			Base:              opts.Base,
@@ -724,19 +739,11 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 			}, nil
 		}
 		return worktree.Prepare(ctx, git, orca, worktree.PrepareOptions{
-			Repository: root,
-			Slug:       "research-" + opts.Slug,
-			Branch:     "research/" + opts.Slug,
-			Base:       opts.Base,
-			DefaultBranchFn: func(r string) (string, error) {
-				if workspace.IsWorkspace(r) {
-					cfg, err := workspace.LoadConfig(ctx, git, r)
-					if err == nil {
-						return cfg.DefaultBranch, nil
-					}
-				}
-				return g.DefaultBranch, nil
-			},
+			Repository:      root,
+			Slug:            "research-" + opts.Slug,
+			Branch:          "research/" + opts.Slug,
+			Base:            opts.Base,
+			DefaultBranchFn: defaultBranchFn,
 			PrepareReadonly: func(wsPath string) (map[string]any, error) {
 				return workspace.PrepareReadonly(ctx, git, wsPath, nil)
 			},
@@ -749,19 +756,12 @@ func resolveRoleWorktree(ctx context.Context, git core.GitRunner, orca core.Orca
 		Branch:            opts.Branch,
 		Ticket:            opts.Ticket,
 		BranchTemplate:    g.BranchTemplate,
+		TargetBranch:      opts.Selection.TargetBranch,
 		FetchBeforeBranch: g.FetchEnabled(),
 		Remote:            g.Remote,
 		Base:              opts.Base,
 		Existing:          dispatched,
-		DefaultBranchFn: func(r string) (string, error) {
-			if workspace.IsWorkspace(r) {
-				cfg, err := workspace.LoadConfig(ctx, git, r)
-				if err == nil {
-					return cfg.DefaultBranch, nil
-				}
-			}
-			return g.DefaultBranch, nil
-		},
+		DefaultBranchFn:   defaultBranchFn,
 		PrepareReadonly: func(wsPath string) (map[string]any, error) {
 			return workspace.PrepareReadonly(ctx, git, wsPath, nil)
 		},

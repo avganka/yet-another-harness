@@ -7,7 +7,7 @@ BIN_PATH="${YAH_BIN:-$HOME/.local/bin/yah}"
 usage() {
     printf 'Использование:\n'
     printf '  bash install.sh --bin-only [--version TAG] [--from-source]\n'
-    printf '  bash install.sh [путь-к-проекту] [--yes] [--dry-run] [--with-hooks] [--workspace] [--no-commit] [--version TAG] [--from-source]\n'
+    printf '  bash install.sh [путь-к-проекту] [--yes] [--dry-run] [--with-hooks] [--workspace] [--git-flow PRESET] [--no-commit] [--version TAG] [--from-source]\n'
     printf '\nУстанавливает бинарник yah в %s (из GitHub Releases или из локального клона через --from-source).\n' "$BIN_PATH"
     printf 'Опционально использует YAH_REPO, YAH_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN или `gh auth token`.\n'
     printf 'После установки бинарника используй:\n'
@@ -119,11 +119,14 @@ build_from_source() {
     local date_utc
     date_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     if command -v git >/dev/null 2>&1; then
-        ver="$(git -C "$script_dir" describe --tags --always --dirty 2>/dev/null || printf 'dev')"
+        ver="$(cd -- "$script_dir" && go run ./cmd/buildversion)"
         commit="$(git -C "$script_dir" rev-parse --short HEAD 2>/dev/null || printf 'none')"
     fi
+    [[ "$ver" =~ ^[0-9A-Za-z.+_-]+$ ]] || fail "Некорректная версия сборки: ${ver}"
+    [[ "$commit" =~ ^[0-9A-Za-z._-]+$ ]] || commit="none"
+    local ldflags="-s -w -X 'main.version=${ver}' -X 'main.commit=${commit}' -X 'main.date=${date_utc}'"
     (cd -- "$script_dir" && go build -trimpath \
-        -ldflags "-s -w -X main.version=${ver} -X main.commit=${commit} -X main.date=${date_utc}" \
+        -ldflags "$ldflags" \
         -o "$tmp_bin" ./cmd/yah) || fail "Не удалось собрать yah."
     mv -f "$tmp_bin" "$BIN_PATH"
     chmod 755 "$BIN_PATH"

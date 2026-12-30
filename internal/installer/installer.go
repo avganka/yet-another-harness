@@ -19,6 +19,7 @@ import (
 
 // Options configures a non-interactive `yah install` invocation.
 type Options struct {
+	GitFlow       string
 	Target        string
 	DryRun        bool
 	WithHooks     bool
@@ -67,7 +68,8 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 	}
 
 	wsMode := workspace.IsWorkspace(absTarget)
-	if !wsMode && !hasInstalledHarness(absTarget) {
+	embedded := embeddedDocs(absTarget)
+	if !wsMode && !hasInstalledHarness(absTarget) && !embedded {
 		return fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah install.", absTarget)
 	}
 
@@ -77,7 +79,7 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		Target:        absTarget,
 		DryRun:        opts.DryRun,
 		WithHooks:     withHooks,
-		WorkspaceMode: wsMode,
+		WorkspaceMode: wsMode && !embedded,
 		NoCommit:      opts.NoCommit,
 		Stdout:        opts.Stdout,
 		Stderr:        opts.Stderr,
@@ -100,7 +102,11 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		}
 		encoded, _ := json.MarshalIndent(res, "", "  ")
 		fmt.Fprintln(stdout, string(encoded))
-		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync workspace services", stderr, stderr, []string{workspace.ServicesDoc, ".agents/skills"})
+		syncPaths := []string{workspace.ServicesDoc, ".agents/skills"}
+		if embedded {
+			syncPaths = []string{workspace.ServicesDoc}
+		}
+		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync workspace services", stderr, stderr, syncPaths)
 	}
 	return nil
 }
@@ -151,14 +157,53 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 		return fmt.Errorf("Папка проекта недоступна: %s", targetDir)
 	}
 
+	var preset []byte
+	if opts.GitFlow != "" {
+		preset, err = presetConfig(absTarget, opts.GitFlow)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, ".yah.json — --git-flow %s\n", opts.GitFlow)
+	}
 	wsExisted := workspace.IsWorkspace(absTarget)
-	plan, err := planTemplates(absTarget, opts.WorkspaceMode || wsExisted)
+	plan := &templatePlan{root: absTarget}
+	embedded := embeddedDocs(absTarget)
+	var touched []string
+	var hadUpdates bool
+	if embedded {
+		fmt.Fprintln(stdout, "Используются встроенные инструкции. Открой их через yah doc orchestrator или yah doc roles.")
+		if !isSelfHost(absTarget) {
+			agentsPath := filepath.Join(absTarget, "AGENTS.md")
+			if _, statErr := os.Lstat(agentsPath); os.IsNotExist(statErr) {
+				if opts.DryRun {
+					fmt.Fprintln(stdout, "Добавить — AGENTS.md (точка входа yah doc)")
+				} else {
+					entry := "# Инструкции проекта (yah)\n\nВстроенные инструкции ролей доступны через CLI:\n- Оркестратор: `yah doc orchestrator`\n- Роли и переходы: `yah doc roles`\n- Критическое мышление и совет: `yah doc critical-thinking`, `$council`\n"
+					if err := core.WriteFileAtomic(agentsPath, []byte(entry), 0o644); err != nil {
+						return err
+					}
+					touched = append(touched, "AGENTS.md")
+					fmt.Fprintln(stdout, "Добавить — AGENTS.md (точка входа yah doc)")
+				}
+			}
+		}
+	} else {
+		plan, err = planTemplates(absTarget, opts.WorkspaceMode || wsExisted)
+		if err != nil {
+			return err
+		}
+	}
+	planTouched, planUpdates, err := plan.install(opts.DryRun, stdout)
 	if err != nil {
 		return err
 	}
-	touched, hadUpdates, err := plan.install(opts.DryRun, stdout)
-	if err != nil {
-		return err
+	touched = append(touched, planTouched...)
+	hadUpdates = planUpdates
+	if preset != nil && !opts.DryRun {
+		if err := core.WriteFileAtomic(filepath.Join(absTarget, ".yah.json"), preset, 0644); err != nil {
+			return err
+		}
+		touched = append(touched, ".yah.json")
 	}
 	if opts.WorkspaceMode {
 		if opts.DryRun {
@@ -211,7 +256,7 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 			fmt.Fprintln(stdout, string(encoded))
 		}
 	}
-	if !opts.DryRun {
+	if !opts.DryRun && !embedded {
 		isGit := workspace.IsGitRepo(ctx, git, absTarget)
 		hooksInstalled := isGit && guardrails.HasManagedHooks(ctx, git, absTarget)
 		printOptionalHints(absTarget, opts.WorkspaceMode, wsExisted, isGit, hooksInstalled, stdout)
@@ -543,4 +588,39 @@ func commitManagedFiles(ctx context.Context, git core.GitRunner, target string, 
 	}
 	sha, _ := git.Run(ctx, target, "rev-parse", "--short", "HEAD")
 	fmt.Fprintf(reportOut, "Автокоммит — %s (%s)\n", sha, msg)
+}
+
+func isSelfHost(root string) bool {
+	if data, err := os.ReadFile(filepath.Join(root, "go.mod")); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == "module yah" {
+				info, err := os.Stat(filepath.Join(root, "internal/templates/files/AGENTS.md"))
+				if err == nil && info.Mode().IsRegular() {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func embeddedDocs(root string) bool {
+	if isSelfHost(root) {
+		return true
+	}
+	var opts struct {
+		Embedded *bool `json:"embedded_docs"`
+	}
+	for _, rel := range []string{".yah.json", "docs/agent-workflow/config.json"} {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err == nil && json.Unmarshal(data, &opts) == nil {
+			if opts.Embedded != nil {
+				return *opts.Embedded
+			}
+			if rel == ".yah.json" {
+				return false
+			}
+		}
+	}
+	return false
 }

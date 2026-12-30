@@ -20,9 +20,9 @@ type packageFile struct {
 	astFile *ast.File
 }
 
-func scanInternalFiles(t *testing.T) []packageFile {
+func scanPackageTree(t *testing.T, rootDir, pkgPrefix string) []packageFile {
 	t.Helper()
-	root, err := filepath.Abs(".")
+	root, err := filepath.Abs(rootDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,20 +65,30 @@ func scanInternalFiles(t *testing.T) []packageFile {
 			}
 		}
 		files = append(files, packageFile{
-			pkg:     "internal/" + dir,
-			relPath: "internal/" + rel,
+			pkg:     pkgPrefix + "/" + dir,
+			relPath: pkgPrefix + "/" + rel,
 			imports: imps,
 			astFile: parsed,
 		})
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("scan internal/: %v", err)
+		t.Fatalf("scan %s/: %v", pkgPrefix, err)
 	}
 	if len(files) == 0 {
-		t.Fatal("expected non-empty Go source list under internal/")
+		t.Fatalf("expected non-empty Go source list under %s/", pkgPrefix)
 	}
 	return files
+}
+
+func scanInternalFiles(t *testing.T) []packageFile {
+	t.Helper()
+	return scanPackageTree(t, ".", "internal")
+}
+
+func scanRepoFiles(t *testing.T) []packageFile {
+	t.Helper()
+	return append(scanInternalFiles(t), scanPackageTree(t, "../cmd", "cmd")...)
 }
 
 func TestCoreHasNoInternalDependencies(t *testing.T) {
@@ -216,6 +226,90 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/finish",
 			"internal/ext",
 		},
+		"internal/installer": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/finish",
+			"internal/ext",
+			"internal/wizard",
+			"internal/preview",
+			"internal/dump",
+			"internal/usage",
+			"internal/council",
+		},
+		"internal/wizard": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/finish",
+			"internal/ext",
+			"internal/preview",
+			"internal/dump",
+			"internal/usage",
+			"internal/council",
+		},
+		"cmd/buildversion": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/finish",
+			"internal/ext",
+			"internal/installer",
+			"internal/wizard",
+			"internal/workspace",
+			"internal/worktree",
+			"internal/preview",
+			"internal/guardrails",
+			"internal/dump",
+			"internal/ask",
+			"internal/slop",
+			"internal/usage",
+			"internal/updater",
+			"internal/templates",
+			"internal/council",
+		},
+		"internal/templates": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/workspace",
+			"internal/finish",
+			"internal/ext",
+			"internal/installer",
+			"internal/wizard",
+			"internal/worktree",
+			"internal/preview",
+			"internal/guardrails",
+			"internal/dump",
+			"internal/ask",
+			"internal/slop",
+			"internal/usage",
+			"internal/updater",
+			"internal/council",
+		},
+		"internal/preview": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/finish",
+			"internal/ext",
+			"internal/installer",
+			"internal/wizard",
+			"internal/worktree",
+			"internal/guardrails",
+			"internal/dump",
+			"internal/ask",
+			"internal/slop",
+			"internal/usage",
+			"internal/updater",
+			"internal/templates",
+			"internal/council",
+		},
 		"internal/updater": {
 			"internal/core",
 			"internal/flow",
@@ -233,14 +327,23 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/dump",
 			"internal/ask",
 			"internal/slop",
+			"internal/templates",
 			"internal/council",
 		},
 	}
 
-	for _, f := range scanInternalFiles(t) {
-		for _, imp := range f.imports {
-			if strings.HasPrefix(imp, "cmd/") {
-				t.Errorf("%s must not import cmd package %q", f.relPath, imp)
+	repoFiles := scanRepoFiles(t)
+	for _, f := range repoFiles {
+		if strings.HasPrefix(f.pkg, "internal/") && f.pkg != "internal/core" {
+			if _, ok := forbidden[f.pkg]; !ok {
+				t.Errorf("package %s is missing from TestLayerBoundaries matrix", f.pkg)
+			}
+		}
+		if strings.HasPrefix(f.pkg, "internal/") {
+			for _, imp := range f.imports {
+				if strings.HasPrefix(imp, "cmd/") {
+					t.Errorf("%s must not import cmd package %q", f.relPath, imp)
+				}
 			}
 		}
 		denied, ok := forbidden[f.pkg]
@@ -258,7 +361,7 @@ func TestLayerBoundaries(t *testing.T) {
 }
 
 func TestOnlyCoreExecutesGitDirectly(t *testing.T) {
-	for _, f := range scanInternalFiles(t) {
+	for _, f := range scanRepoFiles(t) {
 		if f.relPath == "internal/core/git.go" {
 			continue
 		}

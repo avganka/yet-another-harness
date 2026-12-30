@@ -60,8 +60,12 @@ func (m gitWorktreeManager) PrepareWorktree(ctx context.Context, req core.Worktr
 			defaultBranch = db
 		}
 	}
-	if branch == "main" || branch == defaultBranch {
-		return core.WorktreeInfo{}, fmt.Errorf("Для фичи нужна отдельная ветка. В %s пишет только подтверждённый FLOW finish.", defaultBranch)
+	target := req.TargetBranch
+	if target == "" {
+		target = defaultBranch
+	}
+	if err := core.ValidateFeatureBranchTarget(branch, target, defaultBranch); err != nil {
+		return core.WorktreeInfo{}, err
 	}
 
 	// Check if a git worktree already exists for this branch.
@@ -73,11 +77,8 @@ func (m gitWorktreeManager) PrepareWorktree(ctx context.Context, req core.Worktr
 	wtPath := existingPath
 
 	if created {
-		if !req.FetchBeforeBranch && req.Base == "" && req.DefaultBranchFn != nil && !req.Existing {
-			req.Base = "refs/heads/" + defaultBranch
-		}
-		if req.FetchBeforeBranch && !req.Existing {
-			req.Base, err = core.RefreshBase(ctx, m.git, top, req.Remote, defaultBranch, req.Base)
+		if !req.Existing && (req.FetchBeforeBranch || req.DefaultBranchFn != nil || req.TargetBranch != "") {
+			req.Base, err = core.ResolveTargetBase(ctx, m.git, top, req.FetchBeforeBranch, req.Remote, target, req.Base)
 			if err != nil {
 				return core.WorktreeInfo{}, err
 			}

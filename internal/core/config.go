@@ -28,6 +28,7 @@ type PRConfig struct {
 // GitConfig configures GitFlow, branch/commit naming rules, tracker ticket IDs,
 // push policy, and finish/PR behavior inside .yah.json ("git" section).
 type GitConfig struct {
+	Branches               map[string]BranchConfig `json:"branches,omitempty"`
 	raw                    json.RawMessage
 	SyncStrategy           string    `json:"sync_strategy,omitempty"`
 	DefaultBranch          string    `json:"default_branch,omitempty"`           // default "main"
@@ -145,6 +146,7 @@ func (c CouncilConfig) Validate() error {
 // GateConfig represents project-level harness configuration loaded from
 // .yah.json or docs/agent-workflow/config.json.
 type GateConfig struct {
+	EmbeddedDocs      bool                         `json:"embedded_docs,omitempty"`
 	Packs             []string                     `json:"packs,omitempty"` // e.g. ["backend"], ["backend","frontend"], ["auto"], or [] to disable auto-detection
 	RoutineChecks     []string                     `json:"routine_checks,omitempty"`
 	TimeoutSeconds    int                          `json:"timeout_seconds,omitempty"`
@@ -185,7 +187,7 @@ func (g GitConfig) Normalized() GitConfig {
 		out.DefaultBranch = "main"
 	}
 	out.BranchTemplate = strings.TrimSpace(out.BranchTemplate)
-	if out.BranchTemplate == "" {
+	if out.BranchTemplate == "" && out.DefaultType() == "" {
 		out.BranchTemplate = "feature/{slug}"
 	}
 	out.TicketPattern = strings.TrimSpace(out.TicketPattern)
@@ -225,6 +227,15 @@ func MergeGitConfig(base, override *GitConfig) GitConfig {
 		data := layer.raw
 		if data == nil {
 			data, _ = json.Marshal(layer)
+		}
+		if layer.Branches != nil {
+			merged.Branches = nil
+			if layer.DefaultType() != "" {
+				merged.BranchTemplate = ""
+			}
+		}
+		if layer.BranchTemplate != "" {
+			merged.Branches = nil
 		}
 		_ = json.Unmarshal(data, &merged)
 	}
@@ -267,7 +278,7 @@ func (g GitConfig) validate() error {
 			return err
 		}
 	}
-	return nil
+	return g.validateBranches()
 }
 
 func (g GitConfig) provider() string {
@@ -282,7 +293,16 @@ func (g GitConfig) EffectiveProtectedBranches() []string {
 	norm := g.Normalized()
 	seen := map[string]bool{}
 	var out []string
-	for _, b := range append([]string{norm.DefaultBranch}, norm.ProtectedBranches...) {
+	patterns := append([]string{norm.DefaultBranch}, norm.ProtectedBranches...)
+	for _, k := range g.BranchKeys() {
+		b := g.Branches[k]
+		if b.IsProtected() {
+			patterns = append(patterns, b.Patterns(k)...)
+		} else if b.Pattern(k) == norm.DefaultBranch {
+			patterns[0] = ""
+		}
+	}
+	for _, b := range patterns {
 		b = strings.TrimSpace(b)
 		if b != "" && !seen[b] {
 			seen[b] = true
@@ -354,7 +374,10 @@ func (g GitConfig) RenderBranchName(slug, ticket string) string {
 	norm := g.Normalized()
 	tmpl := norm.BranchTemplate
 	if tmpl == "" {
-		tmpl = "feature/{slug}"
+		tmpl = norm.Branches[norm.DefaultType()].Branch
+		if tmpl == "" {
+			tmpl = "feature/{slug}"
+		}
 	}
 	t := strings.TrimSpace(ticket)
 	out := strings.ReplaceAll(tmpl, "{slug}", slug)
@@ -400,7 +423,7 @@ func RenderMessageTemplate(tmpl string, vars map[string]string) string {
 		out = strings.ReplaceAll(out, "{ticket}", "")
 	}
 	var replacements []string
-	for _, key := range []string{"slug", "ticket", "branch", "default_branch", "title"} {
+	for _, key := range []string{"slug", "ticket", "branch", "default_branch", "target_branch", "title"} {
 		if value, ok := vars[key]; ok {
 			replacements = append(replacements, "{"+key+"}", strings.TrimSpace(value))
 		}
@@ -421,6 +444,7 @@ func ConfigSchema() map[string]any {
 		"config_files":    []string{".yah.json", "docs/agent-workflow/config.json"},
 		"multi_repo_note": "Единый источник правды для default_branch и git-политики — .yah.json (в single-repo и в корне multi-repo; сервис наследует git.default_branch из корневого .yah.json и может переопределить его в своём <service>/.yah.json). Поле default_branch в workspace.json остаётся только как legacy-фолбэк.",
 		"fields": map[string]any{
+			"embedded_docs": map[string]any{"type": "boolean", "default": false, "description": "Использовать встроенные инструкции без копирования в проект."},
 			"runtime": map[string]any{
 				"type":    "string",
 				"default": "auto",
@@ -506,6 +530,7 @@ func ConfigSchema() map[string]any {
 					"type":    "bool",
 					"default": true,
 				},
+				"branches": map[string]any{"type": "map[string]object", "description": "Ключ = --type. branch по умолчанию равен ключу. Задача: into, branch с {slug} и необязательным {ticket}, default, backport[], branch_pattern. Проект: имя или glob (* ?), from, merge_to[], tags. protected по умолчанию true для проекта, false для задачи. push: allow или deny."},
 				"branch_template": map[string]any{
 					"type":    "string",
 					"default": "feature/{slug}",

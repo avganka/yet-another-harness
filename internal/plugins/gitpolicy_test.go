@@ -199,3 +199,108 @@ func TestGitPolicyInheritance(t *testing.T) {
 		t.Fatalf("expected target.DefaultBranch override respected, got branch=%q hasPolicy=%v err=%v", resolved.DefaultBranch, hasPolicy, err)
 	}
 }
+
+func TestCompactGitGraphPrompts(t *testing.T) {
+	cfg := core.GateConfig{Git: &core.GitConfig{
+		RequireTicketInCommit: true,
+		Branches:              map[string]core.BranchConfig{"feature": {Branch: "feature/{slug}", Into: "release"}, "release": {Branch: "release/v*"}},
+	}}
+	h := core.NewContext(t.TempDir(), nil, nil, nil, nil, cfg)
+	if err := h.Register(plugins.NewGitPolicyPlugin()); err != nil {
+		t.Fatal(err)
+	}
+	wantStatic := map[string]string{
+		"planner": "feature → release/v*",
+		"builder": "Без прямых коммитов и push в защищённые ветки. В сообщениях коммитов указывай ID задачи.",
+	}
+	wantDynamic := map[string]string{
+		"researcher": "",
+		"reviewer":   "feature/x → release/v3",
+		"planner":    "work_type=feature target_branch=release/v3",
+		"builder":    "feature/x",
+	}
+	for role, want := range wantDynamic {
+		ev := &core.PromptEvent{Role: role, Branch: "feature/x", State: &core.FlowState{WorkType: "feature", TargetBranch: "release/v3"}}
+		if err := h.Hooks.EmitPromptStatic(t.Context(), h, ev); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Hooks.EmitPromptDynamic(t.Context(), h, ev); err != nil {
+			t.Fatal(err)
+		}
+		if ws, ok := wantStatic[role]; ok {
+			if len(ev.StaticSections) != 1 || ev.StaticSections[0].Content != ws {
+				t.Fatalf("role %s static: got %+v, want %q", role, ev.StaticSections, ws)
+			}
+		} else if len(ev.StaticSections) != 0 {
+			t.Fatalf("role %s expected no static sections, got %+v", role, ev.StaticSections)
+		}
+		if want == "" {
+			if len(ev.DynamicSections) != 0 {
+				t.Fatal(ev)
+			}
+		} else if len(ev.DynamicSections) != 1 || ev.DynamicSections[0].Content != want {
+			t.Fatalf("role %s dynamic: got %+v, want %q", role, ev.DynamicSections, want)
+		}
+	}
+}
+
+func TestBuilderStaticPolicyAndTaskLineTicketAndRepoTargets(t *testing.T) {
+	cfg := core.GateConfig{Git: &core.GitConfig{
+		CommitPreset:          "conventional",
+		CommitPattern:         "^feat\\({ticket}\\):",
+		CommitExample:         "feat(PROJ-12): add login",
+		RequireTicketInCommit: true,
+		Branches:              map[string]core.BranchConfig{"feature": {Branch: "feature/{ticket}-{slug}", Into: "main"}, "main": {}},
+	}}
+	h := core.NewContext(t.TempDir(), nil, nil, nil, nil, cfg)
+	if err := h.Register(plugins.NewGitPolicyPlugin()); err != nil {
+		t.Fatal(err)
+	}
+	evBuilder := &core.PromptEvent{Role: "builder", Branch: "feature/PROJ-12-login", Ticket: "PROJ-12", State: &core.FlowState{WorkType: "feature", TargetBranch: "main", Ticket: "PROJ-12"}}
+	if err := h.Hooks.EmitPromptStatic(t.Context(), h, evBuilder); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Hooks.EmitPromptDynamic(t.Context(), h, evBuilder); err != nil {
+		t.Fatal(err)
+	}
+	staticBody := evBuilder.StaticSections[0].Content
+	if !strings.Contains(staticBody, "В сообщениях коммитов указывай ID задачи") || !strings.Contains(staticBody, "Пример: feat(PROJ-12): add login") {
+		t.Fatalf("builderStaticPolicy lost ticket requirement or example: %q", staticBody)
+	}
+	if !strings.Contains(evBuilder.DynamicSections[0].Content, "PROJ-12") {
+		t.Fatalf("builder dynamic missing ticket: %+v", evBuilder.DynamicSections)
+	}
+
+	// Planner in workspace before targets are materialized must preserve RepoTargets and ticket.
+	wsScope := &mockScope{isWS: true}
+	hWS := core.NewContext(t.TempDir(), nil, nil, wsScope, nil, cfg)
+	if err := hWS.Register(plugins.NewGitPolicyPlugin()); err != nil {
+		t.Fatal(err)
+	}
+	evPlanner := &core.PromptEvent{
+		Role: "planner",
+		State: &core.FlowState{
+			WorkType:     "feature",
+			TargetBranch: "main",
+			Ticket:       "PROJ-12",
+			RepoTargets:  map[string]string{"api": "release/v1", "web": "main"},
+		},
+	}
+	if err := hWS.Hooks.EmitPromptDynamic(t.Context(), hWS, evPlanner); err != nil {
+		t.Fatal(err)
+	}
+	dyn := evPlanner.DynamicSections[0].Content
+	if !strings.Contains(dyn, "ticket=PROJ-12") || !strings.Contains(dyn, "targets=api=release/v1,web=main") {
+		t.Fatalf("planner dynamic missing ticket or repo targets: %q", dyn)
+	}
+}
+
+type mockScope struct {
+	core.RepoScope
+	isWS bool
+}
+
+func (m *mockScope) IsWorkspace() bool { return m.isWS }
+func (m *mockScope) Targets(_ *core.FlowState, _ map[string]string, _, _ string) []core.RepoTarget {
+	return nil
+}

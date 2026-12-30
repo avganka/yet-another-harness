@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -29,12 +30,45 @@ type publication struct {
 	PR core.PRConfig `json:"pr"`
 }
 
-func planTarget(ctx context.Context, h *core.Context, dir, branch string, g core.GitConfig, publicationTarget bool) (string, error) {
-	ref := "refs/heads/" + branch
+func planTarget(ctx context.Context, h *core.Context, dir, branch string, g core.GitConfig, publicationTarget bool) (string, string, error) {
+	remote := g.Normalized().Remote
 	if publicationTarget && h.Config.EffectiveGit().FinishMode == "pr" {
-		ref = "refs/remotes/" + g.Remote + "/" + branch
+		sha, err := h.Git.Run(ctx, dir, "rev-parse", "--verify", "--end-of-options", "refs/remotes/"+remote+"/"+branch+"^{commit}")
+		return sha, "", err
 	}
-	return h.Git.Run(ctx, dir, "rev-parse", "--verify", ref+"^{commit}")
+	local, localErr := h.Git.Run(ctx, dir, "rev-parse", "--verify", "--end-of-options", "refs/heads/"+branch+"^{commit}")
+	remoteSHA, remoteErr := h.Git.Run(ctx, dir, "rev-parse", "--verify", "--end-of-options", "refs/remotes/"+remote+"/"+branch+"^{commit}")
+	if localErr != nil {
+		if remoteErr == nil {
+			return remoteSHA, "", nil
+		}
+		return "", "", localErr
+	}
+	if remoteErr != nil || local == remoteSHA {
+		return local, local, nil
+	}
+	behind, err := isAncestor(ctx, h.Git, dir, local, remoteSHA)
+	if err != nil {
+		return "", "", err
+	}
+	if behind {
+		checkout, err := targetCheckout(ctx, h.Git, dir, branch)
+		if err != nil {
+			return "", "", err
+		}
+		if checkout != "" {
+			return "", "", fmt.Errorf("Локальная ветка %s (открыта в %s) отстаёт от %s/%s. Обнови её (git -C %s pull --ff-only) и повтори FLOW finish-plan.", branch, checkout, remote, branch, checkout)
+		}
+		return remoteSHA, local, nil
+	}
+	ahead, err := isAncestor(ctx, h.Git, dir, remoteSHA, local)
+	if err != nil {
+		return "", "", err
+	}
+	if ahead {
+		return local, local, nil
+	}
+	return "", "", fmt.Errorf("Локальная ветка %s и %s/%s разошлись. Синхронизируй %s перед FLOW finish-plan.", branch, remote, branch, branch)
 }
 
 func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.FlowState, p map[string]any) error {
@@ -52,7 +86,38 @@ func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.Fl
 	configure := func(name string, r map[string]any, c core.GitConfig, send bool) error {
 		branch := r["branch"].(string)
 		target := r["default_branch"].(string)
-		vars := map[string]string{"ticket": s.Ticket, "title": title, "slug": slug, "branch": branch, "default_branch": target}
+		r["target_branch"] = target
+		key := s.WorkType
+		if name != "repo" && s.Repos[name].WorkType != "" {
+			key = s.Repos[name].WorkType
+		}
+		if send {
+			if roles := c.Branches[key].Backport; len(roles) > 0 {
+				active, err := c.ActiveBranches(ctx, h.Git, r["worktree"].(string))
+				if err != nil {
+					return err
+				}
+				hints, _ := p["backport_hints"].([]string)
+				for _, role := range roles {
+					for _, candidate := range active[role] {
+						if candidate == target {
+							continue
+						}
+						if name != "repo" {
+							candidate = name + "=" + candidate
+						}
+						if !slices.Contains(hints, candidate) {
+							hints = append(hints, candidate)
+						}
+					}
+				}
+				if len(hints) > 0 {
+					sort.Strings(hints)
+					p["backport_hints"] = hints
+				}
+			}
+		}
+		vars := map[string]string{"ticket": s.Ticket, "title": title, "slug": slug, "branch": branch, "default_branch": target, "target_branch": target}
 		message := func(tmpl, def string) string {
 			if tmpl == "" {
 				tmpl = def
@@ -81,7 +146,10 @@ func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.Fl
 			Branch: branch, Target: target, Title: message(pr.TitleTemplate, "[{ticket}] {title}"), PR: pr,
 		}
 		if g.FinishMode == "pr" {
-			if c.PushPolicy == "deny" || c.Protected(branch) || branch == target {
+			if c.IsTargetPublicationDenied(target) {
+				return fmt.Errorf("%s: push_policy запрещает публикацию в %s", name, target)
+			}
+			if c.IsFeaturePushDenied(key, branch, target) {
 				return fmt.Errorf("%s: push_policy запрещает push в %s", name, branch)
 			}
 			if r["files"] != nil && p["commit_artifacts"] == false {
@@ -182,6 +250,11 @@ func (p publication) openPublicationConnector(ctx context.Context, git core.GitR
 func publish(ctx context.Context, h *core.Context, slug string, plan map[string]any) (map[string]any, error) {
 	items := plan["publish"].([]publication)
 	result := map[string]any{"finish_mode": plan["finish_mode"], "branch": plan["branch"], "source": plan["source"]}
+	result["target_branch"] = plan["target_branch"]
+	result["commit_artifacts"] = plan["commit_artifacts"]
+	if hints, ok := plan["backport_hints"]; ok {
+		result["backport_hints"] = hints
+	}
 	if plan["finish_mode"] == "manual" {
 		var commands []string
 		for _, p := range items {

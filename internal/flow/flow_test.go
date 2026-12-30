@@ -276,6 +276,12 @@ func singleLifecycle(t *testing.T, strategy string) {
 
 	if strategy == "rebase" {
 		hctx.Config.Git = &core.GitConfig{SyncStrategy: strategy}
+		if _, err := git.Run(ctx, mainDir, "checkout", "-b", "release/v3"); err != nil {
+			t.Fatal(err)
+		}
+		if err := (core.TaskSelection{WorkType: "feature", TargetBranch: "release/v3"}).Remember(ctx, hctx.Store, wtDir, "demo", ""); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := git.Run(ctx, mainDir, "commit", "--allow-empty", "-m", "advance"); err != nil {
 			t.Fatal(err)
 		}

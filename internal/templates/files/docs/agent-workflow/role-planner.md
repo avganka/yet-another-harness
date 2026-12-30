@@ -16,4 +16,6 @@
 
 ## GitFlow
 
+Сверь `--type` и `--target` запуска с `work_type` и `target_branch` в FLOW status. Для сервисов учитывай `--target repo=branch`.
+
 Укажи ID задачи в spec.md в поле `- Тикет — ID`. Сверь git.sync_strategy перед синхронизацией. После rebase запроси новое ревью. Покажи план FLOW finish-plan и запроси согласие на все его действия, включая публикацию summary.md и автослияние, если включены. После pr_open или prepared сохрани worktree.

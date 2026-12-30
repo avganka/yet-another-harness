@@ -52,6 +52,7 @@ func (r *OrcaRuntime) PrepareWorktree(ctx context.Context, req core.WorktreeRequ
 		Base:              req.Base,
 		Branch:            req.Branch,
 		BranchTemplate:    req.BranchTemplate,
+		TargetBranch:      req.TargetBranch,
 		FetchBeforeBranch: req.FetchBeforeBranch,
 		Remote:            req.Remote,
 		Existing:          req.Existing,

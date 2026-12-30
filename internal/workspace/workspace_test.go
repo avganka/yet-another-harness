@@ -384,3 +384,50 @@ func TestListCustomSkillsExcludesCoreSkillsIncludingMigrate(t *testing.T) {
 		t.Fatalf("expected only custom-api, got %v", got)
 	}
 }
+
+func TestServiceTaskTargets(t *testing.T) {
+	base := t.TempDir()
+	ws := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{"README.md": "workspace"})
+	git := core.NewExecGitRunner()
+	ctx := t.Context()
+	if _, _, _, err := InitWorkspaceFile(ws, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"api", "web"} {
+		dir := createGitRepo(t, filepath.Join(base, name), "main", map[string]string{".yah.json": `{"git":{"branches":{"feature":{"branch":"task/{ticket}-{slug}","into":"release"},"release":{"branch":"release/*"}}}}`})
+		if _, err := AddRepo(ctx, git, ws, dir, AddRepoOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, dir, "branch", "release/1"); err != nil {
+			t.Fatal(err)
+		}
+		if name == "web" {
+			if _, err := git.Run(ctx, dir, "branch", "release/2"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	s := &core.FlowState{Ticket: "APP-42", RepoTargets: map[string]string{"web": "release/2"}}
+	repos, _, err := EnsureTaskWorktrees(ctx, git, ws, "demo", []string{"api", "web"}, "feature/demo", s)
+	if err != nil || repos["api"].Target() != "release/1" || repos["web"].Target() != "release/2" || repos["web"].Branch != "task/APP-42-demo" {
+		t.Fatal(repos, err)
+	}
+
+	// ResolveSelection accepts service-only --type and validates --target repo=branch early.
+	rootCfg, err := core.LoadGateConfig(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := core.TaskSelection{WorkType: "feature", RepoTargets: map[string]string{"web": "release/2"}}
+	if err := ResolveSelection(ctx, git, ws, rootCfg.EffectiveGit(), &sel); err != nil {
+		t.Fatalf("expected service-defined --type feature to resolve on workspace, got %v", err)
+	}
+	badType := core.TaskSelection{WorkType: "unknown-type"}
+	if err := ResolveSelection(ctx, git, ws, rootCfg.EffectiveGit(), &badType); err == nil {
+		t.Fatal("expected unknown --type across workspace and services to fail")
+	}
+	badTarget := core.TaskSelection{WorkType: "feature", RepoTargets: map[string]string{"web": "main"}}
+	if err := ResolveSelection(ctx, git, ws, rootCfg.EffectiveGit(), &badTarget); err == nil {
+		t.Fatal("expected mismatched --target web=main for into=release to fail")
+	}
+}
