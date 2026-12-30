@@ -761,8 +761,14 @@ func detectCIProtectedBranches(root string) []string {
 	return found
 }
 
-func detectHookCandidates(target, source string) []detectedHookCandidate {
-	var out []detectedHookCandidate
+// DetectHookCandidates finds existing hook/schema/linter configs in target that can be wired
+// into project .yah.json hooks.
+func DetectHookCandidates(target string) []HookCandidate {
+	return detectHookCandidates(target, "")
+}
+
+func detectHookCandidates(target, source string) []HookCandidate {
+	var out []HookCandidate
 	seen := map[string]bool{}
 	add := func(src, event, reason string) {
 		key := src + "|" + event
@@ -770,7 +776,7 @@ func detectHookCandidates(target, source string) []detectedHookCandidate {
 			return
 		}
 		seen[key] = true
-		out = append(out, detectedHookCandidate{
+		out = append(out, HookCandidate{
 			Source:         src,
 			SuggestedEvent: event,
 			Reason:         reason,

@@ -13,6 +13,7 @@ import (
 
 	"yah/internal/agentrt"
 	"yah/internal/core"
+	"yah/internal/guardrails"
 	"yah/internal/installer"
 	"yah/internal/workspace"
 )
@@ -43,6 +44,7 @@ type Plan struct {
 	FreshBuilderOnFix string
 	FSObservation     string
 	RoutineChecks     []string
+	TimeoutSeconds    int
 	AutoCommit        bool
 }
 
@@ -408,7 +410,18 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 
 	// --- Step 5: Harness features & policies ---
 	u.step(5, 6, "Фишки и политики харнесса")
-	withHooks, err := u.askYesNo("Установить git-гардрейлы (bash pre-commit для main и этапа reviewing + pre-push)?", true)
+	coreHooksPath := ""
+	if !plan.InitGit && workspace.IsGitRepo(ctx, opts.Git, targetAbs) {
+		coreHooksPath = guardrails.CoreHooksPath(ctx, opts.Git, targetAbs)
+	}
+	defaultHooks := true
+	hooksPrompt := "Установить git-хуки pre-commit / pre-push (pre-commit защищает main и reviewing, pre-push — push_policy)?"
+	if coreHooksPath != "" {
+		fmt.Fprintf(u.out, "  %s\n", u.yellow(fmt.Sprintf("Обнаружен git core.hooksPath=%s — yah не будет перезаписывать .git/hooks или %s.", coreHooksPath, coreHooksPath)))
+		defaultHooks = false
+		hooksPrompt = "Попробовать установить git-хуки pre-commit / pre-push (pre-commit защищает main и reviewing, pre-push — push_policy)?"
+	}
+	withHooks, err := u.askYesNo(hooksPrompt, defaultHooks)
 	if err != nil {
 		return nil, err
 	}
@@ -435,7 +448,16 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	plan.FSObservation = fsObs
 
 	if !plan.WorkspaceMode {
-		suggested := suggestRoutineChecks(targetAbs)
+		var suggested []string
+		if existingCfg, cfgErr := core.LoadGateConfig(targetAbs); cfgErr == nil && len(existingCfg.RoutineChecks) > 0 {
+			suggested = existingCfg.RoutineChecks
+		} else {
+			det := installer.DetectRoutineChecks(targetAbs)
+			suggested = det.Checks
+			if len(suggested) > 0 {
+				plan.TimeoutSeconds = det.TimeoutSeconds
+			}
+		}
 		promptHint := "пусто — пропустить"
 		if len(suggested) > 0 {
 			promptHint = fmt.Sprintf("Enter = %s; '-' = пропустить", strings.Join(suggested, "; "))
@@ -552,10 +574,12 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		return plan, nil
 	}
 
+	wsExisted := workspace.IsWorkspace(targetAbs)
 	if err := applyPlan(ctx, opts.Git, plan, u.out, opts.Err); err != nil {
 		return nil, err
 	}
 	fmt.Fprintf(u.out, "\n%s\n", u.green("Готово! Харнесс настроен и готов к работе."))
+	installer.PrintOptionalHints(ctx, opts.Git, plan.Target, plan.WorkspaceMode, wsExisted, u.out)
 	return plan, nil
 }
 
@@ -710,36 +734,6 @@ func defaultModelLabel(_, rt string) string {
 	return "по умолчанию CLI " + rt
 }
 
-func suggestRoutineChecks(dir string) []string {
-	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-		return []string{"go test ./..."}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "Cargo.toml")); err == nil {
-		return []string{"cargo test"}
-	}
-	if data, err := os.ReadFile(filepath.Join(dir, "package.json")); err == nil {
-		var pkg map[string]any
-		if json.Unmarshal(data, &pkg) == nil {
-			if scripts, ok := pkg["scripts"].(map[string]any); ok {
-				var checks []string
-				if _, ok := scripts["typecheck"]; ok {
-					checks = append(checks, "npm run typecheck")
-				}
-				if _, ok := scripts["test"]; ok {
-					checks = append(checks, "npm test")
-				}
-				if len(checks) > 0 {
-					return checks
-				}
-			}
-		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); err == nil {
-		return []string{"pytest"}
-	}
-	return nil
-}
-
 func printSummary(u *ui, plan *Plan) {
 	modeLabel := "Single-repo"
 	if plan.WorkspaceMode {
@@ -793,6 +787,7 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 		WorkspaceMode: plan.WorkspaceMode,
 		WithHooks:     plan.WithHooks,
 		NoCommit:      !plan.AutoCommit,
+		SkipHints:     true,
 		Stdout:        out,
 		Stderr:        errOut,
 	}); err != nil {
@@ -873,7 +868,11 @@ func writeMergedGateConfig(plan *Plan) (bool, error) {
 	if len(plan.RoutineChecks) > 0 {
 		raw["routine_checks"] = plan.RoutineChecks
 		if _, exists := raw["timeout_seconds"]; !exists {
-			raw["timeout_seconds"] = 120
+			timeout := plan.TimeoutSeconds
+			if timeout <= 0 {
+				timeout = 120
+			}
+			raw["timeout_seconds"] = timeout
 		}
 	}
 	if len(plan.RoleModels) > 0 {

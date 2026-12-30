@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### Изменено
+
+- **UX `yah install` / `yah sync`, автодетект проверок и слой хуков:**
+  - Интерактивный мастер `yah install` переведён на статический детектор `installer.DetectRoutineChecks` с поддержкой монореп глубины 2 (`apps/*`, `services/*`, `packages/*` и др.), учётом `timeout_seconds` (`180` для тяжёлых стеков вроде Rust/Gradle/Maven/.NET/Swift, `120` по умолчанию) и сохранением уже заданных `routine_checks` в `.yah.json`.
+  - В `guardrails` добавлен учёт `core.hooksPath` (`CoreHooksPath`, `HasManagedHooks`, `Install`): при активном внешнем `core.hooksPath` (например `.husky`) `yah` безопасно пропускает установку со статусом `skipped (core.hooksPath=<path>)` и предупреждением, не трогая `.git/hooks` и чужую папку.
+  - `yah install` выводит результаты установки git-хуков (`pre-commit`/`pre-push`) в человекочитаемом виде вместо сырого JSON, подсвечивает найденных кандидатов проектных `hooks` (`.husky`, `.pre-commit-config.yaml`, `lefthook`, `.claude/settings.json`, `.cursor/hooks.json`, `.opencode/plugins`, `openapi.yaml`, `buf.yaml`, `prisma/schema.prisma`), рекомендует `$project-init` в чате агента (и `yah doc ARCHITECTURE-TEMPLATE` при `embedded_docs: true`) и печатает итоговые подсказки строго после всех автокоммитов.
+  - В шаблоне `.agents/skills/project-init/SKILL.md` упоминания `install.sh` заменены на `yah install`.
+
 ## [0.3.0] - 2026-12-30
 
 ### Добавлено

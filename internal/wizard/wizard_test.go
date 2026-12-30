@@ -141,8 +141,8 @@ func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
 	if cfg.Runtime != "orca" || cfg.FreshBuilderOnFix != "always" || cfg.FSObservation != "always" {
 		t.Fatalf("unexpected loaded GateConfig: %+v", cfg)
 	}
-	if len(cfg.RoutineChecks) != 1 || cfg.RoutineChecks[0] != "go test ./..." {
-		t.Fatalf("expected auto-suggested go test ./..., got %v", cfg.RoutineChecks)
+	if len(cfg.RoutineChecks) != 2 || cfg.RoutineChecks[0] != "go vet ./..." || cfg.RoutineChecks[1] != "go test ./..." {
+		t.Fatalf("expected auto-suggested [go vet ./... go test ./...], got %v", cfg.RoutineChecks)
 	}
 	if len(cfg.RoleModels["planner"]) != 2 || cfg.RoleModels["planner"][0].Model != "gemini-4-neon" || cfg.RoleModels["planner"][1].Model != "opencode-go/glm-5.4" {
 		t.Fatalf("unexpected planner RoleModels (expected primary + fallback): %+v", cfg.RoleModels["planner"])
@@ -293,5 +293,103 @@ func TestWizardGitFlowPresets(t *testing.T) {
 		if preset != "trunk" && (g.BranchTemplate != "" || g.Branches["hotfix"].Into != "master" || g.ForTask("hotfix").RenderBranchName("x", "APP-42") != "hotfix/APP-42-x") {
 			t.Fatal(g)
 		}
+	}
+}
+
+func TestWizardMonorepoDepth2CoreHooksPathOrderAndExistingChecks(t *testing.T) {
+	dir := initRepo(t, filepath.Join(t.TempDir(), "mono"), map[string]string{
+		"apps/web/package.json":   `{"scripts":{"typecheck":"tsc --noEmit"}}`,
+		"apps/web/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+		"services/api/Cargo.toml": "[package]\nname = \"api\"\n",
+		".husky/pre-commit":       "#!/bin/sh\necho husky\n",
+	})
+	git := core.NewExecGitRunner()
+	if _, err := git.Run(context.Background(), dir, "config", "core.hooksPath", ".husky"); err != nil {
+		t.Fatal(err)
+	}
+
+	input := strings.Join([]string{
+		"",  // target
+		"1", // single-repo
+		"1", // runtime default
+		"n", // configure models
+		"",  // git hooks -> default N due to core.hooksPath
+		"",  // fresh-context default
+		"",  // fs-observation default
+		"",  // routine_checks -> accept monorepo depth-2 + Cargo
+		"",  // gitflow default
+		"y", // auto-commit
+		"y", // confirm
+		"",
+	}, "\n")
+
+	var out bytes.Buffer
+	plan, err := Run(context.Background(), Options{
+		Target: dir,
+		In:     strings.NewReader(input),
+		Out:    &out,
+		Err:    &out,
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true, Active: true}}, "claude", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("wizard failed: %v\n%s", err, out.String())
+	}
+	if plan.WithHooks {
+		t.Fatalf("expected WithHooks=false by default when core.hooksPath is set")
+	}
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TimeoutSeconds != 180 {
+		t.Fatalf("expected timeout_seconds=180 for HeavyBuild monorepo, got %d", cfg.TimeoutSeconds)
+	}
+	wantChecks := []string{
+		"(cd apps/web && pnpm run typecheck)",
+		"(cd services/api && cargo check)",
+		"(cd services/api && cargo test)",
+	}
+	if strings.Join(cfg.RoutineChecks, "|") != strings.Join(wantChecks, "|") {
+		t.Fatalf("got routine_checks %v, want %v", cfg.RoutineChecks, wantChecks)
+	}
+
+	output := out.String()
+	if !strings.Contains(output, "core.hooksPath=.husky") {
+		t.Fatalf("expected core.hooksPath warning in output, got:\n%s", output)
+	}
+	doneIdx := strings.LastIndex(output, "Готово!")
+	commitIdx := strings.LastIndex(output, "Автокоммит —")
+	hintsIdx := strings.Index(output, "Опциональные настройки для этого проекта:")
+	if doneIdx < 0 || commitIdx < 0 || hintsIdx < 0 || hintsIdx < doneIdx || hintsIdx < commitIdx {
+		t.Fatalf("expected hints strictly after Автокоммит and Готово! (commit=%d done=%d hints=%d)\n%s", commitIdx, doneIdx, hintsIdx, output)
+	}
+	if !strings.Contains(output[hintsIdx:], "$project-init") || !strings.Contains(output[hintsIdx:], ".husky/pre-commit") {
+		t.Fatalf("expected $project-init and .husky/pre-commit in final hints, got:\n%s", output[hintsIdx:])
+	}
+
+	// Re-running wizard must preserve existing routine_checks and timeout_seconds.
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"routine_checks":["make custom"],"timeout_seconds":240}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out2 bytes.Buffer
+	if _, err := Run(context.Background(), Options{
+		Target: dir,
+		In:     strings.NewReader(input),
+		Out:    &out2,
+		Err:    &out2,
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true, Active: true}}, "claude", nil
+		},
+	}); err != nil {
+		t.Fatalf("second wizard run failed: %v\n%s", err, out2.String())
+	}
+	cfg2, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg2.RoutineChecks) != 1 || cfg2.RoutineChecks[0] != "make custom" || cfg2.TimeoutSeconds != 240 {
+		t.Fatalf("expected existing routine_checks and timeout_seconds=240 preserved, got %+v", cfg2)
 	}
 }

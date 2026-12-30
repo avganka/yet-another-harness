@@ -19,6 +19,24 @@ var (
 	allowlistedTaskTargets = []string{"typecheck", "lint", "vet", "check", "test-unit", "test"}
 )
 
+// DetectedChecks summarizes static routine_checks detection for a repository root.
+type DetectedChecks struct {
+	Checks         []string
+	TimeoutSeconds int
+	HeavyBuild     bool
+}
+
+// DetectRoutineChecks statically detects fast routine_checks and recommended timeout_seconds
+// for root (including depth-1 and depth-2 monorepo subdirectories).
+func DetectRoutineChecks(root string) DetectedChecks {
+	s := inspectStackDir(root, true)
+	return DetectedChecks{
+		Checks:         s.routineChecks,
+		TimeoutSeconds: s.timeoutSeconds,
+		HeavyBuild:     s.heavyBuild,
+	}
+}
+
 type stackDetection struct {
 	packs          []string
 	languages      []string
@@ -77,11 +95,11 @@ func inspectStackDir(root string, scanMonorepo bool) stackDetection {
 			}
 		}
 		if len(out.routineChecks) == 0 {
-			for _, rel := range listDepth1NonGitDirs(root) {
-				if !safeSubdirNameRe.MatchString(rel) {
+			for _, rel := range listMonorepoSubdirs(root) {
+				if !isSafeRelSubdir(rel) {
 					continue
 				}
-				subChecks, subHeavy := detectChecksInDir(filepath.Join(root, rel))
+				subChecks, subHeavy := detectChecksInDir(filepath.Join(root, filepath.FromSlash(rel)))
 				if subHeavy {
 					out.heavyBuild = true
 				}
@@ -107,6 +125,19 @@ func inspectStackDir(root string, scanMonorepo bool) stackDetection {
 	}
 	sort.Strings(out.languages)
 	return out
+}
+
+func isSafeRelSubdir(rel string) bool {
+	parts := strings.Split(rel, "/")
+	if len(parts) == 0 || len(parts) > 2 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "." || p == ".." || !safeSubdirNameRe.MatchString(p) {
+			return false
+		}
+	}
+	return true
 }
 
 func listDepth1NonGitDirs(root string) []string {
