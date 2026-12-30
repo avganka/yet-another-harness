@@ -61,12 +61,10 @@ func (r *OpenCodeRuntime) DispatchRole(
 	buildPrompt func(reuse bool) (string, error),
 ) (core.DispatchResult, error) {
 	bin := r.Bin
-	execFn := r.Exec
-	if execFn == nil {
+	if r.Exec == nil {
 		if _, err := exec.LookPath(bin); err != nil {
 			return core.DispatchResult{}, fmt.Errorf("OpenCode CLI (%s) не найден в PATH.", bin)
 		}
-		execFn = defaultCommandExec
 	}
 
 	sessionKey := fmt.Sprintf("opencode:%s:%s", req.Role, req.Slug)
@@ -94,7 +92,7 @@ func (r *OpenCodeRuntime) DispatchRole(
 	}
 	args = append(args, fmt.Sprintf("Выполни инструкции роли %s из прикреплённого файла %s.", req.Role, promptFile))
 
-	stdout, stderr, err := execFn(ctx, req.Worktree.Path, bin, args, "")
+	stdout, stderr, err := runAgentCommand(ctx, r.Exec, req.Worktree.Path, bin, args, "", req.StepTimeout, req.IdleTimeout)
 	if err != nil {
 		detail := strings.TrimSpace(stderr)
 		if detail == "" {

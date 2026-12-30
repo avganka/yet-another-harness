@@ -27,6 +27,14 @@
 4. При отставании от основной ветки выполняется `FLOW sync`.
 5. После приёмки Planner показывает `FLOW finish-plan` и по подтверждению запускает `FLOW finish`.
 
+## Delivery Autopilot (`FLOW build --auto`)
+
+После однократного согласования `spec.md` (`FLOW build [DRAFT] --auto [--until accepted|draft-pr|finish] [--max-wall-time 30m] [--step-timeout 15m] [--max-steps 8]`) движок автономно прогоняет цикл `build → ready → approve → review ↔ fix → recheck → accepted` (и опционально `draft-pr` / `finish`):
+
+- **Orca:** переходы `ready → approve`, `changes → fix`, `fixed → recheck` запускаются асинхронно из `FLOW done` без пробуждения `Planner`; `Planner` просыпается только на `accepted` или при срабатывании Circuit Breaker / паузы.
+- **Headless CLI (`opencode`, `codex`, `claude`):** внешний `yah flow <slug> build --auto` держит `yah-<slug>.run.lock` (конфликт → код `4`) и ведёт плоский цикл с `step_timeout` и `idle_timeout` (`5m`) с убийством группы процессов (код `5`). При `stop_at: "draft-pr"` / `"finish"` детерминированно собирает `summary.md` и выполняет `finish-plan` → `finish` без авто-`cleanup`.
+- **Управление и защита:** `FLOW auto off` останавливает дальнейший автоцикл без убийства текущего этапа; `FLOW resume` обновляет бюджет и продолжает работу (в CLI при свободном `run.lock` перезапускает прерванный активный этап в свежей сессии). Встроены Circuit Breakers (`max_wall_time`, `max_steps`, `EditGuard` manual edits, `max_diff_files`, `escalate_paths`, `RepeatedRejection`, `Fixes >= 3`, изменение `.yah.json`, запрет `FLOW dismiss`) и детерминированный Diff Integrity Check. Настройки задаются в секции `"auto"` в `.yah.json` (`stop_at`, `max_wall_time`, `step_timeout`, `max_diff_files`, `escalate_paths`).
+
 ## Как работает `FLOW sync`
 
 Допустим, от общей базы `B` разработчик сделал `F1` и `F2`, а в основной ветке (например, `develop`) появился `D`. После подтверждения `FLOW` фиксирует SHA базы `D` и передаёт Builder команду для каждого затронутого репозитория.
