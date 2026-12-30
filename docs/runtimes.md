@@ -42,6 +42,7 @@ yah info runtime --runtime opencode
 | `yah info [runtime \| models \| config]` | Сводка окружения, матрица рантаймов (`Capabilities`), живой список моделей и JSON-схема `.yah.json` |
 | `yah usage [<slug>] [--all] [--worktree <path>] [--json]` | Подсчёт токенов и cache hit % по задаче (Antigravity, Codex, Claude, OpenCode и история `yah-metrics.jsonl`) |
 | `yah dump <slug> [--with-artifacts] [-o path]` | Сбор диагностического `.tar.gz` архива фичи с маскированием секретов (`core.Redact`) |
+| `yah council [--slug <slug>] [--file <path>]... [--members <spec>] [--timeout <sec>] [--out <path>] [--json] [--dry-run]` | Независимый read-only консилиум моделей (параллельный запуск `claude`/`codex`/`agy`/`opencode` с обезличенной подачей и линзами `critic`/`minimalist`/`architect`) |
 | `yah flow <slug> <action> [arg] [--fresh\|--reuse] [--reason ...] [--clear] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `dismiss`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `finish-plan`, `finish`, `cleanup`) |
 | `yah role <role> <slug> [флаги] [--runtime ...]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`) в активном рантайме |
 | `yah worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`, с автокопированием по `.worktreeinclude`) |

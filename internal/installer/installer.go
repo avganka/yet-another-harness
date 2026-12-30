@@ -232,7 +232,8 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 			encoded, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(encoded))
 		}
-	} else if !opts.DryRun && !embedded {
+	}
+	if !opts.DryRun && !embedded {
 		isGit := workspace.IsGitRepo(ctx, git, absTarget)
 		hooksInstalled := isGit && guardrails.HasManagedHooks(ctx, git, absTarget)
 		printOptionalHints(absTarget, opts.WorkspaceMode, wsExisted, isGit, hooksInstalled, stdout)
@@ -447,6 +448,9 @@ func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled 
 		}
 		if !strings.Contains(text, "role-orchestrator.md") {
 			hints = append(hints, "Для защиты main от прямых правок добавь в AGENTS.md правило Оркестратора: «На основной ветке без роли фичи не правь код — работай как Оркестратор по docs/agent-workflow/role-orchestrator.md.»")
+		}
+		if !strings.Contains(text, "critical-thinking.md") {
+			hints = append(hints, "Для защиты от поддакивания добавь в AGENTS.md ссылку на docs/agent-workflow/critical-thinking.md (и `$council` в список служебных скиллов на main).")
 		}
 	}
 	if len(hints) > 0 {

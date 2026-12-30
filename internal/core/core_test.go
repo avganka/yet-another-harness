@@ -233,3 +233,50 @@ func TestValidSlugAndShellQuote(t *testing.T) {
 		t.Fatalf("unexpected ShellQuote for plain arg: %q", got)
 	}
 }
+
+func TestCouncilConfigValidationAndLoad(t *testing.T) {
+	dir := t.TempDir()
+	valid := `{"council":{"timeout_seconds":90,"members":[{"cli":"claude","model":"sonnet","lens":"critic"},{"cli":"codex","lens":"minimalist"}]}}`
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(valid), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadGateConfig(dir)
+	if err != nil {
+		t.Fatalf("expected valid council config, got: %v", err)
+	}
+	if cfg.Council == nil || cfg.Council.TimeoutSeconds != 90 || len(cfg.Council.Members) != 2 {
+		t.Fatalf("unexpected loaded council config: %+v", cfg.Council)
+	}
+
+	badCLI := `{"council":{"members":[{"cli":"nonexistent"}]}}`
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(badCLI), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadGateConfig(dir); err == nil {
+		t.Fatal("expected error for invalid council CLI")
+	}
+
+	badLens := `{"council":{"members":[{"cli":"claude","lens":"yesman"}]}}`
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(badLens), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadGateConfig(dir); err == nil {
+		t.Fatal("expected error for invalid council lens")
+	}
+
+	badTimeout := `{"council":{"timeout_seconds":-5}}`
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(badTimeout), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadGateConfig(dir); err == nil {
+		t.Fatal("expected error for negative council timeout_seconds")
+	}
+
+	badModelFlag := `{"council":{"members":[{"cli":"claude","model":"--dangerously-skip-permissions"}]}}`
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(badModelFlag), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadGateConfig(dir); err == nil {
+		t.Fatal("expected error for leading-dash council model")
+	}
+}

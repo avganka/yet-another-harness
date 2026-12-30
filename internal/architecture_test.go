@@ -151,6 +151,17 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/agentrt",
 			"internal/ext",
 		},
+		"internal/council": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/workspace",
+			"internal/finish",
+			"internal/ext",
+			"internal/installer",
+			"internal/wizard",
+		},
 		"internal/dump": {
 			"internal/flow",
 			"internal/plugins",
@@ -186,6 +197,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/guardrails",
 			"internal/ask",
 			"internal/slop",
+			"internal/council",
 		},
 		"internal/role": {
 			"internal/flow",
@@ -225,6 +237,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/preview",
 			"internal/dump",
 			"internal/usage",
+			"internal/council",
 		},
 		"internal/wizard": {
 			"internal/flow",
@@ -235,6 +248,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/preview",
 			"internal/dump",
 			"internal/usage",
+			"internal/council",
 		},
 		"cmd/buildversion": {
 			"internal/flow",
@@ -255,6 +269,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/usage",
 			"internal/updater",
 			"internal/templates",
+			"internal/council",
 		},
 		"internal/updater": {
 			"internal/core",
@@ -273,6 +288,7 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/dump",
 			"internal/ask",
 			"internal/slop",
+			"internal/council",
 		},
 	}
 
