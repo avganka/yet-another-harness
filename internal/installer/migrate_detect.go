@@ -22,9 +22,8 @@ const (
 )
 
 type migrationDetected struct {
-	Runtime              string                            `json:"runtime,omitempty"`
-	RoleModels           map[string][]core.RoleModelConfig `json:"role_models,omitempty"`
-	Packs                []string                          `json:"packs,omitempty"`
+	Runtime              string            `json:"runtime,omitempty"`
+	Packs                []string          `json:"packs,omitempty"`
 	Languages            []string                          `json:"languages,omitempty"`
 	PackageManager       string                            `json:"package_manager,omitempty"`
 	UIStack              []string                          `json:"ui_stack,omitempty"`
@@ -109,10 +108,6 @@ var (
 	safeRepoNameRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	safeServicePathRe   = regexp.MustCompile(`^[a-zA-Z0-9._/~-]{1,200}$`)
 	safeConnectorNameRe = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$`)
-	safeAgentNameRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	safeModelIDRe       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
-	safeEffortRe        = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
-	pyRoleTupleRe       = regexp.MustCompile(`\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*,\s*(?:None|["']([^"']*)["'])\s*\)`)
 )
 
 func (r *migrationReport) detectProject(workspaceHint bool) {
@@ -124,7 +119,7 @@ func (r *migrationReport) detectProject(workspaceHint bool) {
 		}
 	}
 
-	// 1. Runtime & legacy Python role_models (from active session env and legacy feature_role.py).
+	// 1. Runtime (from active session env).
 	// No hardcoded default models are injected — when absent, the user picks models during setup/migration.
 	if !r.ConfigOnly {
 		if rt, src := detectRuntimeFromEnv(); rt != "" {
@@ -133,11 +128,6 @@ func (r *migrationReport) detectProject(workspaceHint bool) {
 		}
 		d.FreshBuilder = "auto"
 		d.FSObservation = "workspace"
-
-		if parsedModels := extractLegacyPythonRoleModels(r.Source, r.Target); len(parsedModels) > 0 {
-			d.RoleModels = parsedModels
-			addSignal("role_models: extracted from docs/agent-workflow/feature_role.py")
-		}
 	}
 
 	// 2. Project-local connectors (.yah/connectors/*.json).
@@ -249,7 +239,7 @@ func hasAnyDetection(d *migrationDetected) bool {
 	if d == nil {
 		return false
 	}
-	return d.Runtime != "" || len(d.RoleModels) > 0 || len(d.Packs) > 0 || len(d.Languages) > 0 ||
+	return d.Runtime != "" || len(d.Packs) > 0 || len(d.Languages) > 0 ||
 		len(d.RoutineChecks) > 0 || d.PreviewCommand != "" || d.Git != nil ||
 		d.LegacyGitHooks || len(d.LegacyCLI) > 0 || len(d.Connectors) > 0 || len(d.HookCandidates) > 0 ||
 		len(d.WorktreeIncludeHints) > 0 || len(d.Services) > 0 || d.FreshBuilder != "" || d.FSObservation != ""
@@ -278,150 +268,6 @@ func detectRuntimeFromEnv() (string, string) {
 		return "codex", "CODEX"
 	}
 	return "", ""
-}
-
-// extractLegacyPythonRoleModels parses the MODELS dict from legacy docs/agent-workflow/feature_role.py
-// using strict identifier validation so untrusted strings/secrets can never leak into the report.
-func extractLegacyPythonRoleModels(source, target string) map[string][]core.RoleModelConfig {
-	roots := []string{source}
-	if target != "" && target != source {
-		roots = append(roots, target)
-	}
-	for _, root := range roots {
-		rel := filepath.Join("docs", "agent-workflow", "feature_role.py")
-		if err := checkParentDirsInsideTarget(root, rel); err != nil {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil {
-			continue
-		}
-		if parsed := parsePythonModelsDict(string(data)); len(parsed) > 0 {
-			return parsed
-		}
-	}
-	return nil
-}
-
-func parsePythonModelsDict(src string) map[string][]core.RoleModelConfig {
-	idx := strings.Index(src, "MODELS = {")
-	if idx < 0 {
-		idx = strings.Index(src, "MODELS={")
-	}
-	if idx < 0 {
-		return nil
-	}
-	braceStart := strings.IndexByte(src[idx:], '{')
-	if braceStart < 0 {
-		return nil
-	}
-	block := extractPythonBalanced(src[idx+braceStart:], '{', '}')
-	if block == "" {
-		return nil
-	}
-
-	out := map[string][]core.RoleModelConfig{}
-	roles := []string{"researcher", "planner", "builder", "reviewer"}
-	for _, roleName := range roles {
-		section := extractPythonRoleSection(block, roleName)
-		if section == "" {
-			continue
-		}
-		matches := pyRoleTupleRe.FindAllStringSubmatch(section, -1)
-		var list []core.RoleModelConfig
-		for _, m := range matches {
-			agent := strings.ToLower(strings.TrimSpace(m[1]))
-			model := strings.TrimSpace(m[2])
-			effort := strings.ToLower(strings.TrimSpace(m[3]))
-			if !safeAgentNameRe.MatchString(agent) || !safeModelIDRe.MatchString(model) {
-				continue
-			}
-			if effort != "" && !safeEffortRe.MatchString(effort) {
-				effort = ""
-			}
-			list = append(list, core.RoleModelConfig{
-				Agent:  agent,
-				Model:  model,
-				Effort: effort,
-			})
-		}
-		if len(list) > 0 {
-			out[roleName] = list
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// extractPythonBalanced extracts a balanced open..close delimiter block while respecting
-// string literals and skipping Python '#' line comments (so apostrophes in comments don't break parsing).
-func extractPythonBalanced(s string, open, closeCh byte) string {
-	depth := 0
-	inStr := byte(0)
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if inStr != 0 {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if ch == '\\' {
-				escaped = true
-				continue
-			}
-			if ch == inStr {
-				inStr = 0
-			}
-			continue
-		}
-		if ch == '#' {
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			inStr = ch
-			continue
-		}
-		if ch == open {
-			depth++
-		} else if ch == closeCh {
-			depth--
-			if depth == 0 {
-				return s[:i+1]
-			}
-		}
-	}
-	return ""
-}
-
-func extractPythonRoleSection(block, roleName string) string {
-	for _, quote := range []string{`"` + roleName + `"`, `'` + roleName + `'`} {
-		pos := strings.Index(block, quote)
-		if pos < 0 {
-			continue
-		}
-		rest := block[pos+len(quote):]
-		colon := strings.IndexByte(rest, ':')
-		if colon < 0 {
-			continue
-		}
-		rest = strings.TrimSpace(rest[colon+1:])
-		if len(rest) == 0 {
-			continue
-		}
-		switch rest[0] {
-		case '(':
-			return extractPythonBalanced(rest, '(', ')')
-		case '[':
-			return extractPythonBalanced(rest, '[', ']')
-		}
-	}
-	return ""
 }
 
 func detectCustomPackNames(root string) []string {
@@ -750,10 +596,8 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 		if cfg.Git == nil || cfg.Git.RulesNote == "" {
 			tasks = append(tasks, "git.rules_note / protected_branches / merge_message_template: проверь CONTRIBUTING.md, README и CI — зафиксируй ключевые правила релизов и GitFlow")
 		}
-		if !targetConfigHasKey(r.Target, "role_models") && !targetConfigHasKey(r.Target, "runtime_models") && (d == nil || len(d.RoleModels) == 0) {
+		if !targetConfigHasKey(r.Target, "role_models") && !targetConfigHasKey(r.Target, "runtime_models") {
 			tasks = append(tasks, "role_models / runtime_models: встроенных дефолтов моделей нет — выполни yah info models --runtime ..., покажи пользователю доступных агентов/моделей и согласуй выбор для researcher, planner, builder и reviewer в .yah.json")
-		} else if d != nil && len(d.RoleModels) > 0 && !targetConfigHasKey(r.Target, "role_models") {
-			tasks = append(tasks, "role_models: сверь перенесённые из feature_role.py агенты/модели с yah info models --runtime orca и пожеланиями пользователя")
 		}
 		if d != nil && len(d.HookCandidates) > 0 && len(cfg.Hooks) == 0 {
 			tasks = append(tasks, "hooks: изучи detected.hook_candidates (существующие хуки/CI/контракты) и предложи проектные shell-хуки в scripts/yah/ для .yah.json")
