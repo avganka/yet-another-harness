@@ -1,3 +1,5 @@
+//go:build unix
+
 package agentrt
 
 import (
@@ -5,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,9 +17,6 @@ import (
 )
 
 func TestExecWithTimeoutsAndProcessGroupKill(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell test uses /bin/sh")
-	}
 	ctx := context.Background()
 	dir := t.TempDir()
 
