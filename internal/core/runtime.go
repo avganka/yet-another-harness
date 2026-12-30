@@ -1,6 +1,9 @@
 package core
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Capabilities declares optional host-specific features supported by a Runtime.
 // Base workflow features (state machine, gates, plugins, prompt cache, multi-repo)
@@ -57,16 +60,18 @@ type WorktreeRequest struct {
 
 // DispatchRequest carries role launch parameters to Runtime.DispatchRole.
 type DispatchRequest struct {
-	Role       string
-	Slug       string
-	Worktree   WorktreeInfo
-	Title      string
-	Dispatched bool // true when dispatched by FLOW (builder/reviewer)
-	Fallback   bool
-	Fresh      bool
-	Reuse      bool
-	State      *FlowState
-	NowMs      int64
+	Role        string
+	Slug        string
+	Worktree    WorktreeInfo
+	Title       string
+	Dispatched  bool // true when dispatched by FLOW (builder/reviewer)
+	Fallback    bool
+	Fresh       bool
+	Reuse       bool
+	State       *FlowState
+	NowMs       int64
+	StepTimeout time.Duration
+	IdleTimeout time.Duration
 }
 
 // DispatchResult captures the outcome of launching or messaging a role session.

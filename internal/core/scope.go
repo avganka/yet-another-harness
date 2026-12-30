@@ -17,6 +17,8 @@ type RepoTarget struct {
 	DefaultBranch   string
 	TargetBranch    string
 	WorkType        string
+	Kind            string
+	PreviewCommand  string
 	MainPath        string
 	IsWorkspaceRoot bool
 	FallbackChecks  []string

@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-30
+
+### Добавлено
+
+- **Delivery Autopilot (`FLOW build --auto`, `FLOW auto off`, `FLOW resume`, `--draft`) и таксономия кодов выхода `0..5`:**
+  - Секция `"auto"` в `.yah.json` (`stop_at`, `max_wall_time`, `step_timeout`, `max_diff_files`, `escalate_paths`) с multi-repo strictest merge (`off < accepted < draft-pr < finish`, min ненулевых `max_diff_files`, min положительных таймаутов, union `escalate_paths`), поддержкой в `ConfigSchema()` и `yah migrate`.
+  - Автономный цикл `build → ready → approve → review ↔ fix → recheck → accepted` (и гибридное завершение `draft-pr` / `finish` с автогенерацией `summary.md` в CLI, `--draft` в `internal/finish`, отключением `auto_merge` при `frontend` + `preview_command` и без авто-`cleanup`): асинхронная цепочка в Orca (`Planner` спит до `accepted`/паузы, `FLOW status` вычисляет `stalled`) и плоский цикл с `yah-<slug>.run.lock`, `step_timeout` и `idle_timeout` (`5m`) с kill группы процессов в headless CLI (`opencode`, `codex`, `claude`).
+  - Встроенные Circuit Breakers (`max_wall_time`, `max_steps`, `EditGuard` manual edits, `max_diff_files`, `escalate_paths`, `RepeatedRejection`, `Fixes >= 3`, изменение `.yah.json`, запрет `FLOW dismiss`, `[yah warn]` без `routine_checks`), детерминированный Go `DiffIntegrityPlugin` и отметка пройденных `routine_checks` на текущем SHA в `PromptDynamic` для `Reviewer`.
+  - Машиночитаемые коды выхода `0` (`OK`), `1` (`Error`), `2` (`NeedsHuman`), `3` (`BlockedOrLimit`), `4` (`SessionOccupied`), `5` (`BudgetExceeded`) с сохранением `42` (`ChatSelectionFailed`).
+
+### Изменено
+
+- **UX `yah install` / `yah sync`, автодетект проверок и слой хуков:**
+  - Интерактивный мастер `yah install` переведён на статический детектор `installer.DetectRoutineChecks` с поддержкой монореп глубины 2 (`apps/*`, `services/*`, `packages/*` и др.), учётом `timeout_seconds` (`180` для тяжёлых стеков вроде Rust/Gradle/Maven/.NET/Swift, `120` по умолчанию) и сохранением уже заданных `routine_checks` в `.yah.json`.
+  - В `guardrails` добавлен учёт `core.hooksPath` (`CoreHooksPath`, `HasManagedHooks`, `Install`): при активном внешнем `core.hooksPath` (например `.husky`) `yah` безопасно пропускает установку со статусом `skipped (core.hooksPath=<path>)` и предупреждением, не трогая `.git/hooks` и чужую папку.
+  - `yah install` выводит результаты установки git-хуков (`pre-commit`/`pre-push`) в человекочитаемом виде вместо сырого JSON, подсвечивает найденных кандидатов проектных `hooks` (`.husky`, `.pre-commit-config.yaml`, `lefthook`, `.claude/settings.json`, `.cursor/hooks.json`, `.opencode/plugins`, `openapi.yaml`, `buf.yaml`, `prisma/schema.prisma`), рекомендует `$project-init` в чате агента (и `yah doc ARCHITECTURE-TEMPLATE` при `embedded_docs: true`) и печатает итоговые подсказки строго после всех автокоммитов.
+  - В шаблоне `.agents/skills/project-init/SKILL.md` упоминания `install.sh` заменены на `yah install`.
+
 ## [0.3.0] - 2026-12-30
 
 ### Добавлено
@@ -106,7 +124,8 @@
   - GitFlow (`FLOW sync`, `FLOW finish`), role-aware bash git-гардрейлы, `EditGuard`, `FLOW dismiss`, `.worktreeinclude` и `yah dump` с маскированием секретов (`core.Redact`).
   - Интерактивный мастер `yah setup` и помощник по миграции `yah migrate`.
 
-[Unreleased]: https://github.com/avganka/yet-another-harness/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/avganka/yet-another-harness/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/avganka/yet-another-harness/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/avganka/yet-another-harness/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/avganka/yet-another-harness/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/avganka/yet-another-harness/releases/tag/v0.1.0

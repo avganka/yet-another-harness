@@ -937,3 +937,43 @@ func TestMigrationAddFieldsSuppressesAgentAnalyzeDuplicatesAndScansYahJSON(t *te
 		}
 	}
 }
+
+func TestDetectRoutineChecksMonorepoDepth2AndHeavyBuild(t *testing.T) {
+	dir := t.TempDir()
+	migrationFile(t, dir, "apps/web/package.json", `{"scripts":{"typecheck":"tsc --noEmit"}}`)
+	migrationFile(t, dir, "apps/web/pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+	migrationFile(t, dir, "services/api/Cargo.toml", "[package]\nname = \"api\"\n")
+	// Unsafe subdir name (space) must be skipped.
+	migrationFile(t, dir, "apps/bad dir/package.json", `{"scripts":{"test":"vitest"}}`)
+
+	got := DetectRoutineChecks(dir)
+	if !got.HeavyBuild || got.TimeoutSeconds != 180 {
+		t.Fatalf("expected HeavyBuild=true and TimeoutSeconds=180, got %+v", got)
+	}
+	want := []string{
+		"(cd apps/web && pnpm run typecheck)",
+		"(cd services/api && cargo check)",
+		"(cd services/api && cargo test)",
+	}
+	if !slices.Equal(got.Checks, want) {
+		t.Fatalf("got checks %v, want %v", got.Checks, want)
+	}
+}
+
+func TestDetectHookCandidates(t *testing.T) {
+	dir := t.TempDir()
+	migrationFile(t, dir, ".husky/pre-commit", "#!/bin/sh\nnpm test\n")
+	migrationFile(t, dir, "buf.yaml", "version: v1\n")
+
+	cands := DetectHookCandidates(dir)
+	if len(cands) != 2 {
+		t.Fatalf("expected 2 hook candidates, got %+v", cands)
+	}
+	var sources []string
+	for _, c := range cands {
+		sources = append(sources, c.Source)
+	}
+	if !slices.Contains(sources, ".husky/pre-commit") || !slices.Contains(sources, "buf.yaml") {
+		t.Fatalf("unexpected hook candidate sources: %v", sources)
+	}
+}

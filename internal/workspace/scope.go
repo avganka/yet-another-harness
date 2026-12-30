@@ -47,10 +47,13 @@ func (s *WorkspaceRepoScope) Targets(state *core.FlowState, endMap map[string]st
 			endSHA = state.ReposEnd[name]
 		}
 		var fallbackChecks []string
+		var kind, previewCmd string
 		fallbackTimeout := 120
 		mainPath := rs.MainPath
 		if entry, ok := s.cfg.Repos[name]; ok {
 			fallbackChecks = entry.RoutineChecks
+			kind = entry.Kind
+			previewCmd = entry.PreviewCommand
 			if entry.TimeoutSeconds > 0 {
 				fallbackTimeout = entry.TimeoutSeconds
 			}
@@ -67,6 +70,8 @@ func (s *WorkspaceRepoScope) Targets(state *core.FlowState, endMap map[string]st
 			DefaultBranch:   rs.DefaultBranch,
 			TargetBranch:    rs.TargetBranch,
 			WorkType:        rs.WorkType,
+			Kind:            kind,
+			PreviewCommand:  previewCmd,
 			MainPath:        mainPath,
 			IsWorkspaceRoot: name == WorkspaceRepoName,
 			FallbackChecks:  fallbackChecks,

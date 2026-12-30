@@ -26,7 +26,22 @@ type DismissedIssue struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// FlowState persists the locked feature state machine in .git/orca-<slug>.json.
+// AutoState persists Delivery Autopilot runtime state inside FlowState.
+type AutoState struct {
+	Active             bool     `json:"active"`
+	StopAt             string   `json:"stop_at,omitempty"`
+	StartedAt          int64    `json:"started_at,omitempty"`
+	StepStartedAt      int64    `json:"step_started_at,omitempty"`
+	MaxWallSeconds     int      `json:"max_wall_seconds,omitempty"`
+	StepTimeoutSeconds int      `json:"step_timeout_seconds,omitempty"`
+	MaxSteps           int      `json:"max_steps,omitempty"`
+	Steps              int      `json:"steps,omitempty"`
+	PausedReason       string   `json:"paused_reason,omitempty"`
+	PausedDetail       string   `json:"paused_detail,omitempty"`
+	EscalateMatches    []string `json:"escalate_matches,omitempty"`
+}
+
+// FlowState persists the locked feature state machine in .git/yah-<slug>.json.
 type FlowState struct {
 	TargetBranch string            `json:"target_branch,omitempty"`
 	WorkType     string            `json:"work_type,omitempty"`
@@ -36,34 +51,39 @@ type FlowState struct {
 	ReviewBase   string            `json:"review_base,omitempty"`
 	PRURLs       map[string]string `json:"pr_urls,omitempty"`
 
-	Stage                 string               `json:"stage,omitempty"`
-	Ticket                string               `json:"ticket,omitempty"`
-	Packs                 []string             `json:"packs,omitempty"`
-	Fixes                 int                  `json:"fixes,omitempty"`
-	Fallbacks             int                  `json:"fallbacks,omitempty"`
-	Spec                  string               `json:"spec,omitempty"`
-	Rev                   string               `json:"rev,omitempty"`
-	End                   string               `json:"end,omitempty"`
-	PrevEnd               string               `json:"prev_end,omitempty"`
-	Implementation        string               `json:"implementation,omitempty"`
-	Approved              string               `json:"approved,omitempty"`
-	Report                string               `json:"report,omitempty"`
-	ReviewedSpec          string               `json:"reviewed_spec,omitempty"`
-	Planner               string               `json:"planner,omitempty"`
-	Token                 string               `json:"token,omitempty"`
-	ZoneDigests           map[string]string    `json:"zone_digests,omitempty"`
-	SnapshotTrees         map[string]string    `json:"snapshot_trees,omitempty"`
-	ManualEdits           []string             `json:"manual_edits,omitempty"`
-	SyncBaseEnd           string               `json:"sync_base_end,omitempty"`
-	SyncBaseRepos         map[string]string    `json:"sync_base_repos,omitempty"`
-	LastReviewIssues      []string             `json:"last_review_issues,omitempty"`
-	DismissedReviewIssues []DismissedIssue     `json:"dismissed_review_issues,omitempty"`
-	RepeatedRejection     bool                 `json:"repeated_rejection,omitempty"`
-	Repos                 map[string]RepoState `json:"repos,omitempty"`
-	ReposEnd              map[string]string    `json:"repos_end,omitempty"`
-	PrevReposEnd          map[string]string    `json:"prev_repos_end,omitempty"`
-	ReadonlyHeads         map[string]string    `json:"readonly_heads,omitempty"`
-	Merged                map[string]any       `json:"merged,omitempty"`
+	Stage                   string               `json:"stage,omitempty"`
+	Ticket                  string               `json:"ticket,omitempty"`
+	Packs                   []string             `json:"packs,omitempty"`
+	Fixes                   int                  `json:"fixes,omitempty"`
+	Fallbacks               int                  `json:"fallbacks,omitempty"`
+	Spec                    string               `json:"spec,omitempty"`
+	Rev                     string               `json:"rev,omitempty"`
+	End                     string               `json:"end,omitempty"`
+	PrevEnd                 string               `json:"prev_end,omitempty"`
+	Implementation          string               `json:"implementation,omitempty"`
+	Approved                string               `json:"approved,omitempty"`
+	Report                  string               `json:"report,omitempty"`
+	ReviewedSpec            string               `json:"reviewed_spec,omitempty"`
+	Planner                 string               `json:"planner,omitempty"`
+	Token                   string               `json:"token,omitempty"`
+	ZoneDigests             map[string]string    `json:"zone_digests,omitempty"`
+	SnapshotTrees           map[string]string    `json:"snapshot_trees,omitempty"`
+	ManualEdits             []string             `json:"manual_edits,omitempty"`
+	SyncBaseEnd             string               `json:"sync_base_end,omitempty"`
+	SyncBaseRepos           map[string]string    `json:"sync_base_repos,omitempty"`
+	LastReviewIssues        []string             `json:"last_review_issues,omitempty"`
+	DismissedReviewIssues   []DismissedIssue     `json:"dismissed_review_issues,omitempty"`
+	RepeatedRejection       bool                 `json:"repeated_rejection,omitempty"`
+	DiffIntegrityFlags      []string             `json:"diff_integrity_flags,omitempty"`
+	YahConfigChanged        bool                 `json:"yah_config_changed,omitempty"`
+	RoutineChecksPassedEnd  string               `json:"routine_checks_passed_end,omitempty"`
+	RoutineChecksConfigured bool                 `json:"routine_checks_configured,omitempty"`
+	Auto                    *AutoState           `json:"auto,omitempty"`
+	Repos                   map[string]RepoState `json:"repos,omitempty"`
+	ReposEnd                map[string]string    `json:"repos_end,omitempty"`
+	PrevReposEnd            map[string]string    `json:"prev_repos_end,omitempty"`
+	ReadonlyHeads           map[string]string    `json:"readonly_heads,omitempty"`
+	Merged                  map[string]any       `json:"merged,omitempty"`
 }
 
 // EffectiveStage returns "new" when Stage is empty.
@@ -123,6 +143,15 @@ func (s *FileStateStore) StatePath(ctx context.Context, root, slug string) (stri
 		return "", err
 	}
 	return filepath.Join(gitDir, fmt.Sprintf("yah-%s.json", slug)), nil
+}
+
+// RunLockPath returns the advisory run lock path used by headless CLI autopilot.
+func (s *FileStateStore) RunLockPath(ctx context.Context, root, slug string) (string, error) {
+	gitDir, err := s.Git.Run(ctx, root, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(gitDir, fmt.Sprintf("yah-%s.run.lock", slug)), nil
 }
 
 func (s *FileStateStore) Load(path string) (FlowState, error) {

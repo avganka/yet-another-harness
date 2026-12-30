@@ -71,11 +71,20 @@ func planTarget(ctx context.Context, h *core.Context, dir, branch string, g core
 	return "", "", fmt.Errorf("Локальная ветка %s и %s/%s разошлись. Синхронизируй %s перед FLOW finish-plan.", branch, remote, branch, branch)
 }
 
-func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.FlowState, p map[string]any) error {
+func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.FlowState, p map[string]any, opts PlanOptions) error {
 	g := h.Config.EffectiveGit()
+	if opts.DraftOnly && g.FinishMode != "pr" {
+		return fmt.Errorf("--draft допустим только при git.finish_mode = \"pr\" (сейчас %q)", g.FinishMode)
+	}
 	p["finish_mode"] = g.FinishMode
 	p["sync_strategy"] = g.SyncStrategy
 	p["commit_artifacts"] = g.ShouldCommitArtifacts(g.FinishMode) || (h.Scope.IsWorkspace() && g.CommitArtifacts == "local-only")
+	if opts.DraftOnly {
+		p["draft_only"] = true
+	}
+	if opts.DisableAutoMerge {
+		p["auto_merge_disabled"] = true
+	}
 	title := slug
 	if data, err := os.ReadFile(filepath.Join(h.Root, "docs", "features", slug, "summary.md")); err == nil {
 		if first := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(string(data), "\n", 2)[0], "#")); first != "" {
@@ -141,6 +150,13 @@ func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.Fl
 			return nil
 		}
 		pr := c.EffectivePR()
+		if opts.DraftOnly {
+			pr.Draft = true
+			pr.AutoMerge = false
+		}
+		if opts.DisableAutoMerge {
+			pr.AutoMerge = false
+		}
 		item := publication{
 			Name: name, Dir: r["worktree"].(string), Remote: c.Remote,
 			Branch: branch, Target: target, Title: message(pr.TitleTemplate, "[{ticket}] {title}"), PR: pr,

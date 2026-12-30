@@ -326,3 +326,67 @@ func TestPerRoleHooks(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardrailsRespectsCoreHooksPath(t *testing.T) {
+	dir, git := initTestRepo(t, "main")
+	ctx := context.Background()
+
+	huskyDir := filepath.Join(dir, ".husky")
+	if err := os.MkdirAll(huskyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "config", "core.hooksPath", ".husky"); err != nil {
+		t.Fatal(err)
+	}
+	if got := CoreHooksPath(ctx, git, dir); got != ".husky" {
+		t.Fatalf("CoreHooksPath(git) = %q, want .husky", got)
+	}
+	if got := CoreHooksPath(ctx, nil, dir); got != ".husky" {
+		t.Fatalf("CoreHooksPath(nil) = %q, want .husky", got)
+	}
+
+	// Even if .git/hooks has a stale managed hook, HasManagedHooks must follow core.hooksPath.
+	staleHook := filepath.Join(dir, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(staleHook, []byte("#!/usr/bin/env bash\n"+ManagedHookMarker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if HasManagedHooks(ctx, git, dir) {
+		t.Fatalf("HasManagedHooks must be false when core.hooksPath points to .husky without managed hooks")
+	}
+
+	res, err := Install(ctx, git, dir, nil)
+	if err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	wantSkip := "skipped (core.hooksPath=.husky)"
+	if res["pre-commit"] != wantSkip || res["pre-push"] != wantSkip {
+		t.Fatalf("unexpected Install result with core.hooksPath: %v", res)
+	}
+	for _, p := range []string{
+		filepath.Join(huskyDir, "pre-commit"),
+		filepath.Join(huskyDir, "pre-push"),
+		filepath.Join(dir, ".git", "hooks", "pre-push"),
+	} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s not to be created", p)
+		}
+	}
+
+	// Explicit default .git/hooks is ignored by CoreHooksPath and allows Install.
+	if _, err := git.Run(ctx, dir, "config", "core.hooksPath", ".git/hooks"); err != nil {
+		t.Fatal(err)
+	}
+	if got := CoreHooksPath(ctx, git, dir); got != "" {
+		t.Fatalf("CoreHooksPath(.git/hooks) = %q, want empty", got)
+	}
+	res, err = Install(ctx, git, dir, nil)
+	if err != nil {
+		t.Fatalf("Install with default .git/hooks failed: %v", err)
+	}
+	if res["pre-commit"] != "installed" || res["pre-push"] != "installed" {
+		t.Fatalf("expected installed, got %v", res)
+	}
+	if !HasManagedHooks(ctx, git, dir) {
+		t.Fatalf("expected HasManagedHooks=true after install")
+	}
+}

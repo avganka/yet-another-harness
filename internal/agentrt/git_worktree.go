@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"yah/internal/core"
@@ -348,16 +350,134 @@ func writePromptArtifact(ctx context.Context, git core.GitRunner, root, slug, ro
 type CommandExecFunc func(ctx context.Context, dir, bin string, args []string, stdin string) (stdout, stderr string, err error)
 
 func defaultCommandExec(ctx context.Context, dir, bin string, args []string, stdin string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, bin, args...)
+	return execWithTimeouts(ctx, dir, bin, args, stdin, 0, 0)
+}
+
+type syncBuffer struct {
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	lastActivity *atomic.Int64
+}
+
+func (w *syncBuffer) Write(p []byte) (int, error) {
+	if len(p) > 0 && w.lastActivity != nil {
+		w.lastActivity.Store(time.Now().UnixNano())
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+func (w *syncBuffer) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func runAgentCommand(
+	ctx context.Context,
+	customExec CommandExecFunc,
+	dir, bin string,
+	args []string,
+	stdin string,
+	stepTimeout, idleTimeout time.Duration,
+) (string, string, error) {
+	if customExec != nil {
+		runCtx := ctx
+		var cancel context.CancelFunc
+		if stepTimeout > 0 {
+			runCtx, cancel = context.WithTimeout(ctx, stepTimeout)
+			defer cancel()
+		}
+		out, errOut, err := customExec(runCtx, dir, bin, args, stdin)
+		if err != nil && stepTimeout > 0 && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return out, errOut, core.ErrStepTimeout
+		}
+		return out, errOut, err
+	}
+	return execWithTimeouts(ctx, dir, bin, args, stdin, stepTimeout, idleTimeout)
+}
+
+func execWithTimeouts(
+	ctx context.Context,
+	dir, bin string,
+	args []string,
+	stdin string,
+	stepTimeout, idleTimeout time.Duration,
+) (string, string, error) {
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
+	setProcessGroup(cmd)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	err := cmd.Run()
-	return outBuf.String(), errBuf.String(), err
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
+	outBuf := &syncBuffer{lastActivity: &lastActivity}
+	errBuf := &syncBuffer{lastActivity: &lastActivity}
+	cmd.Stdout = io.Writer(outBuf)
+	cmd.Stderr = io.Writer(errBuf)
+
+	if err := cmd.Start(); err != nil {
+		return "", "", err
+	}
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- cmd.Wait()
+	}()
+
+	var stepCh <-chan time.Time
+	var stepTimer *time.Timer
+	if stepTimeout > 0 {
+		stepTimer = time.NewTimer(stepTimeout)
+		defer stepTimer.Stop()
+		stepCh = stepTimer.C
+	}
+
+	var idleCh <-chan time.Time
+	var idleTicker *time.Ticker
+	if idleTimeout > 0 {
+		interval := idleTimeout / 4
+		if interval > time.Second {
+			interval = time.Second
+		}
+		if interval < 10*time.Millisecond {
+			interval = 10 * time.Millisecond
+		}
+		idleTicker = time.NewTicker(interval)
+		defer idleTicker.Stop()
+		idleCh = idleTicker.C
+	}
+
+	waitAfterKill := func() {
+		select {
+		case <-doneCh:
+		case <-time.After(2 * time.Second):
+		}
+	}
+
+	for {
+		select {
+		case err := <-doneCh:
+			return outBuf.String(), errBuf.String(), err
+		case <-ctx.Done():
+			killProcessGroup(cmd)
+			waitAfterKill()
+			return outBuf.String(), errBuf.String(), ctx.Err()
+		case <-stepCh:
+			killProcessGroup(cmd)
+			waitAfterKill()
+			return outBuf.String(), errBuf.String(), core.ErrStepTimeout
+		case <-idleCh:
+			last := time.Unix(0, lastActivity.Load())
+			if time.Since(last) >= idleTimeout {
+				killProcessGroup(cmd)
+				waitAfterKill()
+				return outBuf.String(), errBuf.String(), core.ErrIdleTimeout
+			}
+		}
+	}
 }
 
 // extractJSONSessionID scans single JSON object or JSONL lines for a session/thread ID.
