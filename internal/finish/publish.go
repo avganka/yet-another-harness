@@ -251,6 +251,7 @@ func publish(ctx context.Context, h *core.Context, slug string, plan map[string]
 	items := plan["publish"].([]publication)
 	result := map[string]any{"finish_mode": plan["finish_mode"], "branch": plan["branch"], "source": plan["source"]}
 	result["target_branch"] = plan["target_branch"]
+	result["commit_artifacts"] = plan["commit_artifacts"]
 	if hints, ok := plan["backport_hints"]; ok {
 		result["backport_hints"] = hints
 	}

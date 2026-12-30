@@ -184,6 +184,81 @@ func (g GitConfig) ActiveBranches(ctx context.Context, git GitRunner, root strin
 	return out, nil
 }
 
+// MergedBranches inspects active glob-patterned project branches (into == "") with merge_to
+// and reports which targets each branch is already merged into.
+func (g GitConfig) MergedBranches(ctx context.Context, git GitRunner, root string, active map[string][]string) (map[string]map[string][]string, error) {
+	merged := map[string]map[string][]string{}
+	if git == nil || root == "" {
+		return merged, nil
+	}
+	remote := g.Normalized().Remote
+	resolveSHA := func(branch string) (string, bool) {
+		ref := ResolveTargetRef(ctx, git, root, branch, remote)
+		sha, err := git.Run(ctx, root, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+		if err != nil || strings.TrimSpace(sha) == "" {
+			return "", false
+		}
+		return strings.TrimSpace(sha), true
+	}
+	for k, b := range g.Branches {
+		if b.Into != "" || len(b.MergeTo) == 0 || !strings.ContainsAny(b.Name(k), "*?") {
+			continue
+		}
+		for _, br := range active[k] {
+			brSHA, ok := resolveSHA(br)
+			if !ok {
+				continue
+			}
+			var targets []string
+			for _, dstKey := range b.MergeTo {
+				dstRole, exists := g.Branches[dstKey]
+				if !exists {
+					continue
+				}
+				dstName := dstRole.Name(dstKey)
+				dstSHA, ok := resolveSHA(dstName)
+				if !ok {
+					continue
+				}
+				if brSHA != dstSHA {
+					if _, err := git.Run(ctx, root, "merge-base", "--is-ancestor", "--end-of-options", brSHA, dstSHA); err == nil {
+						targets = append(targets, dstName)
+					}
+					continue
+				}
+				if dstRole.Tags != "" && branchHasMatchingTag(ctx, git, root, brSHA, br, dstRole.Tags) {
+					targets = append(targets, dstName)
+				}
+			}
+			if len(targets) > 0 {
+				if merged[k] == nil {
+					merged[k] = map[string][]string{}
+				}
+				merged[k][br] = targets
+			}
+		}
+	}
+	return merged, nil
+}
+
+func branchHasMatchingTag(ctx context.Context, git GitRunner, root, sha, branch, tagPattern string) bool {
+	out, err := git.Run(ctx, root, "tag", "--points-at", sha, "--list", tagPattern)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return false
+	}
+	lastSeg := branch
+	if idx := strings.LastIndex(branch, "/"); idx >= 0 {
+		lastSeg = branch[idx+1:]
+	}
+	wantNorm := strings.TrimPrefix(lastSeg, "v")
+	for _, tag := range strings.Fields(out) {
+		if tag == lastSeg || strings.TrimPrefix(tag, "v") == wantNorm {
+			return true
+		}
+	}
+	return false
+}
+
 func (g GitConfig) PushRule(branch string) string {
 	rule := ""
 	for k, b := range g.Branches {

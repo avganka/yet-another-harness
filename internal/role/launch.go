@@ -327,7 +327,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 			}
 		}
 		switch res.Delivery {
-		case "sent", "submitted", "delivered", "queued", "completed", "printed":
+		case "sent", "submitted", "delivered", "queued", "completed", "printed", "journaled":
 			return payload, nil
 		default:
 			return nil, errors.New("Проверь первое сообщение в чате. Не отправляй повторно автоматически.")
@@ -516,7 +516,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 		}
 	}
 	switch status {
-	case "sent", "submitted", "delivered", "queued":
+	case "sent", "submitted", "delivered", "queued", "journaled":
 		return payload, nil
 	default:
 		return nil, errors.New("Проверь первое сообщение в чате. Не отправляй повторно автоматически.")

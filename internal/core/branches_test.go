@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -36,5 +37,54 @@ func TestBranchGraph(t *testing.T) {
 				t.Fatal("duplicate template")
 			}
 		}
+	}
+}
+
+func TestMergedBranches(t *testing.T) {
+	ctx := t.Context()
+	git := NewExecGitRunner()
+	dir := t.TempDir()
+	run := func(args ...string) string {
+		out, err := git.Run(ctx, dir, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	run("init", "-b", "master")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "Test")
+	run("commit", "--allow-empty", "-m", "init")
+
+	// Create release/v0.3.0, add a commit, merge into master, and tag v0.3.0.
+	run("checkout", "-b", "release/v0.3.0")
+	run("commit", "--allow-empty", "-m", "release prep")
+	run("checkout", "master")
+	run("merge", "--no-ff", "release/v0.3.0", "-m", "merge v0.3.0")
+	run("tag", "v0.3.0")
+
+	// Create a fresh release/v0.4.0 at master (0 commits, no v0.4.0 tag).
+	run("branch", "release/v0.4.0", "master")
+
+	g := GitConfig{
+		DefaultBranch: "master",
+		Branches: map[string]BranchConfig{
+			"master":  {Tags: "v*"},
+			"release": {Branch: "release/v*", From: "master", MergeTo: []string{"master"}},
+		},
+	}
+	active, err := g.ActiveBranches(ctx, git, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, err := g.MergedBranches(ctx, git, dir, active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(merged["release"]["release/v0.3.0"], []string{"master"}) {
+		t.Fatalf("expected release/v0.3.0 merged into master, got %+v", merged)
+	}
+	if len(merged["release"]["release/v0.4.0"]) != 0 {
+		t.Fatalf("fresh release/v0.4.0 must not be marked merged: %+v", merged)
 	}
 }

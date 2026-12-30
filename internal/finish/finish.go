@@ -1015,7 +1015,15 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 			return nil, errors.New("Коммит слияния не найден в основной ветке.")
 		}
 	}
-	if err := checkClean(ctx, git, root); err != nil {
+	commitArtifacts := true
+	if v, ok := state.Merged["commit_artifacts"].(bool); ok {
+		commitArtifacts = v
+	}
+	var untrackedArtifacts []string
+	if !commitArtifacts {
+		untrackedArtifacts = findUntrackedFeatureArtifacts(ctx, git, root, slug)
+	}
+	if err := checkClean(ctx, git, root, excludeLiteralArgsFromList(untrackedArtifacts)...); err != nil {
 		return nil, err
 	}
 	var wtInfo core.WorktreeInfo
@@ -1069,6 +1077,9 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 	if len(remaining) > 0 {
 		return nil, fmt.Errorf("В worktree есть игнорируемые файлы (%s). Сохрани их перед удалением. Слияние уже выполнено.", remaining[0])
 	}
+	if err := removeUntrackedFeatureArtifacts(root, slug, untrackedArtifacts); err != nil {
+		return nil, err
+	}
 
 	// git branch -d checks main checkout's HEAD, which may differ from targetBranch.
 	canDeleteBranch := !prOpen && mergeStrategy != "squash"
@@ -1103,6 +1114,56 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 	ev.Result = res
 	_ = hctx.Hooks.EmitAfterCleanup(ctx, hctx, ev)
 	return res, nil
+}
+
+func findUntrackedFeatureArtifacts(ctx context.Context, git core.GitRunner, root, slug string) []string {
+	var out []string
+	for _, name := range []string{"analysis", "spec", "implementation", "review", "summary"} {
+		rel := filepath.ToSlash(filepath.Join("docs", "features", slug, name+".md"))
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if tracked, err := git.Run(ctx, root, "ls-files", "--", rel); err != nil || strings.TrimSpace(tracked) != "" {
+			continue
+		}
+		if staged, err := git.Run(ctx, root, "diff", "--cached", "--name-only", "--", rel); err != nil || strings.TrimSpace(staged) != "" {
+			continue
+		}
+		out = append(out, rel)
+	}
+	return out
+}
+
+func excludeLiteralArgsFromList(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = ":(exclude,literal)" + p
+	}
+	return out
+}
+
+func removeUntrackedFeatureArtifacts(root, slug string, rels []string) error {
+	if len(rels) == 0 {
+		return nil
+	}
+	for _, rel := range rels {
+		if err := os.Remove(filepath.Join(root, filepath.FromSlash(rel))); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	for _, dirRel := range []string{
+		filepath.Join("docs", "features", slug),
+		filepath.Join("docs", "features"),
+		"docs",
+	} {
+		_ = os.Remove(filepath.Join(root, dirRel))
+	}
+	return nil
 }
 
 func resolveClean(p string) string {

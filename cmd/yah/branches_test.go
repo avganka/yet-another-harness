@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,5 +137,52 @@ func TestReleaseWorktreeCLI(t *testing.T) {
 		if err := infoGit(ctx, []string{helpFlag}); err != nil {
 			t.Fatalf("infoGit %s failed: %v", helpFlag, err)
 		}
+	}
+
+	// Verify infoGit text and --json output for merged vs fresh release branches.
+	run("checkout", "master")
+	run("checkout", "-b", "release/v0.9.0")
+	run("commit", "--allow-empty", "-m", "v0.9.0 prep")
+	run("checkout", "master")
+	run("merge", "--no-ff", "release/v0.9.0", "-m", "merge v0.9.0")
+	run("branch", "release/v1.0.0", "master")
+
+	captureInfoGit := func(args ...string) string {
+		old := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		callErr := infoGit(ctx, args)
+		_ = w.Close()
+		os.Stdout = old
+		out, _ := io.ReadAll(r)
+		_ = r.Close()
+		if callErr != nil {
+			t.Fatal(callErr)
+		}
+		return string(out)
+	}
+	textOut := captureInfoGit()
+	if !strings.Contains(textOut, "release/v0.9.0 (уже в master)") || strings.Contains(textOut, "release/v1.0.0 (уже в") {
+		t.Fatalf("unexpected infoGit text output:\n%s", textOut)
+	}
+	jsonOut := captureInfoGit("--json")
+	var parsed struct {
+		Active map[string][]string            `json:"active"`
+		Merged map[string]map[string][]string `json:"merged"`
+	}
+	if err := json.Unmarshal([]byte(jsonOut), &parsed); err != nil {
+		t.Fatalf("invalid infoGit json: %v\n%s", err, jsonOut)
+	}
+	if len(parsed.Merged["release"]["release/v0.9.0"]) != 1 || parsed.Merged["release"]["release/v0.9.0"][0] != "master" {
+		t.Fatalf("expected release/v0.9.0 in merged json, got %+v", parsed.Merged)
+	}
+	if len(parsed.Merged["release"]["release/v1.0.0"]) != 0 {
+		t.Fatalf("fresh release/v1.0.0 must not be in merged json, got %+v", parsed.Merged)
+	}
+	if !strings.Contains(strings.Join(parsed.Active["release"], ","), "release/v0.9.0") {
+		t.Fatalf("active field must preserve plain branch names, got %+v", parsed.Active)
 	}
 }

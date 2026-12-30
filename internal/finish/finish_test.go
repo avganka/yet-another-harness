@@ -550,3 +550,40 @@ func TestRemoteOnlyTargetAndUnrelatedMainCheckoutCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestCleanupUntrackedFeatureArtifactsWhenCommitArtifactsFalse(t *testing.T) {
+	ctx := t.Context()
+	mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+	h.Runtime = agentrt.NewManualRuntime(h.Git)
+	h.Config.Git = &core.GitConfig{CommitArtifacts: "never"}
+	plan, err := finish.Plan(ctx, h, "demo", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := finish.Fingerprint(plan)
+	res, err := finish.Merge(ctx, h, "demo", s, fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitSHA, _ := res["commit"].(string)
+	s.Stage = "merged"
+	s.Merged = res
+
+	// Any stray untracked file (even inside docs/features/<slug>/) must still block Cleanup.
+	stray := filepath.Join(wtDir, "docs", "features", "demo", "stray.md")
+	if err := os.WriteFile(stray, []byte("stray\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+		t.Fatal("expected Cleanup to reject stray untracked file inside docs/features/demo")
+	}
+	_ = os.Remove(stray)
+
+	// With only the 5 known untracked artifacts remaining, Cleanup must succeed and remove them.
+	if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+		t.Fatalf("Cleanup with 5 untracked artifacts failed: %v", err)
+	}
+	if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+		t.Fatalf("expected feature/demo ref deleted, got %q", refs)
+	}
+}

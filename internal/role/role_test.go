@@ -2,6 +2,9 @@ package role
 
 import (
 	"context"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -130,4 +133,93 @@ func TestNextArchiveTitleIncrements(t *testing.T) {
 		t.Fatalf("got %q, want fallback-1", got)
 	}
 	_ = context.Background()
+}
+
+type fakeJournaledRuntime struct {
+	core.Runtime
+	wt core.WorktreeInfo
+}
+
+func (f *fakeJournaledRuntime) Name() string { return "orca" }
+func (f *fakeJournaledRuntime) Capabilities() core.Capabilities {
+	return core.Capabilities{InteractiveChats: true, ManagedWorktrees: true}
+}
+func (f *fakeJournaledRuntime) PrepareWorktree(_ context.Context, _ core.WorktreeRequest) (core.WorktreeInfo, error) {
+	return f.wt, nil
+}
+func (f *fakeJournaledRuntime) DispatchRole(_ context.Context, _ *core.Context, _ core.DispatchRequest, _ func(bool) (string, error)) (core.DispatchResult, error) {
+	return core.DispatchResult{SessionID: "sess-1", Delivery: "journaled"}, nil
+}
+
+type fakeJournaledOrca struct {
+	core.OrcaClient
+	wt core.WorktreeInfo
+}
+
+func (f *fakeJournaledOrca) JSON(_ context.Context, _ string, args ...string) (map[string]any, error) {
+	if len(args) > 0 && args[0] == "worktree" {
+		wtObj := map[string]any{"id": f.wt.ID, "repoId": "repo1", "path": f.wt.Path, "branch": f.wt.Branch, "head": f.wt.Head}
+		if len(args) > 1 && args[1] == "list" {
+			return map[string]any{"worktrees": []any{wtObj}}, nil
+		}
+		return map[string]any{"worktree": wtObj}, nil
+	}
+	if len(args) >= 2 && args[0] == "agent" && args[1] == "list" {
+		return map[string]any{
+			"agents": []any{
+				map[string]any{"title": "Planner · demo", "kind": "chat", "agent": "codex", "orcaSessionId": "s1", "worktreeId": f.wt.ID},
+			},
+		}, nil
+	}
+	if len(args) >= 2 && args[0] == "agent" && args[1] == "send" {
+		return map[string]any{"delivery": "journaled"}, nil
+	}
+	return map[string]any{}, nil
+}
+func (f *fakeJournaledOrca) Send(_ context.Context, _ string, _ ...string) error { return nil }
+
+func TestLaunchAcceptsJournaledDelivery(t *testing.T) {
+	ctx := t.Context()
+	git := core.NewExecGitRunner()
+	dir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+		{"commit", "--allow-empty", "-m", "init"},
+		{"checkout", "-b", "feature/demo"},
+	} {
+		if _, err := git.Run(ctx, dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head, _ := git.Run(ctx, dir, "rev-parse", "HEAD")
+	wt := core.WorktreeInfo{ID: "wt1", Path: dir, Branch: "feature/demo", Head: head}
+
+	// 1. Runtime.DispatchRole path
+	hRT := core.NewContext(dir, git, nil, core.NewSingleRepoScope(dir, "main"), core.NewFileStateStore(git), core.DefaultGateConfig())
+	hRT.Runtime = &fakeJournaledRuntime{wt: wt}
+	hRT.Stdout = io.Discard
+	resRT, err := Launch(ctx, hRT, LaunchOptions{Role: "planner", Slug: "demo", Task: "brief"})
+	if err != nil {
+		t.Fatalf("Runtime path rejected journaled delivery: %v", err)
+	}
+	if resRT["session"] != "sess-1" {
+		t.Fatalf("unexpected result: %+v", resRT)
+	}
+
+	// 2. Direct OrcaClient path
+	_ = os.MkdirAll(filepath.Join(dir, "docs"), 0o755)
+	hOrca := core.NewContext(dir, git, &fakeJournaledOrca{wt: wt}, core.NewSingleRepoScope(dir, "main"), core.NewFileStateStore(git), core.DefaultGateConfig())
+	hOrca.Stdout = io.Discard
+	resOrca, err := Launch(ctx, hOrca, LaunchOptions{Role: "planner", Slug: "demo", Task: "brief"})
+	if err != nil {
+		t.Fatalf("OrcaClient path rejected journaled delivery: %v", err)
+	}
+	if resOrca["session"] != "s1" {
+		t.Fatalf("unexpected orca result: %+v", resOrca)
+	}
 }
