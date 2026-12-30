@@ -1861,19 +1861,24 @@ func cmdSync(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
 		fmt.Print(`Использование: yah sync [путь-к-проекту] [флаги]
 
-Синхронизирует файлы и установленные хуки харнесса в проекте (или multi-repo workspace) с текущей версией yah.
+Синхронизирует файлы, конфигурацию и установленные хуки харнесса в проекте (или multi-repo workspace) с текущей версией yah.
 Multi-repo режим и наличие хуков определяются автоматически.
 
 Флаги:
+  -y, --yes                         Пропустить интерактивный мастер обновления конфигурации
   --dry-run                         Показать план изменений без записи
   --no-commit                       Не создавать автоматический коммит
 `)
 		return nil
 	}
-	var opts installer.SyncOptions
+	opts := installer.SyncOptions{
+		SkipHints: true,
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
+		case "-y", "--yes":
+			opts.Yes = true
 		case "--dry-run":
 			opts.DryRun = true
 		case "--no-commit":
@@ -1888,7 +1893,31 @@ Multi-repo режим и наличие хуков определяются ав
 			opts.Target = arg
 		}
 	}
-	return installer.Sync(ctx, core.NewExecGitRunner(), opts)
+	git := core.NewExecGitRunner()
+	rep, err := installer.SyncWithReport(ctx, git, opts)
+	if err != nil {
+		return err
+	}
+	if !opts.DryRun && !opts.Yes && interactiveTerminal() && len(rep.PendingSteps) > 0 {
+		upRep, err := wizard.RunSyncUpgrade(ctx, wizard.SyncUpgradeOptions{
+			Target: rep.Target,
+			Git:    git,
+		})
+		if err != nil {
+			return err
+		}
+		if len(upRep.RootTouched) > 0 {
+			installer.CommitSyncFiles(ctx, git, rep.Target, opts.NoCommit, "chore(harness): upgrade .yah.json config", os.Stdout, os.Stderr, upRep.RootTouched)
+		}
+		rep.PendingSteps = nil
+		rep.SkippedSteps = upRep.SkippedSteps
+		rep.EmbeddedCleanupCmd = upRep.EmbeddedCleanupCmd
+		rep.ServiceGitReminders = append(rep.ServiceGitReminders, upRep.ServiceGitReminders...)
+		rep.Hints = append(rep.Hints, upRep.Hints...)
+		rep.Warnings = append(rep.Warnings, upRep.Warnings...)
+	}
+	installer.PrintSyncSummary(ctx, git, rep, os.Stdout)
+	return nil
 }
 
 func cmdUpdate(ctx context.Context, args []string) error {

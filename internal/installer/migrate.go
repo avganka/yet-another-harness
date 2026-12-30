@@ -539,6 +539,14 @@ func (r *migrationReport) configChange() (configEdit, error) {
 		}
 		sort.Strings(r.AutoFields)
 	}
+	if !r.ConfigOnly && !present["config_version"] {
+		if b, merr := marshalJSONNoEscape(core.CurrentConfigVersion); merr == nil {
+			additions["config_version"] = json.RawMessage(b)
+			present["config_version"] = true
+			r.AutoFields = append(r.AutoFields, "config_version")
+			sort.Strings(r.AutoFields)
+		}
+	}
 
 	if hasLegacySource || len(additions) > 0 || gitModifiedExisting {
 		if dst == "" {
@@ -752,6 +760,9 @@ func compatible(key string, raw json.RawMessage) bool {
 			}
 		}
 		return true
+	case "config_version":
+		var ver int
+		return json.Unmarshal(raw, &ver) == nil && ver >= 0
 	case "embedded_docs":
 		var b bool
 		return json.Unmarshal(raw, &b) == nil

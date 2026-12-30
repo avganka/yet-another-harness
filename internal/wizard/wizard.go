@@ -515,12 +515,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 			return nil, err
 		}
 		if ticket {
-			plan.Git["ticket_pattern"] = "[A-Z]+-[0-9]+"
-
-			plan.Git["require_ticket_in_branch"] = true
-			plan.Git["require_ticket_in_commit"] = true
-			plan.Git["artifacts_commit_message"] = "docs: [{ticket}] record {slug} artifacts"
-			plan.Git["merge_message_template"] = "chore: [{ticket}] merge {branch}"
+			installer.ApplyTicketFields(plan.Git)
 		}
 		sync, err := u.askChoice("FLOW sync", []choiceOption{{Value: "merge", Label: "merge"}, {Value: "rebase", Label: "rebase", Desc: "повторное ревью"}}, 0)
 		if err != nil {
@@ -836,16 +831,6 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 }
 
 func writeMergedGateConfig(plan *Plan) (bool, error) {
-	needWrite := plan.Git != nil || plan.Runtime != "" && plan.Runtime != "auto" ||
-		plan.FreshBuilderOnFix != "" && plan.FreshBuilderOnFix != "auto" ||
-		plan.FSObservation != "" && plan.FSObservation != "workspace" ||
-		len(plan.RoleModels) > 0 ||
-		len(plan.RuntimeModels) > 0 ||
-		len(plan.RoutineChecks) > 0
-	if !needWrite {
-		return false, nil
-	}
-
 	cfgPath := filepath.Join(plan.Target, ".yah.json")
 	raw := map[string]any{}
 	if data, err := os.ReadFile(cfgPath); err == nil {
@@ -881,6 +866,7 @@ func writeMergedGateConfig(plan *Plan) (bool, error) {
 	if len(plan.RuntimeModels) > 0 {
 		raw["runtime_models"] = plan.RuntimeModels
 	}
+	raw["config_version"] = core.CurrentConfigVersion
 
 	encoded, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
