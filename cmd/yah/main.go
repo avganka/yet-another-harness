@@ -549,6 +549,9 @@ func cmdRole(ctx context.Context, args []string) error {
 			}
 		}
 		g := hctx.Config.EffectiveGit()
+		if err := workspace.ResolveSelection(ctx, hctx.Git, root, g, &sel); err != nil {
+			return err
+		}
 		key := sel.WorkType
 		if key == "" {
 			key = g.DefaultType()
@@ -2037,6 +2040,10 @@ func parseTaskFlag(sel *core.TaskSelection, flag, value string) error {
 }
 
 func infoGit(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah info git [--json]")
+		return nil
+	}
 	if len(args) > 1 || len(args) == 1 && args[0] != "--json" {
 		return errors.New("yah info git [--json]")
 	}
@@ -2053,8 +2060,19 @@ func infoGit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	merged, err := g.MergedBranches(ctx, core.NewExecGitRunner(), root, active)
+	if err != nil {
+		return err
+	}
 	if len(args) > 0 {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{"branches": g.Branches, "default_branch": g.DefaultBranch, "protected_branches": g.GuardedBranches(), "active": active, "default_type": g.DefaultType()})
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"branches":           g.Branches,
+			"default_branch":     g.DefaultBranch,
+			"protected_branches": g.GuardedBranches(),
+			"active":             active,
+			"merged":             merged,
+			"default_type":       g.DefaultType(),
+		})
 	}
 	fmt.Printf("Основная ветка %s · %s\nЗащищены %s\n", g.DefaultBranch, g.FinishMode, strings.Join(g.GuardedBranches(), ", "))
 	for _, k := range g.BranchKeys() {
@@ -2075,7 +2093,15 @@ func infoGit(ctx context.Context, args []string) error {
 		if k == g.DefaultType() {
 			desc += " (default)"
 		}
-		fmt.Printf("%s  %s  [%s]\n", k, desc, strings.Join(active[k], ", "))
+		var labels []string
+		for _, br := range active[k] {
+			if dsts := merged[k][br]; len(dsts) > 0 {
+				labels = append(labels, fmt.Sprintf("%s (уже в %s)", br, strings.Join(dsts, ", ")))
+			} else {
+				labels = append(labels, br)
+			}
+		}
+		fmt.Printf("%s  %s  [%s]\n", k, desc, strings.Join(labels, ", "))
 	}
 	return nil
 }

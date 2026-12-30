@@ -292,4 +292,37 @@ func TestPerRoleHooks(t *testing.T) {
 			t.Fatal(branch)
 		}
 	}
+
+	// Empty stdin lines must be skipped cleanly; wide task branch with push:"allow" cannot bypass GuardedBranches().
+	gWide := core.GitConfig{
+		DefaultBranch: "main",
+		PushPolicy:    "feature-only",
+		Branches: map[string]core.BranchConfig{
+			"main":    {Tags: "v*"},
+			"release": {Branch: "release/v*", Tags: "rc-*", Push: "allow"},
+			"feature": {Branch: "{slug}", Into: "main", Push: "allow"},
+		},
+	}
+	if _, err := InstallConfig(t.Context(), git, dir, gWide); err != nil {
+		t.Fatal(err)
+	}
+	hookPath := filepath.Join(dir, ".git", "hooks", "pre-push")
+	for _, tc := range []struct {
+		stdin string
+		want  bool
+	}{
+		{"\n\n", true},
+		{"HEAD a refs/heads/main b\n", false},
+		{"HEAD a refs/heads/release/v1 b\n", true},
+		{"HEAD a refs/heads/my-feat b\n", true},
+		{"HEAD a refs/tags/v1.0.0 b\n", false},
+		{"HEAD a refs/tags/rc-1 b\n", true},
+		{"HEAD a refs/tags/other b\n", false},
+	} {
+		cmd := exec.Command("bash", hookPath)
+		cmd.Stdin = strings.NewReader(tc.stdin)
+		if got := cmd.Run() == nil; got != tc.want {
+			t.Fatalf("stdin %q: got allowed=%v, want %v", tc.stdin, got, tc.want)
+		}
+	}
 }

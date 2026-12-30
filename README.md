@@ -101,7 +101,9 @@ yah workspace <subcommand>               # Управление multi-repo works
 yah gates install-hooks | check | slop   # Git-гардрейлы, гейты и детектор AI-slop
 yah ext list|actions|schema|call|doctor|secrets
                                          # Внешние коннекторы (HTTP / exec / MCP) и их секреты
-yah info [runtime|models|config]         # Окружение, активный рантайм, модели и схема .yah.json
+yah info [runtime|models|config|git]     # Окружение, активный рантайм, модели, схема .yah.json и граф веток
+yah doc <name>                           # Чтение встроенных инструкций (orchestrator, roles, critical-thinking)
+yah council [флаги]                      # Независимый read-only консилиум моделей (claude, codex, agy, opencode)
 yah usage [<slug>] [--all]               # Статистика токенов и cache hit
 yah dump <slug> [--with-artifacts]       # Диагностический .tar.gz архив (с маскированием секретов)
 

@@ -122,8 +122,11 @@ build_from_source() {
         ver="$(cd -- "$script_dir" && go run ./cmd/buildversion)"
         commit="$(git -C "$script_dir" rev-parse --short HEAD 2>/dev/null || printf 'none')"
     fi
+    [[ "$ver" =~ ^[0-9A-Za-z.+_-]+$ ]] || fail "Некорректная версия сборки: ${ver}"
+    [[ "$commit" =~ ^[0-9A-Za-z._-]+$ ]] || commit="none"
+    local ldflags="-s -w -X 'main.version=${ver}' -X 'main.commit=${commit}' -X 'main.date=${date_utc}'"
     (cd -- "$script_dir" && go build -trimpath \
-        -ldflags "-s -w -X main.version=${ver} -X main.commit=${commit} -X main.date=${date_utc}" \
+        -ldflags "$ldflags" \
         -o "$tmp_bin" ./cmd/yah) || fail "Не удалось собрать yah."
     mv -f "$tmp_bin" "$BIN_PATH"
     chmod 755 "$BIN_PATH"

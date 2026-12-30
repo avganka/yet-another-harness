@@ -22,6 +22,7 @@ func TestSourceVersions(t *testing.T) {
 	run("config", "user.name", "Test")
 	run("commit", "--allow-empty", "-m", "init")
 	run("tag", "v0.2.0")
+	run("tag", "nightly-2026")
 	if got := version(dir); got != "v0.2.0" {
 		t.Fatal(got)
 	}
@@ -47,5 +48,8 @@ func TestSourceVersions(t *testing.T) {
 			t.Fatal(got)
 		}
 		os.Remove(path)
+	}
+	if got := sanitizeVersion("v0.3.0 -X main.x=y"); got != "dev" {
+		t.Fatalf("expected dev for unsafe version, got %q", got)
 	}
 }

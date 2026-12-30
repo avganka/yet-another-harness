@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -128,7 +129,20 @@ func (p *GitPolicyPlugin) addDynamicPolicy(_ context.Context, hctx *core.Context
 		targets := hctx.Scope.Targets(ev.State, nil, "", "")
 		if len(targets) == 0 && len(rootGit.Branches) > 0 {
 			if ev.Role == "planner" && ev.State != nil {
-				ev.AddDynamic("git-policy-dynamic", 35, taskLine(ev.Role, rootGit, ev.Branch, ev.State.WorkType, ev.State.TargetBranch, ticket, false))
+				line := taskLine(ev.Role, rootGit, ev.Branch, ev.State.WorkType, ev.State.TargetBranch, ticket, false)
+				if len(ev.State.RepoTargets) > 0 {
+					keys := make([]string, 0, len(ev.State.RepoTargets))
+					for k := range ev.State.RepoTargets {
+						keys = append(keys, k)
+					}
+					sort.Strings(keys)
+					pairs := make([]string, 0, len(keys))
+					for _, k := range keys {
+						pairs = append(pairs, k+"="+ev.State.RepoTargets[k])
+					}
+					line += " targets=" + strings.Join(pairs, ",")
+				}
+				ev.AddDynamic("git-policy-dynamic", 35, line)
 			}
 			return nil
 		}
@@ -542,8 +556,12 @@ func builderStaticPolicy(g core.GitConfig) string {
 	}
 	if format != "" {
 		line += " Коммиты " + format + "."
-	} else if g.RequireTicketInCommit {
+	}
+	if g.RequireTicketInCommit {
 		line += " В сообщениях коммитов указывай ID задачи."
+	}
+	if ex := strings.TrimSpace(g.CommitExample); ex != "" {
+		line += " Пример: " + ex + "."
 	}
 	if note := strings.TrimSpace(g.RulesNote); note != "" {
 		line += " " + note
@@ -560,18 +578,23 @@ func taskLine(role string, g core.GitConfig, branch, key, target, ticket string,
 	}
 	switch role {
 	case "planner":
-		return fmt.Sprintf("work_type=%s target_branch=%s", key, target)
+		line := fmt.Sprintf("work_type=%s target_branch=%s", key, target)
+		if ticket != "" {
+			line += " ticket=" + ticket
+		}
+		return line
 	case "reviewer":
 		return branch + " → " + target
 	case "builder":
+		needTicket := (g.RequireTicketInCommit || strings.Contains(g.CommitPattern, "{ticket}")) && ticket != ""
 		if staticSplit {
-			if g.RequireTicketInCommit && ticket != "" {
+			if needTicket {
 				return fmt.Sprintf("%s (тикет: %s)", branch, ticket)
 			}
 			return branch
 		}
 		line := branch + ". " + builderStaticPolicy(g)
-		if g.RequireTicketInCommit && ticket != "" {
+		if needTicket {
 			line += " Тикет " + ticket + "."
 		}
 		return line

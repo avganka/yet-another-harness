@@ -259,34 +259,78 @@ set -euo pipefail
 if [[ "${YAH_ALLOW_PUSH:-0}" == 1 ]]; then exit 0; fi
 deny() { echo "yah guardrail: push $remote_ref запрещён" >&2; exit 1; }
 while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -n "${remote_ref:-}" ]] || continue
 `)
+	// Tags (refs/tags/*) respect BranchConfig.Tags and per-role push rules, falling back to push_policy.
+	script.WriteString("  if [[ $remote_ref == refs/tags/* ]]; then\n")
+	for _, rule := range []string{"deny", "allow"} {
+		for _, key := range g.BranchKeys() {
+			b := g.Branches[key]
+			if b.Tags == "" || b.Push != rule {
+				continue
+			}
+			tagPat := bashGlobExpr("refs/tags/" + b.Tags)
+			if rule == "deny" {
+				fmt.Fprintf(&script, "    if [[ $remote_ref == %s ]]; then deny; fi\n", tagPat)
+			} else {
+				fmt.Fprintf(&script, "    if [[ $remote_ref == %s ]]; then continue; fi\n", tagPat)
+			}
+		}
+	}
+	if g.PushPolicy == "allow" {
+		script.WriteString("    continue\n")
+	} else {
+		script.WriteString("    deny\n")
+	}
+	script.WriteString("  fi\n")
+
 	if g.PushPolicy == "allow" {
 		script.WriteString("  [[ $remote_ref == refs/heads/* ]] || continue\n")
 	} else {
 		script.WriteString("  [[ $remote_ref == refs/heads/* ]] || deny\n")
 	}
-	for _, rule := range []string{"deny", "allow"} {
-		for _, key := range g.BranchKeys() {
-			b := g.Branches[key]
-			if b.Push != rule {
-				continue
-			}
-			for _, glob := range b.Patterns(key) {
-				pattern := bashGlobExpr("refs/heads/" + glob)
-				if rule == "deny" {
-					fmt.Fprintf(&script, "  if [[ $remote_ref == %s || $local_ref == %s ]]; then deny; fi\n", pattern, pattern)
-				} else {
-					fmt.Fprintf(&script, "  if [[ $remote_ref == %s ]]; then continue; fi\n", pattern)
-				}
-			}
+
+	// Priority matches IsFeaturePushDenied:
+	// 1. explicit push: "deny"
+	for _, key := range g.BranchKeys() {
+		b := g.Branches[key]
+		if b.Push != "deny" {
+			continue
+		}
+		for _, glob := range b.Patterns(key) {
+			pattern := bashGlobExpr("refs/heads/" + glob)
+			fmt.Fprintf(&script, "  if [[ $remote_ref == %s || $local_ref == %s ]]; then deny; fi\n", pattern, pattern)
 		}
 	}
-	switch g.PushPolicy {
-	case "feature-only":
+	// 2. explicit push: "allow" on project branches (into == "")
+	for _, key := range g.BranchKeys() {
+		b := g.Branches[key]
+		if b.Into != "" || b.Push != "allow" {
+			continue
+		}
+		for _, glob := range b.Patterns(key) {
+			fmt.Fprintf(&script, "  if [[ $remote_ref == %s ]]; then continue; fi\n", bashGlobExpr("refs/heads/"+glob))
+		}
+	}
+	// 3. GuardedBranches() when push_policy != "allow"
+	if g.PushPolicy != "allow" {
 		for _, pat := range g.GuardedBranches() {
 			fmt.Fprintf(&script, "  if [[ $remote_ref == %s ]]; then deny; fi\n", bashGlobExpr("refs/heads/"+pat))
 		}
-	case "allow":
+	}
+	// 4. explicit push: "allow" on task branches (into != "")
+	for _, key := range g.BranchKeys() {
+		b := g.Branches[key]
+		if b.Into == "" || b.Push != "allow" {
+			continue
+		}
+		for _, glob := range b.Patterns(key) {
+			fmt.Fprintf(&script, "  if [[ $remote_ref == %s ]]; then continue; fi\n", bashGlobExpr("refs/heads/"+glob))
+		}
+	}
+	// 5. fallback push_policy
+	switch g.PushPolicy {
+	case "feature-only", "allow":
 	default:
 		script.WriteString("  deny\n")
 	}

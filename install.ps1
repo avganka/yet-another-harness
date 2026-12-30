@@ -12,7 +12,15 @@ param(
     [string]$Repo = "",
     [string]$InstallDir = "",
     [switch]$FromSource,
-    [string]$Install = ""
+    [string]$Install = "",
+    [switch]$Yes,
+    [switch]$DryRun,
+    [switch]$WithHooks,
+    [switch]$Workspace,
+    [string]$GitFlow = "",
+    [switch]$NoCommit,
+    [Parameter(ValueFromRemainingArguments=$true)]
+    [string[]]$ExtraArgs
 )
 
 $ErrorActionPreference = "Stop"
@@ -65,15 +73,16 @@ if ($FromSource) {
     $tmpBin = Join-Path $InstallDir "yah.tmp.exe"
     Push-Location $scriptDir
     try {
-        $ver = & go run ./cmd/buildversion
-        if ($LASTEXITCODE -ne 0) { throw "Не удалось определить версию yah." }
+        $ver = (& go run ./cmd/buildversion | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $ver -notmatch '^[0-9A-Za-z.+_-]+$') { throw "Не удалось определить корректную версию yah: $ver" }
         $commit = "none"
         if (Get-Command git -ErrorAction SilentlyContinue) {
-            $sha = & git rev-parse --short HEAD 2>$null
-            if ($LASTEXITCODE -eq 0) { $commit = $sha }
+            $sha = (& git rev-parse --short HEAD 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $sha -match '^[0-9A-Za-z._-]+$') { $commit = $sha }
         }
         $stamp = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-        & go build -trimpath -ldflags "-s -w -X main.version=$ver -X main.commit=$commit -X main.date=$stamp" -o $tmpBin ./cmd/yah
+        $ldflags = "-s -w -X 'main.version=$ver' -X 'main.commit=$commit' -X 'main.date=$stamp'"
+        & go build -trimpath -ldflags $ldflags -o $tmpBin ./cmd/yah
         if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать yah." }
     } finally {
         Pop-Location
@@ -183,8 +192,18 @@ if (-not ($userPath -split ';' | Where-Object { $_ -eq $InstallDir })) {
 $installedVer = & $BinPath version
 Write-Host "Установлен бинарник: $BinPath ($installedVer)"
 
-if (-not [string]::IsNullOrWhiteSpace($Install)) {
-    & $BinPath install $Install
+$installArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($Install)) { $installArgs += $Install }
+if ($Yes) { $installArgs += "--yes" }
+if ($DryRun) { $installArgs += "--dry-run" }
+if ($WithHooks) { $installArgs += "--with-hooks" }
+if ($Workspace) { $installArgs += "--workspace" }
+if (-not [string]::IsNullOrWhiteSpace($GitFlow)) { $installArgs += @("--git-flow", $GitFlow) }
+if ($NoCommit) { $installArgs += "--no-commit" }
+if ($ExtraArgs) { $installArgs += $ExtraArgs }
+
+if ($installArgs.Count -gt 0) {
+    & $BinPath install @installArgs
     exit $LASTEXITCODE
 }
 

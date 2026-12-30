@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -37,11 +38,17 @@ type migrationDetected struct {
 	FSObservation        string                            `json:"fs_observation,omitempty"`
 	Git                  *detectedGit                      `json:"git,omitempty"`
 	LegacyGitHooks       bool                              `json:"legacy_git_hooks,omitempty"`
+	LegacyCLI            []detectedLegacyCLI               `json:"legacy_cli,omitempty"`
 	Connectors           []string                          `json:"connectors,omitempty"`
 	HookCandidates       []detectedHookCandidate           `json:"hook_candidates,omitempty"`
 	WorktreeIncludeHints []string                          `json:"worktree_include_hints,omitempty"`
 	Services             []detectedService                 `json:"services,omitempty"`
 	Signals              []string                          `json:"signals,omitempty"`
+}
+
+type detectedLegacyCLI struct {
+	Path    string   `json:"path"`
+	Markers []string `json:"markers"`
 }
 
 type detectedGit struct {
@@ -50,6 +57,7 @@ type detectedGit struct {
 	Remote                string      `json:"remote,omitempty"`
 	FetchBeforeBranch     *bool       `json:"fetch_before_branch,omitempty"`
 	BranchTemplate        string      `json:"branch_template,omitempty"`
+	RecommendedPreset     string      `json:"recommended_preset,omitempty"`
 	TicketPattern         string      `json:"ticket_pattern,omitempty"`
 	RequireTicketInBranch bool        `json:"require_ticket_in_branch,omitempty"`
 	RequireTicketInCommit bool        `json:"require_ticket_in_commit,omitempty"`
@@ -215,8 +223,12 @@ func (r *migrationReport) detectProject(workspaceHint bool) {
 		}
 	}
 
-	// 6. Hook candidates & .worktreeinclude hints (only paths/allowlisted names, never file contents).
+	// 6. Hook candidates, legacy v0.1-v0.2 CLI calls & .worktreeinclude hints (only paths/allowlisted names, never file contents).
 	d.HookCandidates = detectHookCandidates(r.Target, r.Source)
+	d.LegacyCLI = detectLegacyCLICalls(r.Source, r.Review)
+	if len(d.LegacyCLI) > 0 {
+		addSignal("legacy_cli: обнаружены устаревшие вызовы yah v0.1-v0.2")
+	}
 	if !r.ConfigOnly && !fileExists(filepath.Join(r.Target, ".worktreeinclude")) {
 		d.WorktreeIncludeHints = detectWorktreeIncludeHints(r.Target)
 	}
@@ -230,9 +242,6 @@ func (r *migrationReport) detectProject(workspaceHint bool) {
 	if hasAnyDetection(d) {
 		r.Detected = d
 	}
-
-	// 8. Build targeted agent analysis checklist for everything static detection cannot decide.
-	r.AgentAnalyze = buildAgentAnalyzeChecklist(r, isWS)
 }
 
 func hasAnyDetection(d *migrationDetected) bool {
@@ -241,7 +250,7 @@ func hasAnyDetection(d *migrationDetected) bool {
 	}
 	return d.Runtime != "" || len(d.RoleModels) > 0 || len(d.Packs) > 0 || len(d.Languages) > 0 ||
 		len(d.RoutineChecks) > 0 || d.PreviewCommand != "" || d.Git != nil ||
-		d.LegacyGitHooks || len(d.Connectors) > 0 || len(d.HookCandidates) > 0 ||
+		d.LegacyGitHooks || len(d.LegacyCLI) > 0 || len(d.Connectors) > 0 || len(d.HookCandidates) > 0 ||
 		len(d.WorktreeIncludeHints) > 0 || len(d.Services) > 0 || d.FreshBuilder != "" || d.FSObservation != ""
 }
 
@@ -707,6 +716,23 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 	}
 
 	if !r.ConfigOnly {
+		hasBranches := cfg.Git != nil && len(cfg.Git.Branches) > 0
+		if !hasBranches && r.ConfigSource != "" {
+			if srcData, serr := os.ReadFile(filepath.Join(r.Source, filepath.FromSlash(r.ConfigSource))); serr == nil {
+				var srcObj map[string]json.RawMessage
+				if json.Unmarshal(srcData, &srcObj) == nil {
+					for k, rawGit := range srcObj {
+						if strings.EqualFold(k, "git") && hasTaskBranches(rawGit) {
+							hasBranches = true
+							break
+						}
+					}
+				}
+			}
+		}
+		if d != nil && d.Git != nil && d.Git.RecommendedPreset != "" && d.Git.RecommendedPreset != "trunk" && !hasBranches {
+			tasks = append(tasks, "git.branches: обнаружен пресет "+d.Git.RecommendedPreset+" — предложи схему веток (yah install --git-flow "+d.Git.RecommendedPreset+" или yah info git) вместо плоского branch_template")
+		}
 		if d == nil || d.Git == nil || d.Git.CommitPreset == "" {
 			if cfg.Git == nil || (cfg.Git.CommitPreset == "" && cfg.Git.CommitPattern == "") {
 				tasks = append(tasks, "git.commit_preset / commit_pattern / commit_example: проанализируй git log -n 30 --format=%s, CONTRIBUTING.md и commit-msg хуки и зафиксируй формат коммитов")
@@ -748,7 +774,97 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 		tasks = append(tasks, "legacy_configs: согласуй удаление устаревших конфигов ("+strings.Join(r.LegacyConfigs, ", ")+") после проверки .yah.json командой yah gates check")
 	}
 
+	if d != nil && len(d.LegacyCLI) > 0 {
+		paths := make([]string, 0, len(d.LegacyCLI))
+		for _, item := range d.LegacyCLI {
+			paths = append(paths, item.Path)
+		}
+		tasks = append(tasks, "legacy_cli: в "+strings.Join(paths, ", ")+" найдены устаревшие вызовы v0.1-v0.2 — замени yah setup -> yah install, yah runtime|models|config -> yah info runtime|models|config|git, yah secrets -> yah ext secrets, yah slop-check -> yah gates slop и убери --profile")
+	}
+
+	if !r.ConfigOnly {
+		if !targetConfigHasKey(r.Target, "council") && !slices.Contains(r.AddFields, "council") {
+			tasks = append(tasks, "council: проверь установленные CLI (claude, codex, agy, opencode) и при необходимости настрой независимый совет в .yah.json (council.members, council.timeout_seconds) для yah council")
+		}
+
+		if agentsData, err := os.ReadFile(filepath.Join(r.Target, "AGENTS.md")); err == nil {
+			body := string(agentsData)
+			if !strings.Contains(body, "critical-thinking") && !strings.Contains(body, "$council") {
+				tasks = append(tasks, "AGENTS.md (critical-thinking / $council): добавь ссылку на critical-thinking.md (или yah doc critical-thinking) и упоминание $council для сложных решений и ревью")
+			}
+		} else if embeddedDocs(r.Target) {
+			tasks = append(tasks, "AGENTS.md (critical-thinking / $council): при создании точки входа добавь ссылки на yah doc critical-thinking и $council")
+		}
+
+		if !fileExists(filepath.Join(r.Target, ".yah", "slop.json")) {
+			tasks = append(tasks, ".yah/slop.json: проверь правила анти-слопа через yah gates slop rules и при необходимости зафиксируй проектные правила через yah gates slop learn")
+		}
+
+		if !targetConfigHasKey(r.Target, "embedded_docs") && !slices.Contains(r.AddFields, "embedded_docs") && !embeddedDocs(r.Target) {
+			tasks = append(tasks, "embedded_docs: при желании не хранить копии docs/agent-workflow/ и .agents/skills/ в репозитории можно включить \"embedded_docs\": true в .yah.json и читать инструкции через yah doc <name>")
+		}
+	}
+
 	return tasks
+}
+
+type legacyCLIRule struct {
+	re     *regexp.Regexp
+	marker string
+}
+
+var legacyCLIRules = []legacyCLIRule{
+	{re: regexp.MustCompile(`\byah\s+setup\b`), marker: "yah setup -> yah install"},
+	{re: regexp.MustCompile(`\byah\s+runtime\b`), marker: "yah runtime -> yah info runtime"},
+	{re: regexp.MustCompile(`\byah\s+models\b`), marker: "yah models -> yah info models"},
+	{re: regexp.MustCompile(`\byah\s+config\b`), marker: "yah config -> yah info config"},
+	{re: regexp.MustCompile(`\byah\s+secrets\b`), marker: "yah secrets -> yah ext secrets"},
+	{re: regexp.MustCompile(`\byah\s+slop-check\b`), marker: "yah slop-check -> yah gates slop"},
+	{re: regexp.MustCompile(`\byah\b[^\n]*--profile\b`), marker: "--profile (removed in v0.3.0)"},
+}
+
+func detectLegacyCLICalls(source string, review map[string][]string) []detectedLegacyCLI {
+	seen := map[string]bool{}
+	var candidates []string
+	for _, group := range []string{"instructions", "agents", "checks", "workflow", "docs"} {
+		for _, rel := range review[group] {
+			if strings.HasPrefix(rel, "... (+") || seen[rel] {
+				continue
+			}
+			if strings.HasPrefix(rel, "docs/agent-workflow/") && rel != "docs/agent-workflow/config.json" {
+				continue
+			}
+			seen[rel] = true
+			candidates = append(candidates, rel)
+		}
+	}
+	sort.Strings(candidates)
+	var out []detectedLegacyCLI
+	for _, rel := range candidates {
+		if err := checkParentDirsInsideTarget(source, rel); err != nil {
+			continue
+		}
+		full := filepath.Join(source, filepath.FromSlash(rel))
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 256*1024 {
+			continue
+		}
+		data, err := os.ReadFile(full)
+		if err != nil || bytes.IndexByte(data, 0) >= 0 {
+			continue
+		}
+		text := string(data)
+		var markers []string
+		for _, rule := range legacyCLIRules {
+			if rule.re.MatchString(text) {
+				markers = append(markers, rule.marker)
+			}
+		}
+		if len(markers) > 0 {
+			out = append(out, detectedLegacyCLI{Path: rel, Markers: markers})
+		}
+	}
+	return out
 }
 
 func isSafeBranchName(name string) bool {

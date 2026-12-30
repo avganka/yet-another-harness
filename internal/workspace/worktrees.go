@@ -563,6 +563,8 @@ func RemoveMountedWorktrees(
 	}
 	sort.Strings(mountedNames)
 
+	rootGate, _ := core.LoadGateConfig(resolvedRoot)
+
 	type removeOutcome struct {
 		name string
 		err  error
@@ -619,18 +621,21 @@ func RemoveMountedWorktrees(
 				return
 			}
 			// Pre-check ancestry before removing the worktree directory.
-			if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", commit, "refs/heads/"+target); err != nil {
+			localGate, _ := core.LoadGateConfig(info.MainPath)
+			remote := core.MergeGitConfig(rootGate.Git, localGate.Git).Normalized().Remote
+			targetRef := core.ResolveTargetRef(ctx, git, info.MainPath, target, remote)
+			if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", "--end-of-options", commit, targetRef); err != nil {
 				outcomes[i] = removeOutcome{err: err}
 				return
 			}
 			if strategy != "squash" {
-				if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", src, commit); err != nil {
+				if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", "--end-of-options", src, commit); err != nil {
 					outcomes[i] = removeOutcome{err: err}
 					return
 				}
 			}
 			verifyDelete = func() error {
-				return core.VerifyAndDeleteMergedRef(ctx, git, info.MainPath, curBranch, target, src, commit, strategy)
+				return core.VerifyAndDeleteMergedRefForRemote(ctx, git, info.MainPath, curBranch, target, remote, src, commit, strategy)
 			}
 		}
 		if err := removeGitWorktree(ctx, git, info.MainPath, wtPath, false); err != nil {

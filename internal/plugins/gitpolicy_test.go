@@ -243,3 +243,64 @@ func TestCompactGitGraphPrompts(t *testing.T) {
 		}
 	}
 }
+
+func TestBuilderStaticPolicyAndTaskLineTicketAndRepoTargets(t *testing.T) {
+	cfg := core.GateConfig{Git: &core.GitConfig{
+		CommitPreset:          "conventional",
+		CommitPattern:         "^feat\\({ticket}\\):",
+		CommitExample:         "feat(PROJ-12): add login",
+		RequireTicketInCommit: true,
+		Branches:              map[string]core.BranchConfig{"feature": {Branch: "feature/{ticket}-{slug}", Into: "main"}, "main": {}},
+	}}
+	h := core.NewContext(t.TempDir(), nil, nil, nil, nil, cfg)
+	if err := h.Register(plugins.NewGitPolicyPlugin()); err != nil {
+		t.Fatal(err)
+	}
+	evBuilder := &core.PromptEvent{Role: "builder", Branch: "feature/PROJ-12-login", Ticket: "PROJ-12", State: &core.FlowState{WorkType: "feature", TargetBranch: "main", Ticket: "PROJ-12"}}
+	if err := h.Hooks.EmitPromptStatic(t.Context(), h, evBuilder); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Hooks.EmitPromptDynamic(t.Context(), h, evBuilder); err != nil {
+		t.Fatal(err)
+	}
+	staticBody := evBuilder.StaticSections[0].Content
+	if !strings.Contains(staticBody, "В сообщениях коммитов указывай ID задачи") || !strings.Contains(staticBody, "Пример: feat(PROJ-12): add login") {
+		t.Fatalf("builderStaticPolicy lost ticket requirement or example: %q", staticBody)
+	}
+	if !strings.Contains(evBuilder.DynamicSections[0].Content, "PROJ-12") {
+		t.Fatalf("builder dynamic missing ticket: %+v", evBuilder.DynamicSections)
+	}
+
+	// Planner in workspace before targets are materialized must preserve RepoTargets and ticket.
+	wsScope := &mockScope{isWS: true}
+	hWS := core.NewContext(t.TempDir(), nil, nil, wsScope, nil, cfg)
+	if err := hWS.Register(plugins.NewGitPolicyPlugin()); err != nil {
+		t.Fatal(err)
+	}
+	evPlanner := &core.PromptEvent{
+		Role: "planner",
+		State: &core.FlowState{
+			WorkType:     "feature",
+			TargetBranch: "main",
+			Ticket:       "PROJ-12",
+			RepoTargets:  map[string]string{"api": "release/v1", "web": "main"},
+		},
+	}
+	if err := hWS.Hooks.EmitPromptDynamic(t.Context(), hWS, evPlanner); err != nil {
+		t.Fatal(err)
+	}
+	dyn := evPlanner.DynamicSections[0].Content
+	if !strings.Contains(dyn, "ticket=PROJ-12") || !strings.Contains(dyn, "targets=api=release/v1,web=main") {
+		t.Fatalf("planner dynamic missing ticket or repo targets: %q", dyn)
+	}
+}
+
+type mockScope struct {
+	core.RepoScope
+	isWS bool
+}
+
+func (m *mockScope) IsWorkspace() bool { return m.isWS }
+func (m *mockScope) Targets(_ *core.FlowState, _ map[string]string, _, _ string) []core.RepoTarget {
+	return nil
+}

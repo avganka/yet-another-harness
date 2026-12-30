@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"yah/internal/core"
+	"yah/internal/guardrails"
 )
 
 func PrimaryBranch(root string) string {
@@ -19,8 +22,54 @@ func PrimaryBranch(root string) string {
 	return "main"
 }
 
+// PrimaryBranchForPreset returns the primary release branch for root, avoiding
+// collisions with intermediate/task branches of the selected preset.
+func PrimaryBranchForPreset(root, preset string) string {
+	primary := strings.TrimSpace(PrimaryBranch(root))
+	if !isPresetReservedBranch(preset, primary) {
+		return primary
+	}
+	if _, commonDir, ok := guardrails.ResolveGitDirsNoGit(root); ok {
+		remotes, _, _, _ := parseGitConfigNoGit(filepath.Join(commonDir, "config"))
+		remote := "origin"
+		if len(remotes) > 0 && !slices.Contains(remotes, "origin") {
+			remote = remotes[0]
+		}
+		localRefs, remoteRefs, _ := readGitRefsNoGit(commonDir, remote)
+		for _, cand := range []string{"main", "master"} {
+			if slices.Contains(localRefs, cand) || slices.Contains(remoteRefs, cand) {
+				return cand
+			}
+		}
+	}
+	return "main"
+}
+
+func isPresetReservedBranch(preset, branch string) bool {
+	b := strings.TrimSpace(branch)
+	if b == "" {
+		return true
+	}
+	if b == "feature" || strings.HasPrefix(b, "feature/") || b == "hotfix" || strings.HasPrefix(b, "hotfix/") {
+		return true
+	}
+	switch preset {
+	case "gitflow":
+		return b == "develop" || b == "release" || strings.HasPrefix(b, "release/")
+	case "env":
+		return b == "dev" || b == "stage"
+	case "release":
+		return b == "release" || strings.HasPrefix(b, "release/")
+	}
+	return false
+}
+
 // GitFlowPreset builds only naming and routing fields. Existing push/finish policies survive installation.
 func GitFlowPreset(name, primary string, tickets bool) (map[string]any, error) {
+	primary = strings.TrimSpace(primary)
+	if isPresetReservedBranch(name, primary) {
+		primary = "main"
+	}
 	fields := map[string]any{"default_branch": primary}
 	suffix := "{slug}"
 	if tickets {
@@ -90,7 +139,7 @@ func presetConfig(root, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields, err := GitFlowPreset(name, PrimaryBranch(root), cfg.EffectiveGit().RequireTicketInBranch)
+	fields, err := GitFlowPreset(name, PrimaryBranchForPreset(root, name), cfg.EffectiveGit().RequireTicketInBranch)
 	if err != nil {
 		return nil, err
 	}
