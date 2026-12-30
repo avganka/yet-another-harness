@@ -56,8 +56,7 @@ func includedInInstall(rel string, workspaceMode bool) bool {
 	return true
 }
 
-// PreviousHashes returns {relPath: {sha256: true}} for all known historical template
-// versions (including legacy Python scripts for safe upgrade cleanup).
+// PreviousHashes returns {relPath: {sha256: true}} for all known historical template versions.
 func PreviousHashes() map[string]map[string]bool {
 	hashes := map[string]map[string]bool{}
 	record := func(rel, dig string) {
@@ -105,18 +104,4 @@ func RenderInstalledManifest(files map[string][]byte) []byte {
 		b.WriteByte('\n')
 	}
 	return []byte(b.String())
-}
-
-// LegacyPythonFiles lists old Python engine scripts removed automatically during upgrade if unmodified.
-var LegacyPythonFiles = []string{
-	"docs/agent-workflow/feature_role.py",
-	"docs/agent-workflow/feature_worktree.py",
-	"docs/agent-workflow/finish.py",
-	"docs/agent-workflow/flow.py",
-	"docs/agent-workflow/gates.py",
-	"docs/agent-workflow/orca_cli.py",
-	"docs/agent-workflow/planner_question.py",
-	"docs/agent-workflow/preview.py",
-	"docs/agent-workflow/slop_check.py",
-	"docs/agent-workflow/workspace.py",
 }

@@ -360,8 +360,6 @@ const (
 	updateTemplate    = "Обновить"
 	keepExisting      = "Сохранить существующий"
 	unchangedTemplate = "Уже на месте"
-	keepLegacy        = "Сохранить изменённый"
-	removeLegacy      = "Удалить устаревший"
 )
 
 type fileAction struct {
@@ -370,7 +368,7 @@ type fileAction struct {
 }
 
 func (a fileAction) modifies() bool {
-	return a.Action == addTemplate || a.Action == updateTemplate || a.Action == removeLegacy
+	return a.Action == addTemplate || a.Action == updateTemplate
 }
 
 func (p *templatePlan) add(rel, action string) {
@@ -464,28 +462,6 @@ func planTemplates(absTarget string, workspaceMode bool) (*templatePlan, error) 
 		}
 	}
 
-	// Phase 2: Check legacy Python scripts for safe cleanup during upgrade.
-	for _, rel := range templates.LegacyPythonFiles {
-		if err := checkParentDirsInsideTarget(absTarget, rel); err != nil {
-			return nil, err
-		}
-		dst := filepath.Join(absTarget, filepath.FromSlash(rel))
-		linfo, lerr := os.Lstat(dst)
-		if lerr != nil || !linfo.Mode().IsRegular() {
-			continue
-		}
-		curData, rerr := os.ReadFile(dst)
-		if rerr != nil {
-			continue
-		}
-		plan.before[rel] = core.BytesDigest(curData)
-		if prevHashes[rel][plan.before[rel]] {
-			plan.add(rel, removeLegacy)
-		} else {
-			plan.add(rel, keepLegacy)
-		}
-	}
-
 	return plan, nil
 }
 
@@ -498,13 +474,7 @@ func (p *templatePlan) install(dryRun bool, stdout io.Writer) ([]string, bool, e
 	for _, item := range p.actions {
 		if !dryRun && item.modifies() {
 			dst := filepath.Join(p.root, filepath.FromSlash(item.Path))
-			var err error
-			if item.Action == removeLegacy {
-				err = os.Remove(dst)
-			} else {
-				err = writeAtomic(dst, p.files[item.Path])
-			}
-			if err != nil {
+			if err := writeAtomic(dst, p.files[item.Path]); err != nil {
 				return nil, false, err
 			}
 			touched = append(touched, item.Path)
