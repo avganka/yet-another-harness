@@ -264,23 +264,28 @@ func MergeAutoConfig(root AutoConfig, services ...AutoConfig) AutoConfig {
 	}
 
 	for _, rawSvc := range services {
-		svc := rawSvc.Normalized()
-		if StopAtRank(svc.StopAt) >= 0 && StopAtRank(svc.StopAt) < StopAtRank(merged.StopAt) {
-			merged.StopAt = svc.StopAt
+		svcStop := strings.ToLower(strings.TrimSpace(rawSvc.StopAt))
+		if svcStop != "" && StopAtRank(svcStop) >= 0 && StopAtRank(svcStop) < StopAtRank(merged.StopAt) {
+			merged.StopAt = svcStop
 		}
-		if d := svc.MaxWallDuration(); d > 0 && d < wallDur {
-			wallDur = d
-			merged.MaxWallTime = svc.MaxWallTime
+		if wt := strings.TrimSpace(rawSvc.MaxWallTime); wt != "" {
+			if d, err := time.ParseDuration(wt); err == nil && d > 0 && d < wallDur {
+				wallDur = d
+				merged.MaxWallTime = wt
+			}
 		}
-		if d := svc.StepTimeoutDuration(); d > 0 && d < stepDur {
-			stepDur = d
-			merged.StepTimeout = svc.StepTimeout
+		if st := strings.TrimSpace(rawSvc.StepTimeout); st != "" {
+			if d, err := time.ParseDuration(st); err == nil && d > 0 && d < stepDur {
+				stepDur = d
+				merged.StepTimeout = st
+			}
 		}
-		if svc.MaxDiffFiles > 0 && (merged.MaxDiffFiles == 0 || svc.MaxDiffFiles < merged.MaxDiffFiles) {
-			merged.MaxDiffFiles = svc.MaxDiffFiles
+		if rawSvc.MaxDiffFiles > 0 && (merged.MaxDiffFiles == 0 || rawSvc.MaxDiffFiles < merged.MaxDiffFiles) {
+			merged.MaxDiffFiles = rawSvc.MaxDiffFiles
 		}
-		for _, p := range svc.EscalatePaths {
-			if !seenPaths[p] {
+		for _, p := range rawSvc.EscalatePaths {
+			p = strings.TrimSpace(p)
+			if p != "" && !seenPaths[p] {
 				seenPaths[p] = true
 				merged.EscalatePaths = append(merged.EscalatePaths, p)
 			}

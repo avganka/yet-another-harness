@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"yah/internal/core"
@@ -32,7 +33,7 @@ var testSkipMarkers = []string{
 	"xdescribe(",
 	"xtest(",
 	"@pytest.mark.skip",
-	"#[ignore]",
+	"#[ignore",
 }
 
 var suppressorMarkers = []string{
@@ -173,33 +174,38 @@ func (p *DiffIntegrityPlugin) checkDiffIntegrity(ctx context.Context, hctx *core
 		}
 
 		changedFiles, err := hctx.Git.Lines(ctx, t.Path, "diff", "--name-only", t.BaseSHA+".."+t.EndSHA)
-		if err == nil {
-			for _, f := range changedFiles {
-				if isCfg, isYah := isCheckConfigPath(f); isCfg {
-					flagSet[fmt.Sprintf("check-config: изменён конфиг проверок %s%s", prefix, f)] = true
-					if isYah {
-						ev.State.YahConfigChanged = true
-					}
+		if err != nil {
+			return err
+		}
+		for _, f := range changedFiles {
+			if isCfg, isYah := isCheckConfigPath(f); isCfg {
+				flagSet[fmt.Sprintf("check-config: изменён конфиг проверок %s%s", prefix, f)] = true
+				if isYah {
+					ev.State.YahConfigChanged = true
 				}
-				if isTestFilePath(f) {
-					testsChanged = true
-				} else if isSourceCodePath(f, featurePrefix) {
-					sourceChanged = true
-				}
+			}
+			if isTestFilePath(f) {
+				testsChanged = true
+			} else if isSourceCodePath(f, featurePrefix) {
+				sourceChanged = true
 			}
 		}
 
 		rawDiff, err := hctx.Git.RunRaw(ctx, t.Path, "diff", "--unified=0", "--no-color", t.BaseSHA+".."+t.EndSHA)
 		if err != nil {
-			continue
+			return err
 		}
 		currentFile := ""
 		for _, line := range strings.Split(strings.ReplaceAll(rawDiff, "\r\n", "\n"), "\n") {
-			if strings.HasPrefix(line, "+++ b/") {
-				currentFile = strings.TrimPrefix(line, "+++ b/")
+			if strings.HasPrefix(line, "+++ ") {
+				rawPath := strings.TrimPrefix(line, "+++ ")
+				if unquoted, uerr := strconv.Unquote(rawPath); uerr == nil {
+					rawPath = unquoted
+				}
+				currentFile = strings.TrimPrefix(rawPath, "b/")
 				continue
 			}
-			if strings.HasPrefix(line, "+++ ") || !strings.HasPrefix(line, "+") {
+			if !strings.HasPrefix(line, "+") {
 				continue
 			}
 			if featurePrefix != "" && strings.HasPrefix(filepath.ToSlash(currentFile), featurePrefix) {

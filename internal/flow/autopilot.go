@@ -31,6 +31,74 @@ func isHeadlessRuntime(hctx *core.Context) bool {
 	return hctx != nil && hctx.Runtime != nil && hctx.Runtime.Capabilities().HeadlessDispatch
 }
 
+func resolveFeatureBaseSHA(hctx *core.Context, slug string, state *core.FlowState) (string, error) {
+	if state != nil && state.ReviewBase != "" {
+		return state.ReviewBase, nil
+	}
+	if hctx == nil {
+		return "", errors.New("не задан контекст для определения базового SHA")
+	}
+	analysisPath := filepath.Join(hctx.Root, "docs", "features", slug, "analysis.md")
+	baseSHA, err := core.Field(analysisPath, "Базовый SHA всей фичи")
+	if err == nil && strings.TrimSpace(baseSHA) != "" {
+		return strings.TrimSpace(baseSHA), nil
+	}
+	implPath := filepath.Join(hctx.Root, "docs", "features", slug, "implementation.md")
+	if implBase, implErr := core.Field(implPath, "Базовый SHA всей фичи"); implErr == nil && strings.TrimSpace(implBase) != "" {
+		return strings.TrimSpace(implBase), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "", errors.New("не найден базовый SHA фичи в analysis.md")
+}
+
+func nextAutopilotStepAction(stage, endSHA string) (action, arg string, ok bool) {
+	switch stage {
+	case "ready":
+		return "approve", endSHA, true
+	case "changes":
+		return "fix", "", true
+	case "fixed":
+		return "recheck", "", true
+	default:
+		return "", "", false
+	}
+}
+
+func applyFinishResult(
+	ctx context.Context,
+	hctx *core.Context,
+	slug, fromStage string,
+	state *core.FlowState,
+	merged map[string]any,
+	save func(string) error,
+) error {
+	state.Merged = merged
+	finalStage := "merged"
+	if urls, ok := merged["pr_urls"].(map[string]string); ok {
+		state.PRURLs = urls
+		finalStage = "pr_open"
+	} else if merged["finish_mode"] == "manual" {
+		finalStage = "prepared"
+	}
+	if state.Auto != nil && state.Auto.Active {
+		state.Auto.Active = false
+	}
+	if err := save(finalStage); err != nil {
+		return err
+	}
+	_ = hctx.Hooks.EmitAfterFinish(ctx, hctx, &core.FinishEvent{
+		Slug: slug, Action: "merge", State: state, Result: merged,
+	})
+	mergedEv := &core.TransitionEvent{
+		Slug: slug, Action: "finish", FromStage: fromStage, NextStage: finalStage, State: state,
+	}
+	_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, mergedEv)
+	flushWarnings(hctx, mergedEv)
+	return nil
+}
+
 func resolveAutoPolicy(ctx context.Context, hctx *core.Context, opts Options, state *core.FlowState) (core.AutoConfig, string, error) {
 	var rootAuto core.AutoConfig
 	rootExplicitOff := false
@@ -138,101 +206,73 @@ func pauseAutopilot(state *core.FlowState, reason, detail string) {
 	state.Auto.PausedDetail = detail
 }
 
-func pauseExitCode(reason string) int {
-	switch reason {
-	case "budget_wall_time", "budget_max_steps", "step_timeout", "idle_timeout":
-		return core.ExitBudgetExceeded
-	case "limit", "blocked":
-		return core.ExitBlockedOrLimit
-	default:
-		return core.ExitNeedsHuman
-	}
-}
-
 func checkAutopilotCircuitBreakers(
 	ctx context.Context,
 	hctx *core.Context,
 	opts Options,
 	state *core.FlowState,
 	nextStage string,
-) (pausedReason, pausedDetail string, exitCode int) {
+) (pausedReason, pausedDetail string, exitCode int, err error) {
 	if state == nil || state.Auto == nil || !state.Auto.Active {
-		return "", "", 0
+		return "", "", 0, nil
 	}
 	nowSec := nowUnix(opts)
 	if state.Auto.MaxWallSeconds > 0 && state.Auto.StartedAt > 0 && (nowSec-state.Auto.StartedAt) >= int64(state.Auto.MaxWallSeconds) {
-		return "budget_wall_time", fmt.Sprintf("Превышен общий лимит времени автопилота (%ds).", state.Auto.MaxWallSeconds), core.ExitBudgetExceeded
+		return "budget_wall_time", fmt.Sprintf("Превышен общий лимит времени автопилота (%ds).", state.Auto.MaxWallSeconds), core.ExitBudgetExceeded, nil
 	}
 	maxSteps := state.Auto.MaxSteps
 	if maxSteps <= 0 {
 		maxSteps = defaultAutoMaxSteps
 	}
 	if state.Auto.Steps >= maxSteps {
-		return "budget_max_steps", fmt.Sprintf("Достигнут лимит шагов автопилота (%d).", maxSteps), core.ExitBudgetExceeded
+		return "budget_max_steps", fmt.Sprintf("Достигнут лимит шагов автопилота (%d).", maxSteps), core.ExitBudgetExceeded, nil
 	}
 
 	switch nextStage {
 	case "ready", "fixed":
 		if state.YahConfigChanged {
-			return "yah_config_changed", "В диффе обнаружено изменение .yah.json / docs/agent-workflow/config.json — требуется проверка человеком.", core.ExitNeedsHuman
+			return "yah_config_changed", "В диффе обнаружено изменение .yah.json / docs/agent-workflow/config.json — требуется проверка человеком.", core.ExitNeedsHuman, nil
 		}
-		policy, _, err := resolveAutoPolicy(ctx, hctx, opts, state)
-		if err == nil && policy.MaxDiffFiles > 0 {
+		policy, _, pErr := resolveAutoPolicy(ctx, hctx, opts, state)
+		if pErr != nil {
+			return "", "", 0, pErr
+		}
+		if policy.MaxDiffFiles > 0 {
 			changedCount, countErr := countChangedDiffFiles(ctx, hctx, opts.Slug, state)
-			if countErr == nil && changedCount > policy.MaxDiffFiles {
-				return "max_diff_files", fmt.Sprintf("Число изменённых файлов (%d) превышает лимит max_diff_files (%d).", changedCount, policy.MaxDiffFiles), core.ExitNeedsHuman
+			if countErr != nil {
+				return "", "", 0, countErr
+			}
+			if changedCount > policy.MaxDiffFiles {
+				return "max_diff_files", fmt.Sprintf("Число изменённых файлов (%d) превышает лимит max_diff_files (%d).", changedCount, policy.MaxDiffFiles), core.ExitNeedsHuman, nil
 			}
 		}
 	case "changes":
 		if state.RepeatedRejection {
-			return "repeated_rejection", "Reviewer повторно отклонил изменения с теми же замечаниями (repeated_rejection).", core.ExitNeedsHuman
+			return "repeated_rejection", "Reviewer повторно отклонил изменения с теми же замечаниями (repeated_rejection).", core.ExitNeedsHuman, nil
 		}
 	}
-	return "", "", 0
+	return "", "", 0, nil
 }
 
-func countChangedDiffFiles(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (int, error) {
+type changedDiffEntry struct {
+	relPath       string
+	qualifiedPath string
+}
+
+func collectChangedDiffFiles(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) ([]changedDiffEntry, error) {
 	if hctx == nil || hctx.Git == nil || hctx.Scope == nil || state == nil {
-		return 0, nil
+		return nil, nil
 	}
-	featurePrefix := "docs/features/" + slug + "/"
-	seen := map[string]bool{}
-	for _, t := range hctx.Scope.Targets(state, nil, state.Rev, state.End) {
-		if t.BaseSHA == "" || t.EndSHA == "" || t.BaseSHA == t.EndSHA {
-			continue
-		}
-		lines, err := hctx.Git.Lines(ctx, t.Path, "diff", "--name-only", t.BaseSHA+".."+t.EndSHA)
+	singleBase := ""
+	if !hctx.Scope.IsWorkspace() {
+		var err error
+		singleBase, err = resolveFeatureBaseSHA(hctx, slug, state)
 		if err != nil {
-			return 0, err
-		}
-		for _, line := range lines {
-			norm := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(line), "./"))
-			if norm == "" || strings.HasPrefix(norm, featurePrefix) {
-				continue
-			}
-			key := norm
-			if hctx.Scope.IsWorkspace() && t.Name != "" {
-				key = t.Name + "/" + norm
-			}
-			seen[key] = true
+			return nil, err
 		}
 	}
-	return len(seen), nil
-}
-
-func checkEscalatePaths(ctx context.Context, hctx *core.Context, opts Options, state *core.FlowState) ([]string, error) {
-	if hctx == nil || hctx.Git == nil || hctx.Scope == nil || state == nil {
-		return nil, nil
-	}
-	policy, _, err := resolveAutoPolicy(ctx, hctx, opts, state)
-	if err != nil {
-		return nil, err
-	}
-	if len(policy.EscalatePaths) == 0 {
-		return nil, nil
-	}
-	matchSet := map[string]bool{}
-	for _, t := range hctx.Scope.Targets(state, nil, state.Rev, state.End) {
+	var entries []changedDiffEntry
+	for _, t := range hctx.Scope.Targets(state, nil, singleBase, state.End) {
 		if t.BaseSHA == "" || t.EndSHA == "" || t.BaseSHA == t.EndSHA {
 			continue
 		}
@@ -245,15 +285,54 @@ func checkEscalatePaths(ctx context.Context, hctx *core.Context, opts Options, s
 			if norm == "" {
 				continue
 			}
-			candidates := []string{norm}
+			qual := norm
 			if hctx.Scope.IsWorkspace() && t.Name != "" {
-				candidates = append(candidates, t.Name+"/"+norm)
+				qual = t.Name + "/" + norm
 			}
-			for _, pat := range policy.EscalatePaths {
-				for _, cand := range candidates {
-					if core.MatchPathGlob(pat, cand) {
-						matchSet[cand] = true
-					}
+			entries = append(entries, changedDiffEntry{relPath: norm, qualifiedPath: qual})
+		}
+	}
+	return entries, nil
+}
+
+func countChangedDiffFiles(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (int, error) {
+	entries, err := collectChangedDiffFiles(ctx, hctx, slug, state)
+	if err != nil {
+		return 0, err
+	}
+	featurePrefix := "docs/features/" + slug + "/"
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if strings.HasPrefix(e.relPath, featurePrefix) {
+			continue
+		}
+		seen[e.qualifiedPath] = true
+	}
+	return len(seen), nil
+}
+
+func checkEscalatePaths(ctx context.Context, hctx *core.Context, opts Options, state *core.FlowState) ([]string, error) {
+	policy, _, err := resolveAutoPolicy(ctx, hctx, opts, state)
+	if err != nil {
+		return nil, err
+	}
+	if len(policy.EscalatePaths) == 0 {
+		return nil, nil
+	}
+	entries, err := collectChangedDiffFiles(ctx, hctx, opts.Slug, state)
+	if err != nil {
+		return nil, err
+	}
+	matchSet := map[string]bool{}
+	for _, e := range entries {
+		candidates := []string{e.relPath}
+		if e.qualifiedPath != e.relPath {
+			candidates = append(candidates, e.qualifiedPath)
+		}
+		for _, pat := range policy.EscalatePaths {
+			for _, cand := range candidates {
+				if core.MatchPathGlob(pat, cand) {
+					matchSet[cand] = true
 				}
 			}
 		}
@@ -324,11 +403,20 @@ func acquireRunLock(ctx context.Context, hctx *core.Context, slug string) (*os.F
 	if hctx == nil || hctx.Git == nil {
 		return nil, nil
 	}
-	gitDir, err := hctx.Git.Run(ctx, hctx.Root, "rev-parse", "--absolute-git-dir")
+	var lockPath string
+	var err error
+	if fss, ok := hctx.Store.(*core.FileStateStore); ok && fss != nil {
+		lockPath, err = fss.RunLockPath(ctx, hctx.Root, slug)
+	} else {
+		var gitDir string
+		gitDir, err = hctx.Git.Run(ctx, hctx.Root, "rev-parse", "--absolute-git-dir")
+		if err == nil {
+			lockPath = filepath.Join(gitDir, fmt.Sprintf("yah-%s.run.lock", slug))
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	lockPath := filepath.Join(gitDir, fmt.Sprintf("yah-%s.run.lock", slug))
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
@@ -372,7 +460,11 @@ func ensureSummaryMD(ctx context.Context, hctx *core.Context, slug string, state
 
 	var diffStats []string
 	if hctx.Git != nil && hctx.Scope != nil {
-		for _, t := range hctx.Scope.Targets(state, nil, state.Rev, state.End) {
+		singleBase := ""
+		if !hctx.Scope.IsWorkspace() {
+			singleBase, _ = resolveFeatureBaseSHA(hctx, slug, state)
+		}
+		for _, t := range hctx.Scope.Targets(state, nil, singleBase, state.End) {
 			if t.BaseSHA == "" || t.EndSHA == "" || t.BaseSHA == t.EndSHA {
 				continue
 			}
@@ -448,7 +540,11 @@ func handleOrcaAutopilotCompletion(
 		return nil, notifyPlannerMsg(ctx, hctx, slug, state.Planner, msg)
 
 	case "ready", "changes", "fixed":
-		if reason, detail, _ := checkAutopilotCircuitBreakers(ctx, hctx, opts, state, nextEvent); reason != "" {
+		reason, detail, _, cbErr := checkAutopilotCircuitBreakers(ctx, hctx, opts, state, nextEvent)
+		if cbErr != nil {
+			return nil, cbErr
+		}
+		if reason != "" {
 			pauseAutopilot(state, reason, detail)
 			if err := save(nextEvent); err != nil {
 				return nil, err
@@ -457,18 +553,10 @@ func handleOrcaAutopilotCompletion(
 			msg := fmt.Sprintf("[yah] %s — %s, исправлений %d/3.\n%s\n%s", slug, nextEvent, count, autopilotPausedGuidance(slug, state.Auto), guidance)
 			return nil, notifyPlannerMsg(ctx, hctx, slug, state.Planner, msg)
 		}
+		stepAction, stepArg, _ := nextAutopilotStepAction(nextEvent, state.End)
 		stepOpts := opts
-		switch nextEvent {
-		case "ready":
-			stepOpts.Action = "approve"
-			stepOpts.Arg = state.End
-		case "changes":
-			stepOpts.Action = "fix"
-			stepOpts.Arg = ""
-		case "fixed":
-			stepOpts.Action = "recheck"
-			stepOpts.Arg = ""
-		}
+		stepOpts.Action = stepAction
+		stepOpts.Arg = stepArg
 		pending, err := handleDispatch(ctx, hctx, stepOpts, nextEvent, count, specPath, implPath, reportPath, state, save)
 		if err != nil {
 			if state.Auto != nil && !state.Auto.Active && state.Auto.PausedReason == "manual_edit" {
@@ -565,7 +653,6 @@ func handleResume(
 	if isHeadlessRuntime(hctx) {
 		switch stage {
 		case "building", "fixing", "reviewing":
-			// run.lock is held, so previous CLI session is dead; restart active stage in a fresh session without incrementing Fixes.
 			branch, err := hctx.Git.Run(ctx, hctx.Root, "branch", "--show-current")
 			if err != nil {
 				return nil, err
@@ -587,6 +674,10 @@ func handleResume(
 				return nil, err
 			}
 			stateCopy := state.Clone()
+			dispatchFn := opts.DispatchFn
+			if dispatchFn == nil {
+				dispatchFn = role.Launch
+			}
 			return &pendingDispatch{
 				launchOpts: role.LaunchOptions{
 					Role:          targetRole,
@@ -602,7 +693,7 @@ func handleResume(
 				previous:   state.Clone(),
 				prevStage:  stage,
 				afterEv:    &core.TransitionEvent{Slug: opts.Slug, Action: "resume", FromStage: stage, NextStage: stage, Role: targetRole, Branch: branch, State: state},
-				dispatchFn: func() func(context.Context, *core.Context, role.LaunchOptions) (map[string]any, error) { if opts.DispatchFn != nil { return opts.DispatchFn }; return role.Launch }(),
+				dispatchFn: dispatchFn,
 			}, nil
 		default:
 			return nil, save(stage)
@@ -610,9 +701,12 @@ func handleResume(
 	}
 
 	// Orca mode:
-	switch stage {
-	case "ready", "changes", "fixed":
-		if reason, detail, code := checkAutopilotCircuitBreakers(ctx, hctx, opts, state, stage); reason != "" {
+	if stepAction, stepArg, ok := nextAutopilotStepAction(stage, state.End); ok {
+		reason, detail, code, cbErr := checkAutopilotCircuitBreakers(ctx, hctx, opts, state, stage)
+		if cbErr != nil {
+			return nil, cbErr
+		}
+		if reason != "" {
 			pauseAutopilot(state, reason, detail)
 			if err := save(stage); err != nil {
 				return nil, err
@@ -620,19 +714,11 @@ func handleResume(
 			return nil, core.WithExitCode(code, errors.New(detail))
 		}
 		stepOpts := opts
-		switch stage {
-		case "ready":
-			stepOpts.Action = "approve"
-			stepOpts.Arg = state.End
-		case "changes":
-			stepOpts.Action = "fix"
-			stepOpts.Arg = ""
-		case "fixed":
-			stepOpts.Action = "recheck"
-			stepOpts.Arg = ""
-		}
+		stepOpts.Action = stepAction
+		stepOpts.Arg = stepArg
 		return handleDispatch(ctx, hctx, stepOpts, stage, count, specPath, implPath, reportPath, state, save)
-	case "accepted":
+	}
+	if stage == "accepted" {
 		matches, escErr := checkEscalatePaths(ctx, hctx, opts, state)
 		if escErr != nil {
 			return nil, escErr
@@ -653,10 +739,9 @@ func handleResume(
 			return nil, err
 		}
 		return nil, notifyPlannerMsg(ctx, hctx, opts.Slug, state.Planner, autopilotAcceptedGuidance(opts.Slug, state.Auto.StopAt))
-	default:
-		// Active stage in Orca: just re-enable auto.active without duplicate dispatch.
-		return nil, save(stage)
 	}
+	// Active stage in Orca: just re-enable auto.active without duplicate dispatch.
+	return nil, save(stage)
 }
 
 func runHeadlessAutopilotLoop(
@@ -675,10 +760,13 @@ func runHeadlessAutopilotLoop(
 					if errors.Is(err, core.ErrIdleTimeout) {
 						reason = "idle_timeout"
 					}
-					_ = hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(st *core.FlowState, save func(string) error) error {
+					lockErr := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(st *core.FlowState, save func(string) error) error {
 						pauseAutopilot(st, reason, err.Error())
 						return save(st.EffectiveStage())
 					})
+					if lockErr != nil {
+						return lockErr
+					}
 					return core.WithExitCode(core.ExitBudgetExceeded, err)
 				}
 				return err
@@ -687,8 +775,6 @@ func runHeadlessAutopilotLoop(
 
 		// Reload state after headless role execution.
 		var cur core.FlowState
-		var stepAction string
-		var stepArg string
 		var nextPending *pendingDispatch
 		var loopErr error
 		var doneLoop bool
@@ -700,7 +786,9 @@ func runHeadlessAutopilotLoop(
 			if pending != nil && state.Token != "" && state.Token == pending.launchOpts.DispatchToken &&
 				(stage == "building" || stage == "fixing" || stage == "reviewing") {
 				pauseAutopilot(state, "missing_done", fmt.Sprintf("Агент на этапе %s завершился без вызова FLOW done/blocked.", stage))
-				_ = saveRaw(stage)
+				if err := saveRaw(stage); err != nil {
+					return err
+				}
 				loopErr = core.WithExitCode(core.ExitNeedsHuman, errors.New(state.Auto.PausedDetail))
 				doneLoop = true
 				return nil
@@ -714,28 +802,28 @@ func runHeadlessAutopilotLoop(
 			switch stage {
 			case "limit", "blocked":
 				pauseAutopilot(state, stage, fmt.Sprintf("Автопилот остановлен на этапе %s.", stage))
-				_ = saveRaw(stage)
+				if err := saveRaw(stage); err != nil {
+					return err
+				}
 				loopErr = core.WithExitCode(core.ExitBlockedOrLimit, errors.New(state.Auto.PausedDetail))
 				doneLoop = true
 				return nil
 
 			case "ready", "changes", "fixed":
-				if reason, detail, code := checkAutopilotCircuitBreakers(ctx, hctx, opts, state, stage); reason != "" {
+				reason, detail, code, cbErr := checkAutopilotCircuitBreakers(ctx, hctx, opts, state, stage)
+				if cbErr != nil {
+					return cbErr
+				}
+				if reason != "" {
 					pauseAutopilot(state, reason, detail)
-					_ = saveRaw(stage)
+					if err := saveRaw(stage); err != nil {
+						return err
+					}
 					loopErr = core.WithExitCode(code, errors.New(detail))
 					doneLoop = true
 					return nil
 				}
-				switch stage {
-				case "ready":
-					stepAction = "approve"
-					stepArg = state.End
-				case "changes":
-					stepAction = "fix"
-				case "fixed":
-					stepAction = "recheck"
-				}
+				stepAction, stepArg, _ := nextAutopilotStepAction(stage, state.End)
 				save := func(ns string) error {
 					if err := saveRaw(ns); err != nil {
 						return err
@@ -768,24 +856,29 @@ func runHeadlessAutopilotLoop(
 				if len(matches) > 0 {
 					state.Auto.EscalateMatches = matches
 					pauseAutopilot(state, "escalate_paths", "Изменены пути из escalate_paths: "+strings.Join(matches, ", "))
-					_ = saveRaw(stage)
+					if err := saveRaw(stage); err != nil {
+						return err
+					}
 					loopErr = core.WithExitCode(core.ExitNeedsHuman, errors.New(state.Auto.PausedDetail))
 					doneLoop = true
 					return nil
 				}
 				if state.Auto.StopAt == "accepted" || state.Auto.StopAt == "" {
 					state.Auto.Active = false
-					_ = saveRaw(stage)
+					if err := saveRaw(stage); err != nil {
+						return err
+					}
 					doneLoop = true
 					return nil
 				}
-				// draft-pr or finish: executed outside lock below.
 				doneLoop = false
 				return nil
 
 			case "merged", "pr_open", "prepared":
 				state.Auto.Active = false
-				_ = saveRaw(stage)
+				if err := saveRaw(stage); err != nil {
+					return err
+				}
 				doneLoop = true
 				return nil
 
@@ -809,17 +902,18 @@ func runHeadlessAutopilotLoop(
 		if cur.EffectiveStage() == "accepted" && cur.Auto != nil && cur.Auto.Active &&
 			(cur.Auto.StopAt == "draft-pr" || cur.Auto.StopAt == "finish") {
 			if err := ensureSummaryMD(ctx, hctx, opts.Slug, &cur); err != nil {
-				_ = hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(st *core.FlowState, saveRaw func(string) error) error {
+				if lockErr := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(st *core.FlowState, saveRaw func(string) error) error {
 					pauseAutopilot(st, "finish_error", err.Error())
 					return saveRaw(st.EffectiveStage())
-				})
+				}); lockErr != nil {
+					return lockErr
+				}
 				return core.WithExitCode(core.ExitNeedsHuman, err)
 			}
 			planOpts := finish.PlanOptions{
 				DraftOnly:        cur.Auto.StopAt == "draft-pr",
 				DisableAutoMerge: shouldDisableAutoMerge(hctx, &cur),
 			}
-			var mergeResult map[string]any
 			var finishErr error
 			err := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(state *core.FlowState, saveRaw func(string) error) error {
 				info, err := finish.PlanWithOptions(ctx, hctx, opts.Slug, state, planOpts)
@@ -844,38 +938,13 @@ func runHeadlessAutopilotLoop(
 					pauseAutopilot(state, "finish_error", err.Error())
 					return saveRaw(state.EffectiveStage())
 				}
-				mergeResult = merged
-				state.Merged = merged
-				finalStage := "merged"
-				if urls, ok := merged["pr_urls"].(map[string]string); ok {
-					state.PRURLs = urls
-					finalStage = "pr_open"
-				} else if merged["finish_mode"] == "manual" {
-					finalStage = "prepared"
-				}
-				state.Auto.Active = false
-				if err := saveRaw(finalStage); err != nil {
-					return err
-				}
-				_ = hctx.Hooks.EmitAfterFinish(ctx, hctx, &core.FinishEvent{
-					Slug: opts.Slug, Action: "merge", State: state, Result: merged,
-				})
-				mergedEv := &core.TransitionEvent{
-					Slug: opts.Slug, Action: "finish", FromStage: "accepted", NextStage: finalStage, State: state,
-				}
-				_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, mergedEv)
-				flushWarnings(hctx, mergedEv)
-				return nil
+				return applyFinishResult(ctx, hctx, opts.Slug, "accepted", state, merged, saveRaw)
 			})
 			if err != nil {
 				return err
 			}
 			if finishErr != nil {
 				return core.WithExitCode(core.ExitNeedsHuman, finishErr)
-			}
-			if hctx.Stdout != nil && mergeResult != nil {
-				// Output already handled by normal finish or printJSON if needed.
-				_ = mergeResult
 			}
 			return nil
 		}

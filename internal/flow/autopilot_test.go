@@ -282,9 +282,13 @@ func TestHeadlessCLIAutopilotLoopAndLocks(t *testing.T) {
 	if round != 4 {
 		t.Fatalf("expected 4 rounds, got %d", round)
 	}
-	// stop_at=finish should have auto-generated summary.md and merged!
-	if _, statErr := os.Stat(filepath.Join(wtDir, "docs", "features", "demo", "summary.md")); statErr != nil {
+	// stop_at=finish should have auto-generated summary.md (with git diff --stat!) and merged!
+	summaryData, statErr := os.ReadFile(filepath.Join(wtDir, "docs", "features", "demo", "summary.md"))
+	if statErr != nil {
 		t.Fatalf("expected auto-generated summary.md: %v", statErr)
+	}
+	if !strings.Contains(string(summaryData), "git diff --stat") {
+		t.Fatalf("expected git diff --stat section in auto-generated summary.md, got:\n%s", string(summaryData))
 	}
 	stPath, _ := hctx.Store.StatePath(ctx, wtDir, "demo")
 	st, _ := hctx.Store.Load(stPath)
@@ -341,7 +345,7 @@ func TestAutopilotCircuitBreakersAndManualReject(t *testing.T) {
 		t.Fatalf("expected auto.active=false and paused_reason=manual_off, got %+v", st.Auto)
 	}
 
-	// 5. escalate_paths pauses on accepted with ExitNeedsHuman (2).
+	// 5. escalate_paths pauses on accepted with ExitNeedsHuman (2) WITHOUT overwriting state.Rev ("1").
 	hCLI.Config.Auto = &core.AutoConfig{
 		StopAt:        "finish",
 		EscalatePaths: []string{"db/**"},
@@ -349,7 +353,7 @@ func TestAutopilotCircuitBreakersAndManualReject(t *testing.T) {
 	endSHA := commitBuilderArtifact(t, hCLI.Git, wtDir, baseSHA, "db/001.sql", "CREATE TABLE x(id INT);\n")
 	writeReviewArtifact(t, wtDir, baseSHA, endSHA, "принято", "")
 	err = hCLI.Store.WithLock(ctx, wtDir, "demo", func(s *core.FlowState, save func(string) error) error {
-		s.Rev = baseSHA
+		s.Rev = "1"
 		s.End = endSHA
 		s.Approved = endSHA
 		s.Auto.StopAt = "finish"
@@ -361,5 +365,42 @@ func TestAutopilotCircuitBreakersAndManualReject(t *testing.T) {
 	err = flow.Run(ctx, hCLI, flow.Options{Slug: "demo", Action: "resume"})
 	if !errors.As(err, &ec) || ec.Code != core.ExitNeedsHuman {
 		t.Fatalf("expected ExitNeedsHuman (2) on escalate_paths, got %v", err)
+	}
+
+	// 6. manual_edit pauses on dispatch and preserves SnapshotTrees so subsequent resume succeeds!
+	orcaRT := &stubRuntime{name: "orca", headless: false}
+	_, wtOrca, baseOrca, hOrca, _, _ := setupAutoHarness(t, orcaRT)
+	var orcaDispatched []string
+	orcaDispatch := func(_ context.Context, _ *core.Context, opts role.LaunchOptions) (map[string]any, error) {
+		orcaDispatched = append(orcaDispatched, opts.Role+":"+opts.DispatchToken)
+		return map[string]any{"session": "s1"}, nil
+	}
+	if err := flow.Run(ctx, hOrca, flow.Options{Slug: "demo", Action: "build", Auto: true, DispatchFn: orcaDispatch}); err != nil {
+		t.Fatal(err)
+	}
+	tok := strings.TrimPrefix(orcaDispatched[0], "builder:")
+	endOrca := commitBuilderArtifact(t, hOrca.Git, wtOrca, baseOrca, "m.go", "package app\nfunc M() {}\n")
+	// Inject a manual edit AFTER Builder's commit/done snapshot by modifying a tracked file on disk before done->approve.
+	// First complete building -> ready (wait: EditGuard captures snapshot on done, so we simulate manual edit after done).
+	// Instead, run done with Auto=false first? No, test manual edit between ready and resume by pausing on ready.
+	_ = endOrca
+	if err := flow.Run(ctx, hOrca, flow.Options{Slug: "demo", Action: "auto", Arg: "off"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := flow.Run(ctx, hOrca, flow.Options{Slug: "demo", Action: "done", Arg: tok, DispatchFn: orcaDispatch}); err != nil {
+		t.Fatal(err)
+	}
+	// Make a manual edit to summary.md (allowed by Snapshot, tracked by EditGuard).
+	if err := os.WriteFile(filepath.Join(wtOrca, "docs", "features", "demo", "summary.md"), []byte("# Summary\nmanual note\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// resume tries to dispatch approve -> EditGuard catches manual_edit -> pauses with ExitNeedsHuman (2).
+	err = flow.Run(ctx, hOrca, flow.Options{Slug: "demo", Action: "resume", DispatchFn: orcaDispatch})
+	if !errors.As(err, &ec) || ec.Code != core.ExitNeedsHuman {
+		t.Fatalf("expected ExitNeedsHuman (2) on manual_edit, got %v", err)
+	}
+	// Second resume without further edits must NOT re-trigger manual_edit (SnapshotTrees was preserved)!
+	if err := flow.Run(ctx, hOrca, flow.Options{Slug: "demo", Action: "resume", DispatchFn: orcaDispatch}); err != nil {
+		t.Fatalf("expected second resume after manual_edit to succeed, got %v", err)
 	}
 }

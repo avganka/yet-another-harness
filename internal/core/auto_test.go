@@ -86,6 +86,12 @@ func TestMergeAutoConfigStrictestWins(t *testing.T) {
 	if offMerged.StopAt != "off" {
 		t.Fatalf("expected off to win, got %q", offMerged.StopAt)
 	}
+
+	// Service with only escalate_paths must NOT tighten root's finish/45m/20m with defaults.
+	partialMerged := MergeAutoConfig(root, AutoConfig{EscalatePaths: []string{"secrets/**"}})
+	if partialMerged.StopAt != "finish" || partialMerged.MaxWallTime != "45m" || partialMerged.StepTimeout != "20m" {
+		t.Fatalf("partial service override tightened root config: %+v", partialMerged)
+	}
 }
 
 func TestMatchPathGlob(t *testing.T) {

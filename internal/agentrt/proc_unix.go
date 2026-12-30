@@ -16,6 +16,8 @@ func killProcessGroup(cmd *exec.Cmd) {
 		return
 	}
 	// Negative PID targets the entire process group created via Setpgid: true.
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if cmd.Process.Pid > 0 {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	_ = cmd.Process.Kill()
 }

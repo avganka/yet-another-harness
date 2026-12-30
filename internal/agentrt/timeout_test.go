@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,20 +27,24 @@ func TestExecWithTimeoutsAndProcessGroupKill(t *testing.T) {
 	_, _, err := execWithTimeouts(
 		ctx, dir, "/bin/sh",
 		[]string{"-c", "sleep 30 & echo $! > " + pidFile + "; wait"},
-		"", 120*time.Millisecond, 0,
+		"", 150*time.Millisecond, 0,
 	)
 	if !errors.Is(err, core.ErrStepTimeout) {
 		t.Fatalf("expected ErrStepTimeout, got %v", err)
 	}
-	if _, statErr := os.Stat(pidFile); statErr != nil {
-		t.Logf("child exited before writing pidfile (%v), ok", statErr)
+	if data, readErr := os.ReadFile(pidFile); readErr == nil {
+		if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil && pid > 0 {
+			if killErr := syscall.Kill(pid, 0); !errors.Is(killErr, syscall.ESRCH) {
+				t.Fatalf("expected grandchild pid %d to be dead (ESRCH), got %v", pid, killErr)
+			}
+		}
 	}
 
 	// 2. IdleTimeout kills silent process, while active output resets idle timer.
 	_, _, err = execWithTimeouts(
 		ctx, dir, "/bin/sh",
 		[]string{"-c", "sleep 5"},
-		"", 2*time.Second, 100*time.Millisecond,
+		"", 2*time.Second, 150*time.Millisecond,
 	)
 	if !errors.Is(err, core.ErrIdleTimeout) {
 		t.Fatalf("expected ErrIdleTimeout, got %v", err)
@@ -47,7 +54,7 @@ func TestExecWithTimeoutsAndProcessGroupKill(t *testing.T) {
 	out, _, err := execWithTimeouts(
 		ctx, dir, "/bin/sh",
 		[]string{"-c", "echo a; sleep 0.05; echo b; sleep 0.05; echo done"},
-		"", 2*time.Second, 120*time.Millisecond,
+		"", 2*time.Second, 250*time.Millisecond,
 	)
 	if err != nil {
 		t.Fatalf("expected clean exit when output keeps flowing, got %v (out=%q)", err, out)

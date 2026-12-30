@@ -21,11 +21,12 @@ func MatchPathGlob(pattern, target string) bool {
 
 func normalizeGlobPath(s string) string {
 	s = filepath.ToSlash(strings.TrimSpace(s))
+	s = path.Clean(s)
+	if s == "." || s == "/" || s == ".." || strings.HasPrefix(s, "../") {
+		return ""
+	}
 	s = strings.TrimPrefix(s, "./")
 	s = strings.TrimPrefix(s, "/")
-	for strings.Contains(s, "//") {
-		s = strings.ReplaceAll(s, "//", "/")
-	}
 	return strings.TrimSuffix(s, "/")
 }
 

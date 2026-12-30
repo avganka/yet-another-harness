@@ -216,7 +216,7 @@ func transitionLocked(
 	case "finish-plan":
 		planOpts := finish.PlanOptions{
 			DraftOnly:        opts.Draft,
-			DisableAutoMerge: shouldDisableAutoMerge(hctx, state),
+			DisableAutoMerge: state.Auto != nil && state.Auto.Active && shouldDisableAutoMerge(hctx, state),
 		}
 		info, err := finish.PlanWithOptions(ctx, hctx, slug, state, planOpts)
 		if err != nil {
@@ -237,35 +237,15 @@ func transitionLocked(
 	case "finish":
 		planOpts := finish.PlanOptions{
 			DraftOnly:        opts.Draft,
-			DisableAutoMerge: shouldDisableAutoMerge(hctx, state),
+			DisableAutoMerge: state.Auto != nil && state.Auto.Active && shouldDisableAutoMerge(hctx, state),
 		}
 		merged, err := finish.MergeWithOptions(ctx, hctx, slug, state, arg, planOpts)
 		if err != nil {
 			return nil, err
 		}
-		state.Merged = merged
-		finalStage := "merged"
-		if urls, ok := merged["pr_urls"].(map[string]string); ok {
-			state.PRURLs = urls
-			finalStage = "pr_open"
-		} else if merged["finish_mode"] == "manual" {
-			finalStage = "prepared"
-		}
-		if state.Auto != nil && state.Auto.Active {
-			state.Auto.Active = false
-		}
-		if err := save(finalStage); err != nil {
+		if err := applyFinishResult(ctx, hctx, slug, stage, state, merged, save); err != nil {
 			return nil, err
 		}
-		// Emit AfterFinish and AfterTransition AFTER state is durably saved as "merged".
-		_ = hctx.Hooks.EmitAfterFinish(ctx, hctx, &core.FinishEvent{
-			Slug: slug, Action: "merge", State: state, Result: merged,
-		})
-		mergedEv := &core.TransitionEvent{
-			Slug: slug, Action: "finish", FromStage: stage, NextStage: finalStage, State: state,
-		}
-		_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, mergedEv)
-		flushWarnings(hctx, mergedEv)
 		printJSON(state.Merged)
 		return nil, nil
 
@@ -984,7 +964,10 @@ func handleDispatch(
 	if state.Auto != nil && state.Auto.Active {
 		if len(state.ManualEdits) > 0 && action != "build" && action != "fallback" {
 			detail := "Обнаружены ручные правки: " + strings.Join(state.ManualEdits, ", ")
+			updatedTrees := state.SnapshotTrees
 			*state = previous
+			state.SnapshotTrees = updatedTrees
+			state.ManualEdits = nil
 			if state.Auto == nil {
 				state.Auto = &core.AutoState{}
 			}

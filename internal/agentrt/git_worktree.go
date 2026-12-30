@@ -450,23 +450,30 @@ func execWithTimeouts(
 		idleCh = idleTicker.C
 	}
 
+	waitAfterKill := func() {
+		select {
+		case <-doneCh:
+		case <-time.After(2 * time.Second):
+		}
+	}
+
 	for {
 		select {
 		case err := <-doneCh:
 			return outBuf.String(), errBuf.String(), err
 		case <-ctx.Done():
 			killProcessGroup(cmd)
-			<-doneCh
+			waitAfterKill()
 			return outBuf.String(), errBuf.String(), ctx.Err()
 		case <-stepCh:
 			killProcessGroup(cmd)
-			<-doneCh
+			waitAfterKill()
 			return outBuf.String(), errBuf.String(), core.ErrStepTimeout
 		case <-idleCh:
 			last := time.Unix(0, lastActivity.Load())
 			if time.Since(last) >= idleTimeout {
 				killProcessGroup(cmd)
-				<-doneCh
+				waitAfterKill()
 				return outBuf.String(), errBuf.String(), core.ErrIdleTimeout
 			}
 		}

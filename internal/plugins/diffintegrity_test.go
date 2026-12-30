@@ -103,12 +103,13 @@ func TestDiffIntegrityPluginAndRoutineChecks(t *testing.T) {
 		t.Fatal("expected routine-checks-passed section in reviewer PromptDynamic")
 	}
 
-	// 2. Dirty diff with test skip, suppressor, check-config (.eslintrc.json + .yah.json).
+	// 2. Dirty diff with test skip (incl. #[ignore = "reason"]), suppressor, check-config (.eslintrc.json + .yah.json).
 	dirtyEnd := commitFiles(t, dir, map[string]string{
-		"main_test.go":  "package main\nimport \"testing\"\nfunc TestAdd(t *testing.T) { t.Skip(\"flaky\") }\n",
-		"main.go":       "package main\n//nolint:all\nfunc add(a, b int) int { return a + b }\n",
+		"main_test.go":   "package main\nimport \"testing\"\nfunc TestAdd(t *testing.T) { t.Skip(\"flaky\") }\n",
+		"lib_test.rs":    "#[test]\n#[ignore = \"slow\"]\nfn it_works() {}\n",
+		"main.go":        "package main\n//nolint:all\nfunc add(a, b int) int { return a + b }\n",
 		".eslintrc.json": "{}",
-		".yah.json":     `{"routine_checks":["true"],"auto":{"stop_at":"accepted"}}`,
+		".yah.json":      `{"routine_checks":["true"],"auto":{"stop_at":"accepted"}}`,
 	})
 	state2 := &core.FlowState{Stage: "building", Rev: cleanEnd, End: dirtyEnd}
 	ev2 := &core.TransitionEvent{
