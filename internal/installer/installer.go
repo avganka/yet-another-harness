@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -25,6 +26,7 @@ type Options struct {
 	WithHooks     bool
 	WorkspaceMode bool
 	NoCommit      bool
+	SkipHints     bool
 
 	Stdout io.Writer
 	Stderr io.Writer
@@ -81,6 +83,7 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		WithHooks:     withHooks,
 		WorkspaceMode: wsMode && !embedded,
 		NoCommit:      opts.NoCommit,
+		SkipHints:     wsMode && !opts.DryRun,
 		Stdout:        opts.Stdout,
 		Stderr:        opts.Stderr,
 	}); err != nil {
@@ -107,6 +110,7 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 			syncPaths = []string{workspace.ServicesDoc}
 		}
 		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync workspace services", stderr, stderr, syncPaths)
+		PrintOptionalHints(ctx, git, absTarget, true, true, stdout)
 	}
 	return nil
 }
@@ -242,24 +246,22 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	if opts.WithHooks {
 		if opts.DryRun {
 			fmt.Fprintln(stdout, "Установить git-хуки — .git/hooks/{pre-commit,pre-push}")
-		} else {
-			var res any
-			if workspace.IsWorkspace(absTarget) {
-				res, err = workspace.InstallWorkspaceGuardrails(ctx, git, absTarget)
-			} else {
-				res, err = guardrails.Install(ctx, git, absTarget, nil)
-			}
+		} else if workspace.IsWorkspace(absTarget) {
+			res, err := workspace.InstallWorkspaceGuardrails(ctx, git, absTarget)
 			if err != nil {
 				return err
 			}
-			encoded, _ := json.Marshal(res)
-			fmt.Fprintln(stdout, string(encoded))
+			printWorkspaceGuardrailsResult(stdout, res)
+		} else {
+			res, err := guardrails.Install(ctx, git, absTarget, nil)
+			if err != nil {
+				return err
+			}
+			printGuardrailsResult(stdout, res, "")
 		}
 	}
-	if !opts.DryRun && !embedded {
-		isGit := workspace.IsGitRepo(ctx, git, absTarget)
-		hooksInstalled := isGit && guardrails.HasManagedHooks(ctx, git, absTarget)
-		printOptionalHints(absTarget, opts.WorkspaceMode, wsExisted, isGit, hooksInstalled, stdout)
+	if !opts.DryRun && !opts.SkipHints {
+		PrintOptionalHints(ctx, git, absTarget, opts.WorkspaceMode, wsExisted, stdout)
 	}
 
 	return nil
@@ -433,7 +435,84 @@ func (p *templatePlan) install(dryRun bool, stdout io.Writer) ([]string, bool, e
 	return touched, hadUpdates, nil
 }
 
-func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled bool, out io.Writer) {
+func printGuardrailsResult(out io.Writer, res map[string]string, prefix string) {
+	if len(res) == 0 {
+		return
+	}
+	var coreHooksMsg string
+	allCoreHooks := true
+	for _, k := range []string{"pre-commit", "pre-push"} {
+		v, ok := res[k]
+		if !ok || !strings.HasPrefix(v, "skipped (core.hooksPath=") {
+			allCoreHooks = false
+			break
+		}
+		coreHooksMsg = strings.TrimSuffix(strings.TrimPrefix(v, "skipped (core.hooksPath="), ")")
+	}
+	if allCoreHooks && coreHooksMsg != "" {
+		fmt.Fprintf(out, "%sGit-хуки пропущены: настроен core.hooksPath=%s (.git/hooks и %s не изменены; перенеси проверки вручную или отключи core.hooksPath)\n", prefix, coreHooksMsg, coreHooksMsg)
+		return
+	}
+	keys := make([]string, 0, len(res))
+	for k := range res {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, name := range keys {
+		status := res[name]
+		switch status {
+		case "installed":
+			fmt.Fprintf(out, "%sGit-хук %s — установлен\n", prefix, name)
+		case "skipped (custom hook exists)":
+			fmt.Fprintf(out, "%sGit-хук %s — пропущен (существующий пользовательский хук сохранён)\n", prefix, name)
+		default:
+			fmt.Fprintf(out, "%sGit-хук %s — %s\n", prefix, name, status)
+		}
+	}
+}
+
+func printWorkspaceGuardrailsResult(out io.Writer, res map[string]any) {
+	if wsRes, ok := res["workspace"].(map[string]string); ok {
+		printGuardrailsResult(out, wsRes, "")
+	}
+	repos, ok := res["repos"].(map[string]any)
+	if !ok {
+		return
+	}
+	names := make([]string, 0, len(repos))
+	for name := range repos {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		prefix := fmt.Sprintf("[%s] ", name)
+		if m, ok := repos[name].(map[string]string); ok {
+			printGuardrailsResult(out, m, prefix)
+		} else {
+			fmt.Fprintf(out, "%sGit-хуки — %v\n", prefix, repos[name])
+		}
+	}
+}
+
+// PrintOptionalHints prints post-install optional setup hints at the end of install/sync.
+func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, wsMode, wsExisted bool, out io.Writer) {
+	if isSelfHost(target) {
+		return
+	}
+	if git == nil {
+		git = core.NewExecGitRunner()
+	}
+	if out == nil {
+		out = os.Stdout
+	}
+	embedded := embeddedDocs(target)
+	isGit := workspace.IsGitRepo(ctx, git, target)
+	hooksInstalled := isGit && guardrails.HasManagedHooks(ctx, git, target)
+	coreHooksPath := ""
+	if isGit {
+		coreHooksPath = guardrails.CoreHooksPath(ctx, git, target)
+	}
+
 	var hints []string
 	if wsMode {
 		hints = append(hints,
@@ -443,10 +522,19 @@ func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled 
 		)
 	}
 	if isGit && !hooksInstalled {
-		hints = append(hints, "Git-гардрейлы: yah gates install-hooks (или перезапусти install с --with-hooks)")
+		if coreHooksPath != "" {
+			hints = append(hints, fmt.Sprintf("Git-гардрейлы пропущены из-за core.hooksPath=%s — при необходимости перенеси проверки или отключи core.hooksPath и запусти yah gates install-hooks", coreHooksPath))
+		} else {
+			hints = append(hints, "Git-гардрейлы: yah gates install-hooks (или перезапусти install с --with-hooks)")
+		}
 	}
 	if _, err := os.Stat(filepath.Join(target, "ARCHITECTURE.md")); os.IsNotExist(err) {
-		hints = append(hints, "Профиль проекта (экономит контекст): cp docs/agent-workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
+		hints = append(hints, "Профиль проекта (экономит контекст): запусти $project-init в чате агента для создания ARCHITECTURE.md (≤60 строк) и настройки .yah.json")
+		if embedded {
+			hints = append(hints, "Или вручную: yah doc ARCHITECTURE-TEMPLATE > ARCHITECTURE.md и заполни ≤60 строк")
+		} else {
+			hints = append(hints, "Или вручную: cp docs/agent-workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
+		}
 	}
 	_, mainErr := os.Stat(filepath.Join(target, ".yah.json"))
 	_, fallbackErr := os.Stat(filepath.Join(target, "docs", "agent-workflow", "config.json"))
@@ -464,16 +552,29 @@ func printOptionalHints(target string, wsMode, wsExisted, isGit, hooksInstalled 
 			hints = append(hints, `Быстрые проверки до Reviewer: создай .yah.json с {"routine_checks": ["..."]}`)
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(target, "AGENTS.md")); err == nil {
-		text := string(data)
-		if !strings.Contains(text, "ARCHITECTURE.md") {
-			hints = append(hints, "В AGENTS.md можно добавить строку: «Если в корне есть ARCHITECTURE.md, прочитай его перед разведкой репозитория.»")
+	if cfg, err := core.LoadGateConfig(target); err != nil || len(cfg.Hooks) == 0 {
+		if candidates := DetectHookCandidates(target); len(candidates) > 0 {
+			var sources []string
+			for _, c := range candidates {
+				if !slices.Contains(sources, c.Source) {
+					sources = append(sources, c.Source)
+				}
+			}
+			hints = append(hints, fmt.Sprintf("Найдены кандидаты проектных hooks (%s) — подключи нужные через $migrate / $project-init (см. docs/plugins-and-hooks.md)", strings.Join(sources, ", ")))
 		}
-		if !strings.Contains(text, "role-orchestrator.md") {
-			hints = append(hints, "Для защиты main от прямых правок добавь в AGENTS.md правило Оркестратора: «На основной ветке без роли фичи не правь код — работай как Оркестратор по docs/agent-workflow/role-orchestrator.md.»")
-		}
-		if !strings.Contains(text, "critical-thinking.md") {
-			hints = append(hints, "Для защиты от поддакивания добавь в AGENTS.md ссылку на docs/agent-workflow/critical-thinking.md (и `$council` в список служебных скиллов на main).")
+	}
+	if !embedded {
+		if data, err := os.ReadFile(filepath.Join(target, "AGENTS.md")); err == nil {
+			text := string(data)
+			if !strings.Contains(text, "ARCHITECTURE.md") {
+				hints = append(hints, "В AGENTS.md можно добавить строку: «Если в корне есть ARCHITECTURE.md, прочитай его перед разведкой репозитория.»")
+			}
+			if !strings.Contains(text, "role-orchestrator.md") {
+				hints = append(hints, "Для защиты main от прямых правок добавь в AGENTS.md правило Оркестратора: «На основной ветке без роли фичи не правь код — работай как Оркестратор по docs/agent-workflow/role-orchestrator.md.»")
+			}
+			if !strings.Contains(text, "critical-thinking.md") {
+				hints = append(hints, "Для защиты от поддакивания добавь в AGENTS.md ссылку на docs/agent-workflow/critical-thinking.md (и `$council` в список служебных скиллов на main).")
+			}
 		}
 	}
 	if len(hints) > 0 {

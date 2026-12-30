@@ -1,11 +1,11 @@
 ---
 name: project-init
-description: "Разовый онбординг проекта после install.sh: собрать компактный ARCHITECTURE.md, быстрый .yah.json и (для UI) DESIGN.md."
+description: "Разовый онбординг проекта после yah install: собрать компактный ARCHITECTURE.md, быстрый .yah.json и (для UI) DESIGN.md."
 ---
 
 # Project Init (Разовый профиль проекта)
 
-Запускай один раз после `install.sh` в новом или существующем репозитории. Production-код не меняй.
+Запускай один раз после `yah install` в новом или существующем репозитории. Production-код не меняй.
 
 ## Шаги
 

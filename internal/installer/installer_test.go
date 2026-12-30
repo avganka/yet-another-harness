@@ -333,3 +333,125 @@ func TestPrimaryBranchForPresetAndCollisionProtection(t *testing.T) {
 		t.Fatalf("expected master fallback, got %q", got)
 	}
 }
+
+func TestRunHumanReadableHooksOutputAndCoreHooksPath(t *testing.T) {
+	git := core.NewExecGitRunner()
+	ctx := t.Context()
+
+	// Case 1: custom pre-push preserved + pre-commit installed.
+	dir1 := initGitProject(t, t.TempDir())
+	hooksDir := filepath.Join(dir1, ".git", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "pre-push"), []byte("#!/usr/bin/env bash\necho custom\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out1 bytes.Buffer
+	if err := Run(ctx, git, Options{
+		Target:    dir1,
+		WithHooks: true,
+		NoCommit:  true,
+		Stdout:    &out1,
+		Stderr:    &out1,
+	}); err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	got1 := out1.String()
+	if strings.Contains(got1, `{"pre-commit"`) {
+		t.Fatalf("expected human-readable hook output instead of raw JSON, got:\n%s", got1)
+	}
+	if !strings.Contains(got1, "Git-хук pre-commit — установлен") || !strings.Contains(got1, "сохранён") {
+		t.Fatalf("expected human-readable installed/preserved messages, got:\n%s", got1)
+	}
+
+	// Case 2: core.hooksPath=.husky -> skipped with clear warning.
+	dir2 := initGitProject(t, t.TempDir())
+	if err := os.MkdirAll(filepath.Join(dir2, ".husky"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir2, "config", "core.hooksPath", ".husky"); err != nil {
+		t.Fatal(err)
+	}
+	var out2 bytes.Buffer
+	if err := Run(ctx, git, Options{
+		Target:    dir2,
+		WithHooks: true,
+		NoCommit:  true,
+		Stdout:    &out2,
+		Stderr:    &out2,
+	}); err != nil {
+		t.Fatalf("Run with core.hooksPath failed: %v", err)
+	}
+	got2 := out2.String()
+	if !strings.Contains(got2, "core.hooksPath=.husky") {
+		t.Fatalf("expected core.hooksPath=.husky warning, got:\n%s", got2)
+	}
+}
+
+func TestPrintOptionalHintsProjectInitEmbeddedAndHookCandidates(t *testing.T) {
+	git := core.NewExecGitRunner()
+	ctx := t.Context()
+
+	// Normal project with hook candidates and no ARCHITECTURE.md.
+	dir := initGitProject(t, t.TempDir())
+	if err := os.MkdirAll(filepath.Join(dir, ".husky"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".husky", "pre-commit"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "buf.yaml"), []byte("version: v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Run(ctx, git, Options{Target: dir, NoCommit: true, Stdout: &out, Stderr: &out}); err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"$project-init",
+		"cp docs/agent-workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md",
+		".husky/pre-commit",
+		"buf.yaml",
+		"docs/plugins-and-hooks.md",
+		"yah gates install-hooks",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in hints, got:\n%s", want, got)
+		}
+	}
+
+	// Suppresses hook candidates when .yah.json already configures hooks.
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"hooks":{"validate_done":[{"command":"echo ok"}]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	PrintOptionalHints(ctx, git, dir, false, false, &out)
+	if strings.Contains(out.String(), "кандидаты проектных hooks") {
+		t.Fatalf("expected hook candidates hint suppressed when hooks configured, got:\n%s", out.String())
+	}
+
+	// SkipHints suppresses hints in Run.
+	out.Reset()
+	if err := Run(ctx, git, Options{Target: dir, NoCommit: true, SkipHints: true, Stdout: &out, Stderr: &out}); err != nil {
+		t.Fatalf("Run with SkipHints failed: %v", err)
+	}
+	if strings.Contains(out.String(), "Опциональные настройки") {
+		t.Fatalf("expected no hints when SkipHints=true, got:\n%s", out.String())
+	}
+
+	// embedded_docs=true external project gets $project-init + yah doc ARCHITECTURE-TEMPLATE hint.
+	embDir := initGitProject(t, t.TempDir())
+	if err := os.WriteFile(filepath.Join(embDir, ".yah.json"), []byte(`{"embedded_docs":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := Run(ctx, git, Options{Target: embDir, NoCommit: true, Stdout: &out, Stderr: &out}); err != nil {
+		t.Fatalf("Run embedded failed: %v", err)
+	}
+	embOut := out.String()
+	if !strings.Contains(embOut, "$project-init") || !strings.Contains(embOut, "yah doc ARCHITECTURE-TEMPLATE > ARCHITECTURE.md") {
+		t.Fatalf("expected embedded hints with $project-init and yah doc ARCHITECTURE-TEMPLATE, got:\n%s", embOut)
+	}
+}

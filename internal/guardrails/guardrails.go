@@ -338,6 +338,13 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
 }
 
 func installHooks(ctx context.Context, git core.GitRunner, root, commit, push string) (map[string]string, error) {
+	if hp := CoreHooksPath(ctx, git, root); hp != "" {
+		msg := fmt.Sprintf("skipped (core.hooksPath=%s)", hp)
+		return map[string]string{
+			"pre-commit": msg,
+			"pre-push":   msg,
+		}, nil
+	}
 	commonDir, err := core.GitCommonDir(ctx, git, root)
 	if err != nil {
 		return nil, err
@@ -400,14 +407,72 @@ func Uninstall(ctx context.Context, git core.GitRunner, root string) (map[string
 	return results, nil
 }
 
-// HasManagedHooks reports whether root's git hooks directory contains any Orca-managed hook.
+// CoreHooksPath returns the configured git core.hooksPath if it points to a custom directory
+// (different from the default <commonDir>/hooks). When git is nil, it falls back to reading
+// <commonDir>/config directly from the filesystem.
+func CoreHooksPath(ctx context.Context, git core.GitRunner, root string) string {
+	var hp, commonDir string
+	if git != nil {
+		var err error
+		commonDir, err = core.GitCommonDir(ctx, git, root)
+		if err != nil {
+			return ""
+		}
+		out, err := git.Run(ctx, root, "config", "--get", "core.hooksPath")
+		if err != nil {
+			return ""
+		}
+		hp = strings.TrimSpace(out)
+	} else {
+		var ok bool
+		_, commonDir, ok = ResolveGitDirsNoGit(root)
+		if !ok {
+			return ""
+		}
+		hp = readCoreHooksPath(filepath.Join(commonDir, "config"))
+	}
+	if hp == "" {
+		return ""
+	}
+	resolved := hp
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(root, resolved)
+	}
+	resolved = filepath.Clean(resolved)
+	if r, err := filepath.EvalSymlinks(resolved); err == nil {
+		resolved = r
+	}
+	defaultHooks := filepath.Clean(filepath.Join(commonDir, "hooks"))
+	if r, err := filepath.EvalSymlinks(defaultHooks); err == nil {
+		defaultHooks = r
+	}
+	if resolved == defaultHooks {
+		return ""
+	}
+	return hp
+}
+
+// HasManagedHooks reports whether root's active git hooks directory contains any Orca-managed hook.
 func HasManagedHooks(ctx context.Context, git core.GitRunner, root string) bool {
-	commonDir, err := core.GitCommonDir(ctx, git, root)
-	if err != nil {
-		return false
+	if git == nil {
+		git = core.NewExecGitRunner()
+	}
+	var hooksDir string
+	if hp := CoreHooksPath(ctx, git, root); hp != "" {
+		if filepath.IsAbs(hp) {
+			hooksDir = filepath.Clean(hp)
+		} else {
+			hooksDir = filepath.Clean(filepath.Join(root, hp))
+		}
+	} else {
+		commonDir, err := core.GitCommonDir(ctx, git, root)
+		if err != nil {
+			return false
+		}
+		hooksDir = filepath.Join(commonDir, "hooks")
 	}
 	for _, name := range []string{"pre-commit", "pre-push"} {
-		data, err := os.ReadFile(filepath.Join(commonDir, "hooks", name))
+		data, err := os.ReadFile(filepath.Join(hooksDir, name))
 		if err == nil && strings.Contains(string(data), ManagedHookMarker) {
 			return true
 		}

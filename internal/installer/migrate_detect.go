@@ -40,7 +40,7 @@ type migrationDetected struct {
 	LegacyGitHooks       bool                              `json:"legacy_git_hooks,omitempty"`
 	LegacyCLI            []detectedLegacyCLI               `json:"legacy_cli,omitempty"`
 	Connectors           []string                          `json:"connectors,omitempty"`
-	HookCandidates       []detectedHookCandidate           `json:"hook_candidates,omitempty"`
+	HookCandidates       []HookCandidate                   `json:"hook_candidates,omitempty"`
 	WorktreeIncludeHints []string                          `json:"worktree_include_hints,omitempty"`
 	Services             []detectedService                 `json:"services,omitempty"`
 	Signals              []string                          `json:"signals,omitempty"`
@@ -76,7 +76,8 @@ type detectedPR struct {
 	Connector string `json:"connector,omitempty"`
 }
 
-type detectedHookCandidate struct {
+// HookCandidate describes an existing hook/schema/linter config that can be wired into .yah.json hooks.
+type HookCandidate struct {
 	Source         string `json:"source"`
 	SuggestedEvent string `json:"suggested_event"`
 	Reason         string `json:"reason"`
