@@ -92,7 +92,7 @@ func RunSyncUpgrade(ctx context.Context, opts SyncUpgradeOptions) (SyncUpgradeRe
 		u.step(i+1, len(steps), step.Title)
 		switch step.ID {
 		case installer.StepIDGitFlow:
-			done, skip, err := askGitFlowStep(ctx, git, targetAbs, u, &upgradeIn, &skipped, step)
+			done, skip, err := askGitFlowStep(ctx, git, targetAbs, u, &upgradeIn, &skipped, step, true)
 			if err != nil {
 				completedAll = false
 				interrupted = true
@@ -184,6 +184,7 @@ func askGitFlowStep(
 	upgradeIn *installer.SyncUpgradeInput,
 	skipped *[]installer.SyncStep,
 	step installer.SyncStep,
+	allowSkip bool,
 ) (done bool, wasSkipped bool, err error) {
 	primary := installer.PrimaryBranch(targetAbs)
 	if cfg, cfgErr := core.LoadGateConfig(targetAbs); cfgErr == nil && cfg.Git != nil && cfg.Git.DefaultBranch != "" {
@@ -195,7 +196,9 @@ func askGitFlowStep(
 		{Value: "release", Label: "release", Desc: "задачи → release/v* → " + primary},
 		{Value: "gitflow", Label: "gitflow", Desc: "задачи → develop → release/v*"},
 		{Value: "env", Label: "env", Desc: "задачи → dev → stage → " + primary},
-		{Value: "skip", Label: "Пропустить позже", Desc: "вернуться при следующем yah sync"},
+	}
+	if allowSkip {
+		presetOpts = append(presetOpts, choiceOption{Value: "skip", Label: "Пропустить позже", Desc: "вернуться при следующем yah sync"})
 	}
 	defIdx := 0
 	for idx, o := range presetOpts {

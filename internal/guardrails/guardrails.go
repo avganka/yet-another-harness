@@ -377,10 +377,7 @@ func installHooks(ctx context.Context, git core.GitRunner, root, commit, push st
 		} else if !os.IsNotExist(lerr) {
 			return nil, lerr
 		}
-		if err := os.WriteFile(hookPath, []byte(body), 0o755); err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(hookPath, 0o755); err != nil {
+		if err := core.WriteFileAtomic(hookPath, []byte(body), 0o755); err != nil {
 			return nil, err
 		}
 		results[name] = "installed"

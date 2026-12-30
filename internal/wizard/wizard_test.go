@@ -323,3 +323,93 @@ func TestWizardRerunUpdateAndSwitchToEmbeddedCleanup(t *testing.T) {
 		t.Fatalf("expected AGENTS.md managed block updated to embedded entry, got:\n%s", string(agentsData))
 	}
 }
+
+func TestWizardReviewEdgeCases(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Explicit "routine_checks": [] must not be overwritten on 1-Enter re-run,
+	//    and explicit runtime "claude" can be switched back to "auto".
+	dir := initRepo(t, filepath.Join(t.TempDir(), "edge1"), map[string]string{
+		"go.mod":    "module edge1\ngo 1.24\n",
+		".yah.json": `{"runtime":"claude","routine_checks":[]}`,
+	})
+	// Option 2 -> 2 (runtime) -> 1 (auto) -> n (no models) -> 1 (apply)
+	var out, errOut bytes.Buffer
+	_, err := Run(ctx, Options{
+		Target:   dir,
+		In:       strings.NewReader("2\n2\n1\nn\n1\n"),
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true}}, "claude", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("edge1 failed: %v", err)
+	}
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Runtime != "auto" {
+		t.Fatalf("expected runtime switched back to auto, got %q", cfg.Runtime)
+	}
+	if len(cfg.RoutineChecks) != 0 {
+		t.Fatalf("expected explicit empty routine_checks to be preserved, got %+v", cfg.RoutineChecks)
+	}
+
+	// 2. Skip in GitFlow step must NOT set config_version: 1,
+	//    and switching single -> multi must clear autodetected routine_checks.
+	dir2 := initRepo(t, filepath.Join(t.TempDir(), "edge2"), map[string]string{
+		"go.mod": "module edge2\ngo 1.24\n",
+	})
+	// Option 2 -> 1,4 (mode + gitflow) -> 2 (multi) -> n (no services) -> 5 (skip gitflow) -> 1 (apply)
+	out.Reset()
+	_, err = Run(ctx, Options{
+		Target:   dir2,
+		In:       strings.NewReader("2\n1,4\n2\nn\n5\n1\n"),
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "manual", Available: true}}, "manual", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("edge2 failed: %v", err)
+	}
+	cfg2, err := core.LoadGateConfig(dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.ConfigVersion != 0 {
+		t.Fatalf("expected ConfigVersion=0 when gitflow step was skipped, got %d", cfg2.ConfigVersion)
+	}
+	if len(cfg2.RoutineChecks) != 0 {
+		t.Fatalf("expected routine_checks cleared on single->multi switch, got %+v", cfg2.RoutineChecks)
+	}
+
+	// 3. Non-git directory declining git init shows hooks and autocommit unavailable on card.
+	nonGit := t.TempDir()
+	out.Reset()
+	plan3, err := Run(ctx, Options{
+		Target:   nonGit,
+		In:       strings.NewReader("n\n3\n"), // decline git init -> cancel on card
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "manual", Available: true}}, "manual", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("edge3 failed: %v", err)
+	}
+	if plan3.IsGitRepo || plan3.WithHooks || plan3.AutoCommit {
+		t.Fatalf("expected IsGitRepo=false, WithHooks=false, AutoCommit=false, got %+v", plan3)
+	}
+	if !strings.Contains(out.String(), "недоступны (нет Git-репозитория)") || !strings.Contains(out.String(), "недоступен (нет Git-репозитория)") {
+		t.Fatalf("expected non-git unavailable labels in card, got:\n%s", out.String())
+	}
+}

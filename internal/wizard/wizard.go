@@ -35,10 +35,12 @@ type Options struct {
 type Plan struct {
 	Target              string
 	InitGit             bool
+	IsGitRepo           bool
 	Installed           bool
 	WorkspaceMode       bool
 	RegisterServices    []string
 	Runtime             string
+	InitialRuntime      string
 	EffectiveRuntime    string
 	RoleModels          map[string][]core.RoleModelConfig
 	RuntimeModels       map[string]string
@@ -49,12 +51,14 @@ type Plan struct {
 	CoreHooksPath       string
 	RoutineChecks       []string
 	SetRoutineChecks    bool
+	RoutineChecksExplicit bool
 	TimeoutSeconds      int
 	EmbeddedDocs        *bool
 	Council             *core.CouncilConfig
 	CouncilCLIs         []string
 	AutoCommit          bool
 	SelfHost            bool
+	HasSkippedStep      bool
 	Cancelled           bool
 }
 
@@ -249,24 +253,30 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		}
 	}
 
+	wasGit := workspace.IsGitRepo(ctx, opts.Git, targetAbs)
 	initGit := false
-	if !workspace.IsGitRepo(ctx, opts.Git, targetAbs) {
+	if !wasGit {
 		var aerr error
 		initGit, aerr = u.askYesNo("В папке нет Git-репозитория. Выполнить `git init -b main`?", true)
 		if aerr != nil {
 			return nil, aerr
 		}
 	}
+	isGitRepo := wasGit || initGit
 
 	// 2. Static autodetect.
-	existingCfg, _ := core.LoadGateConfig(targetAbs)
+	existingCfg, cfgErr := core.LoadGateConfig(targetAbs)
+	if cfgErr != nil && !os.IsNotExist(cfgErr) {
+		return nil, cfgErr
+	}
 	wsExisted := workspace.IsWorkspace(targetAbs)
 	wsMode := opts.WorkspaceMode || wsExisted
 	selfHost := installer.IsSelfHost(targetAbs)
 	installed := wsExisted || installer.HasInstalledHarness(targetAbs) || installer.EmbeddedDocsEnabled(targetAbs)
 
 	rtInfos, activeRT, _ := inspectFn(ctx, targetAbs)
-	runtime := existingCfg.Runtime
+	initialRuntime := existingCfg.Runtime
+	runtime := initialRuntime
 	if runtime == "" {
 		runtime = "auto"
 	}
@@ -276,16 +286,19 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	}
 
 	coreHooksPath := ""
-	if !initGit && workspace.IsGitRepo(ctx, opts.Git, targetAbs) {
+	if wasGit {
 		coreHooksPath = guardrails.CoreHooksPath(ctx, opts.Git, targetAbs)
 	}
-	withHooks := coreHooksPath == ""
+	withHooks := isGitRepo && coreHooksPath == ""
 
 	var routineChecks []string
 	timeoutSeconds := 0
+	routineExplicit := installer.TargetConfigHasKey(targetAbs, "routine_checks")
 	if !wsMode {
 		if len(existingCfg.RoutineChecks) > 0 {
 			routineChecks = append([]string(nil), existingCfg.RoutineChecks...)
+		} else if routineExplicit {
+			routineChecks = []string{}
 		} else {
 			det := installer.DetectRoutineChecks(targetAbs)
 			routineChecks = det.Checks
@@ -303,29 +316,32 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	councilCLIs := installer.DetectCouncilCLIs(opts.LookPath)
 
 	plan := &Plan{
-		Target:           targetAbs,
-		InitGit:          initGit,
-		Installed:        installed,
-		WorkspaceMode:    wsMode,
-		Runtime:          runtime,
-		EffectiveRuntime: effectiveRT,
-		RoleModels:       cloneRoleModels(existingCfg.RoleModels),
-		RuntimeModels:    cloneRuntimeModels(existingCfg.RuntimeModels),
-		GitPresetLabel:   gitLabel,
-		WithHooks:        withHooks,
-		CoreHooksPath:    coreHooksPath,
-		RoutineChecks:    routineChecks,
-		TimeoutSeconds:   timeoutSeconds,
-		EmbeddedDocs:     embPtr,
-		Council:          existingCfg.Council,
-		CouncilCLIs:      councilCLIs,
-		AutoCommit:       !opts.NoCommit,
-		SelfHost:         selfHost,
+		Target:                targetAbs,
+		InitGit:               initGit,
+		IsGitRepo:             isGitRepo,
+		Installed:             installed,
+		WorkspaceMode:         wsMode,
+		Runtime:               runtime,
+		InitialRuntime:        initialRuntime,
+		EffectiveRuntime:      effectiveRT,
+		RoleModels:            cloneRoleModels(existingCfg.RoleModels),
+		RuntimeModels:         cloneRuntimeModels(existingCfg.RuntimeModels),
+		GitPresetLabel:        gitLabel,
+		WithHooks:             withHooks,
+		CoreHooksPath:         coreHooksPath,
+		RoutineChecks:         routineChecks,
+		RoutineChecksExplicit: routineExplicit,
+		TimeoutSeconds:        timeoutSeconds,
+		EmbeddedDocs:          embPtr,
+		Council:               existingCfg.Council,
+		CouncilCLIs:           councilCLIs,
+		AutoCommit:            isGitRepo && !opts.NoCommit,
+		SelfHost:              selfHost,
 	}
 
 	// 3. Summary card + action loop.
 	for {
-		printAutodetectCard(u, plan, existingCfg)
+		printAutodetectCard(u, plan)
 		primaryLabel := "Установить с этими настройками (Enter)"
 		if plan.Installed {
 			primaryLabel = "Обновить с текущими настройками (Enter)"
@@ -352,7 +368,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 			}
 			break
 		}
-		if err := configureOptionalMenu(ctx, opts, u, plan, existingCfg, rtInfos, activeRT, discoverFn); err != nil {
+		if err := configureOptionalMenu(ctx, opts, u, plan, rtInfos, activeRT, discoverFn); err != nil {
 			return nil, err
 		}
 	}
@@ -582,6 +598,9 @@ func describeRuntime(plan *Plan) string {
 }
 
 func describeHooks(plan *Plan) string {
+	if !plan.IsGitRepo {
+		return "недоступны (нет Git-репозитория)"
+	}
 	if plan.CoreHooksPath != "" {
 		return fmt.Sprintf("пропущены (настроен core.hooksPath=%s)", plan.CoreHooksPath)
 	}
@@ -598,7 +617,7 @@ func describeRoutineChecks(plan *Plan) string {
 	if len(plan.RoutineChecks) > 0 {
 		return strings.Join(plan.RoutineChecks, "; ")
 	}
-	if plan.SetRoutineChecks {
+	if plan.SetRoutineChecks || plan.RoutineChecksExplicit {
 		return "отключены"
 	}
 	return "не найдены"
@@ -627,7 +646,7 @@ func describeCouncil(plan *Plan) string {
 	return "недоступен (нужно ≥2 CLI)"
 }
 
-func printAutodetectCard(u *ui, plan *Plan, _ core.GateConfig) {
+func printAutodetectCard(u *ui, plan *Plan) {
 	status := "новая установка"
 	if plan.Installed {
 		status = "обновление установленного харнесса"
@@ -640,7 +659,9 @@ func printAutodetectCard(u *ui, plan *Plan, _ core.GateConfig) {
 		}
 	}
 	commitLabel := "включён (1 коммит управляемых файлов)"
-	if !plan.AutoCommit {
+	if !plan.IsGitRepo {
+		commitLabel = "недоступен (нет Git-репозитория)"
+	} else if !plan.AutoCommit {
 		commitLabel = "отключён (--no-commit)"
 	}
 
@@ -670,7 +691,6 @@ func configureOptionalMenu(
 	opts Options,
 	u *ui,
 	plan *Plan,
-	existingCfg core.GateConfig,
 	rtInfos []agentrt.RuntimeInfo,
 	activeRT string,
 	discoverFn func(ctx context.Context, rt string) ([]agentrt.DiscoveredModel, string),
@@ -746,6 +766,9 @@ func configureOptionalMenu(
 			}
 			plan.WorkspaceMode = mode == "multi"
 			if plan.WorkspaceMode {
+				plan.RoutineChecks = nil
+				plan.SetRoutineChecks = false
+				plan.TimeoutSeconds = 0
 				addNow, err := u.askYesNo("Зарегистрировать сервисы (Git-репозитории) прямо сейчас?", false)
 				if err != nil {
 					return err
@@ -832,45 +855,16 @@ func configureOptionalMenu(
 		case "gitflow":
 			var tmp installer.SyncUpgradeInput
 			var dummy []installer.SyncStep
-			done, _, err := askGitFlowStep(ctx, opts.Git, plan.Target, u, &tmp, &dummy, installer.SyncStep{ID: installer.StepIDGitFlow})
+			done, wasSkipped, err := askGitFlowStep(ctx, opts.Git, plan.Target, u, &tmp, &dummy, installer.SyncStep{ID: installer.StepIDGitFlow}, true)
 			if err != nil {
 				return err
 			}
+			if wasSkipped {
+				plan.HasSkippedStep = true
+			}
 			if done && tmp.RootGitPreset != nil {
-				wantPolicies, err := u.askYesNo("Настроить политики sync_strategy / finish_mode / push_policy?", false)
-				if err != nil {
+				if err := configureGitPolicies(u, tmp.RootGitPreset); err != nil {
 					return err
-				}
-				if wantPolicies {
-					syncStrat, err := u.askChoice("FLOW sync", []choiceOption{{Value: "merge", Label: "merge"}, {Value: "rebase", Label: "rebase", Desc: "повторное ревью"}}, 0)
-					if err != nil {
-						return err
-					}
-					tmp.RootGitPreset["sync_strategy"] = syncStrat
-					mode, err := u.askChoice("FLOW finish", []choiceOption{{Value: "local-merge", Label: "Локальное слияние"}, {Value: "pr", Label: "Создать PR/MR"}, {Value: "manual", Label: "Вручную"}}, 0)
-					if err != nil {
-						return err
-					}
-					tmp.RootGitPreset["finish_mode"] = mode
-					if mode == "pr" {
-						connector, err := u.readLine("Имя коннектора публикации [github]: ")
-						if err != nil {
-							return err
-						}
-						if connector == "" {
-							connector = "github"
-						}
-						tmp.RootGitPreset["pr"] = map[string]string{"connector": connector}
-					}
-					policies := []choiceOption{{Value: "feature-only", Label: "Только незащищённые ветки"}, {Value: "allow", Label: "Разрешить push"}}
-					if mode != "pr" {
-						policies = append([]choiceOption{{Value: "deny", Label: "Запретить push"}}, policies...)
-					}
-					policy, err := u.askChoice("git push", policies, 0)
-					if err != nil {
-						return err
-					}
-					tmp.RootGitPreset["push_policy"] = policy
 				}
 				plan.Git = tmp.RootGitPreset
 				plan.ServiceGitOverrides = tmp.ServiceGitOverrides
@@ -886,6 +880,7 @@ func configureOptionalMenu(
 			plan.RoutineChecks = tmp.RoutineChecks
 			plan.TimeoutSeconds = tmp.TimeoutSeconds
 			plan.SetRoutineChecks = tmp.SetRoutineChecks
+			plan.RoutineChecksExplicit = true
 
 		case "council":
 			var tmp installer.SyncUpgradeInput
@@ -898,7 +893,10 @@ func configureOptionalMenu(
 			}
 
 		case "hooks":
-			if plan.CoreHooksPath != "" {
+			if !plan.IsGitRepo {
+				fmt.Fprintln(u.out, u.yellow("  Git-хуки недоступны: папка не является Git-репозиторием."))
+				plan.WithHooks = false
+			} else if plan.CoreHooksPath != "" {
 				fmt.Fprintf(u.out, "  %s\n", u.yellow(fmt.Sprintf("Git-хуки пропущены: настроен core.hooksPath=%s (.git/hooks и %s не изменяются).", plan.CoreHooksPath, plan.CoreHooksPath)))
 				plan.WithHooks = false
 			} else {
@@ -910,7 +908,43 @@ func configureOptionalMenu(
 			}
 		}
 	}
-	_ = existingCfg
+	return nil
+}
+
+func configureGitPolicies(u *ui, preset map[string]any) error {
+	wantPolicies, err := u.askYesNo("Настроить политики sync_strategy / finish_mode / push_policy?", false)
+	if err != nil || !wantPolicies {
+		return err
+	}
+	syncStrat, err := u.askChoice("FLOW sync", []choiceOption{{Value: "merge", Label: "merge"}, {Value: "rebase", Label: "rebase", Desc: "повторное ревью"}}, 0)
+	if err != nil {
+		return err
+	}
+	preset["sync_strategy"] = syncStrat
+	mode, err := u.askChoice("FLOW finish", []choiceOption{{Value: "local-merge", Label: "Локальное слияние"}, {Value: "pr", Label: "Создать PR/MR"}, {Value: "manual", Label: "Вручную"}}, 0)
+	if err != nil {
+		return err
+	}
+	preset["finish_mode"] = mode
+	if mode == "pr" {
+		connector, err := u.readLine("Имя коннектора публикации [github]: ")
+		if err != nil {
+			return err
+		}
+		if connector == "" {
+			connector = "github"
+		}
+		preset["pr"] = map[string]string{"connector": connector}
+	}
+	policies := []choiceOption{{Value: "feature-only", Label: "Только незащищённые ветки"}, {Value: "allow", Label: "Разрешить push"}}
+	if mode != "pr" {
+		policies = append([]choiceOption{{Value: "deny", Label: "Запретить push"}}, policies...)
+	}
+	policy, err := u.askChoice("git push", policies, 0)
+	if err != nil {
+		return err
+	}
+	preset["push_policy"] = policy
 	return nil
 }
 
@@ -1012,10 +1046,10 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 		SetRoutineChecks:    plan.SetRoutineChecks,
 		TimeoutSeconds:      plan.TimeoutSeconds,
 	}
-	if !plan.SelfHost {
+	if !plan.SelfHost && !plan.HasSkippedStep {
 		upgradeIn.ConfigVersion = core.CurrentConfigVersion
 	}
-	if plan.Runtime != "" && plan.Runtime != "auto" {
+	if plan.Runtime != "" && (plan.Runtime != "auto" || plan.InitialRuntime != "") {
 		upgradeIn.Runtime = plan.Runtime
 	}
 	if len(plan.RoleModels) > 0 {
