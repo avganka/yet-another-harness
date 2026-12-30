@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"yah/internal/core"
 	"yah/internal/workspace"
@@ -89,6 +90,8 @@ type LaunchOptions struct {
 	WorktreeInfo  map[string]any // optional pre-resolved worktree info (for tests/internal calls)
 	StateOverride *core.FlowState
 	NowMs         int64
+	StepTimeout   time.Duration
+	IdleTimeout   time.Duration
 }
 
 // Launch launches or continues a role chat in Orca, using DI plugins for cache-friendly prompts
@@ -282,16 +285,18 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 			Runtime: workCtx.Runtime.Name(),
 		}
 		res, err := workCtx.Runtime.DispatchRole(ctx, &workCtx, core.DispatchRequest{
-			Role:       roleName,
-			Slug:       slug,
-			Worktree:   wtInfo,
-			Title:      title,
-			Dispatched: dispatched,
-			Fallback:   opts.Fallback,
-			Fresh:      opts.Fresh,
-			Reuse:      opts.Reuse,
-			State:      state,
-			NowMs:      opts.NowMs,
+			Role:        roleName,
+			Slug:        slug,
+			Worktree:    wtInfo,
+			Title:       title,
+			Dispatched:  dispatched,
+			Fallback:    opts.Fallback,
+			Fresh:       opts.Fresh,
+			Reuse:       opts.Reuse,
+			State:       state,
+			NowMs:       opts.NowMs,
+			StepTimeout: opts.StepTimeout,
+			IdleTimeout: opts.IdleTimeout,
 		}, buildPrompt)
 		if err != nil {
 			return nil, err

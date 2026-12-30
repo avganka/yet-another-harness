@@ -90,9 +90,20 @@ func Fingerprint(plan map[string]any) (string, error) {
 	return core.BytesDigest(data), nil
 }
 
+// PlanOptions configures finish plan and merge behavior.
+type PlanOptions struct {
+	DraftOnly        bool
+	DisableAutoMerge bool
+}
+
 // Plan builds a dry-run merge plan for an accepted single-repo or multi-repo feature.
 // In multi-repo workspaces, git merge-tree checks run in parallel across repositories.
 func Plan(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (map[string]any, error) {
+	return PlanWithOptions(ctx, hctx, slug, state, PlanOptions{})
+}
+
+// PlanWithOptions builds a dry-run merge plan with explicit options (e.g. DraftOnly, DisableAutoMerge).
+func PlanWithOptions(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState, opts PlanOptions) (map[string]any, error) {
 	if state == nil || state.Stage != "accepted" {
 		return nil, errors.New("Сначала дождись приёмки Reviewer.")
 	}
@@ -106,7 +117,7 @@ func Plan(ctx context.Context, hctx *core.Context, slug string, state *core.Flow
 	if err != nil {
 		return nil, err
 	}
-	if err = configurePlan(ctx, hctx, slug, state, plan); err != nil {
+	if err = configurePlan(ctx, hctx, slug, state, plan, opts); err != nil {
 		return nil, err
 	}
 	return plan, nil
@@ -792,11 +803,16 @@ func syncWorkspaceAfterMerge(ctx context.Context, git core.GitRunner, mainPath, 
 
 // Merge executes the confirmed local, manual or publication plan.
 func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState, expectedFingerprint string) (map[string]any, error) {
+	return MergeWithOptions(ctx, hctx, slug, state, expectedFingerprint, PlanOptions{})
+}
+
+// MergeWithOptions executes the confirmed plan with explicit PlanOptions.
+func MergeWithOptions(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState, expectedFingerprint string, opts PlanOptions) (map[string]any, error) {
 	ev := &core.FinishEvent{Slug: slug, Action: "merge", State: state}
 	if err := hctx.Hooks.EmitBeforeFinish(ctx, hctx, ev); err != nil {
 		return nil, err
 	}
-	info, err := Plan(ctx, hctx, slug, state)
+	info, err := PlanWithOptions(ctx, hctx, slug, state, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -837,7 +853,7 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 		}
 
 	}
-	current, err := Plan(ctx, hctx, slug, state)
+	current, err := PlanWithOptions(ctx, hctx, slug, state, opts)
 	if err != nil {
 		return nil, err
 	}
