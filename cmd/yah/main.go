@@ -105,6 +105,13 @@ func run(args []string) int {
 	}
 
 	if err != nil {
+		var coreEC core.ExitCodeError
+		if errors.As(err, &coreEC) {
+			if msg := coreEC.Error(); msg != "" {
+				fmt.Fprintln(os.Stderr, msg)
+			}
+			return coreEC.Code
+		}
 		var ec exitCodeError
 		if errors.As(err, &ec) {
 			if ec.msg != "" {
@@ -355,15 +362,21 @@ func cmdUsage(ctx context.Context, args []string) error {
 
 func cmdFlow(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah flow <slug> <action> [arg] [--fresh|--reuse] [--reason ...] [--clear] [--runtime auto|orca|opencode|codex|claude|manual]")
+		fmt.Println("Использование: yah flow <slug> <action> [arg] [--auto] [--until accepted|draft-pr|finish] [--max-wall-time 30m] [--step-timeout 15m] [--max-steps 8] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime auto|orca|opencode|codex|claude|manual]")
 		return nil
 	}
-	// Parse flexible order: flags like --fresh / --reuse / --runtime / --reason / --clear may appear anywhere.
+	// Parse flexible order: flags may appear anywhere.
 	var positional []string
 	freshMode := ""
 	runtimeFlag := ""
 	reasonFlag := ""
 	clearFlag := false
+	autoFlag := false
+	untilFlag := ""
+	maxWallFlag := ""
+	stepTimeoutFlag := ""
+	maxStepsFlag := 0
+	draftFlag := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--fresh":
@@ -372,6 +385,38 @@ func cmdFlow(ctx context.Context, args []string) error {
 			freshMode = "reuse"
 		case "--clear":
 			clearFlag = true
+		case "--auto":
+			autoFlag = true
+		case "--draft":
+			draftFlag = true
+		case "--until":
+			if i+1 >= len(args) {
+				return errors.New("--until требует значение.")
+			}
+			untilFlag = args[i+1]
+			i++
+		case "--max-wall-time":
+			if i+1 >= len(args) {
+				return errors.New("--max-wall-time требует значение.")
+			}
+			maxWallFlag = args[i+1]
+			i++
+		case "--step-timeout":
+			if i+1 >= len(args) {
+				return errors.New("--step-timeout требует значение.")
+			}
+			stepTimeoutFlag = args[i+1]
+			i++
+		case "--max-steps":
+			if i+1 >= len(args) {
+				return errors.New("--max-steps требует целое число.")
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n <= 0 {
+				return fmt.Errorf("некорректное значение --max-steps: %q (ожидается положительное целое число)", args[i+1])
+			}
+			maxStepsFlag = n
+			i++
 		case "--reason":
 			if i+1 >= len(args) {
 				return errors.New("--reason требует значение.")
@@ -389,7 +434,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 		}
 	}
 	if len(positional) < 2 || len(positional) > 3 {
-		return errors.New("Использование: yah flow <slug> <action> [arg] [--fresh|--reuse] [--reason ...] [--clear] [--runtime ...]")
+		return errors.New("Использование: yah flow <slug> <action> [arg] [--auto] [--until ...] [--max-wall-time ...] [--step-timeout ...] [--max-steps ...] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime ...]")
 	}
 	slug := positional[0]
 	action := positional[1]
@@ -406,13 +451,19 @@ func cmdFlow(ctx context.Context, args []string) error {
 		return err
 	}
 	return flow.Run(ctx, hctx, flow.Options{
-		Slug:       slug,
-		Action:     action,
-		Arg:        arg,
-		Reason:     reasonFlag,
-		Clear:      clearFlag,
-		FreshMode:  freshMode,
-		BinaryName: "yah",
+		Slug:        slug,
+		Action:      action,
+		Arg:         arg,
+		Reason:      reasonFlag,
+		Clear:       clearFlag,
+		FreshMode:   freshMode,
+		BinaryName:  "yah",
+		Auto:        autoFlag,
+		Until:       untilFlag,
+		MaxWallTime: maxWallFlag,
+		StepTimeout: stepTimeoutFlag,
+		MaxSteps:    maxStepsFlag,
+		Draft:       draftFlag,
 	})
 }
 

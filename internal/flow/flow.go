@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"yah/internal/core"
 	"yah/internal/finish"
@@ -27,13 +28,20 @@ var (
 
 // Options configures a single flow state machine invocation.
 type Options struct {
-	Slug       string
-	Action     string
-	Arg        string
-	Reason     string // optional reason for `dismiss`
-	Clear      bool   // clear dismissed list for `dismiss --clear`
-	FreshMode  string // "", "fresh", "reuse"
-	BinaryName string // defaults to "yah"
+	Slug        string
+	Action      string
+	Arg         string
+	Reason      string // optional reason for `dismiss`
+	Clear       bool   // clear dismissed list for `dismiss --clear`
+	FreshMode   string // "", "fresh", "reuse"
+	BinaryName  string // defaults to "yah"
+	Auto        bool   // --auto on `build`
+	Until       string // --until accepted|draft-pr|finish
+	MaxWallTime string // --max-wall-time 30m
+	StepTimeout string // --step-timeout 15m
+	MaxSteps    int    // --max-steps 8
+	Draft       bool   // --draft on `finish-plan` / `finish`
+	NowFn       func() int64
 	// DispatchFn overrides in-process role.Launch (useful in unit tests).
 	DispatchFn func(ctx context.Context, hctx *core.Context, opts role.LaunchOptions) (map[string]any, error)
 }
@@ -53,6 +61,15 @@ func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 	if !core.ValidSlug(opts.Slug) {
 		return errors.New("Проверь slug.")
 	}
+	headlessAutopilot := isHeadlessRuntime(hctx) && ((opts.Action == "build" && opts.Auto) || opts.Action == "resume")
+	if headlessAutopilot {
+		runLock, err := acquireRunLock(ctx, hctx, opts.Slug)
+		if err != nil {
+			return err
+		}
+		defer releaseRunLock(runLock)
+	}
+
 	var pending *pendingDispatch
 	err := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(state *core.FlowState, saveRaw func(string) error) error {
 		save := func(nextStage string) error {
@@ -68,10 +85,19 @@ func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 		pending, terr = transitionLocked(ctx, hctx, opts, state, save)
 		return terr
 	})
-	if err != nil || pending == nil {
+	if err != nil {
 		return err
 	}
+	if headlessAutopilot {
+		return runHeadlessAutopilotLoop(ctx, hctx, opts, pending)
+	}
+	if pending == nil {
+		return nil
+	}
+	return dispatchPending(ctx, hctx, opts, pending)
+}
 
+func dispatchPending(ctx context.Context, hctx *core.Context, opts Options, pending *pendingDispatch) error {
 	// Lock is now released! Safe for headless CLI runtimes (opencode/codex/claude)
 	// to invoke `yah flow <slug> done <token>` from inside the child process.
 	if _, derr := pending.dispatchFn(ctx, hctx, pending.launchOpts); derr != nil {
@@ -151,7 +177,16 @@ func transitionLocked(
 		if active := preview.Status(hctx.Root, slug); len(active) > 0 {
 			payload["preview"] = active
 		}
-		if guidance := plannerStageGuidance(slug, stage, false, state.RepeatedRejection); guidance != "" {
+		if state.Auto != nil && state.Auto.Active &&
+			(stage == "building" || stage == "fixing" || stage == "reviewing") &&
+			state.Auto.StepStartedAt > 0 && state.Auto.StepTimeoutSeconds > 0 &&
+			(nowUnix(opts)-state.Auto.StepStartedAt) >= int64(state.Auto.StepTimeoutSeconds) {
+			payload["stalled"] = true
+		}
+		if stage == "accepted" && state.Auto != nil && state.Auto.Active &&
+			(state.Auto.StopAt == "draft-pr" || state.Auto.StopAt == "finish") {
+			payload["next_guidance"] = autopilotAcceptedGuidance(slug, state.Auto.StopAt)
+		} else if guidance := plannerStageGuidance(slug, stage, false, state.RepeatedRejection); guidance != "" {
 			payload["next_guidance"] = guidance
 		}
 		printJSON(payload)
@@ -179,7 +214,11 @@ func transitionLocked(
 		return nil, nil
 
 	case "finish-plan":
-		info, err := finish.Plan(ctx, hctx, slug, state)
+		planOpts := finish.PlanOptions{
+			DraftOnly:        opts.Draft,
+			DisableAutoMerge: shouldDisableAutoMerge(hctx, state),
+		}
+		info, err := finish.PlanWithOptions(ctx, hctx, slug, state, planOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -196,7 +235,11 @@ func transitionLocked(
 		return nil, nil
 
 	case "finish":
-		merged, err := finish.Merge(ctx, hctx, slug, state, arg)
+		planOpts := finish.PlanOptions{
+			DraftOnly:        opts.Draft,
+			DisableAutoMerge: shouldDisableAutoMerge(hctx, state),
+		}
+		merged, err := finish.MergeWithOptions(ctx, hctx, slug, state, arg, planOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -207,6 +250,9 @@ func transitionLocked(
 			finalStage = "pr_open"
 		} else if merged["finish_mode"] == "manual" {
 			finalStage = "prepared"
+		}
+		if state.Auto != nil && state.Auto.Active {
+			state.Auto.Active = false
 		}
 		if err := save(finalStage); err != nil {
 			return nil, err
@@ -230,10 +276,30 @@ func transitionLocked(
 		}
 		printJSON(res)
 		return nil, nil
+
+	case "auto":
+		if strings.ToLower(strings.TrimSpace(arg)) != "off" {
+			return nil, core.WithExitCode(core.ExitError, fmt.Errorf("Неизвестная подкоманда auto: %q (доступно: off).", arg))
+		}
+		if state.Auto == nil {
+			state.Auto = &core.AutoState{}
+		}
+		state.Auto.Active = false
+		state.Auto.PausedReason = "manual_off"
+		state.Auto.PausedDetail = "Остановлено пользователем через FLOW auto off"
+		if err := save(stage); err != nil {
+			return nil, err
+		}
+		printJSON(map[string]any{"auto": state.Auto})
+		return nil, nil
 	}
 
 	if stage == "merged" {
 		return nil, errors.New("Фича уже в основной ветке. Доступны status и cleanup.")
+	}
+
+	if action == "resume" {
+		return handleResume(ctx, hctx, opts, stage, count, specPath, implPath, reportPath, state, save)
 	}
 
 	if action == "proposal" {
@@ -296,7 +362,7 @@ func transitionLocked(
 	}
 
 	if action == "done" || action == "blocked" {
-		return nil, handleCompletion(ctx, hctx, slug, action, arg, stage, count, implPath, state, save)
+		return handleCompletion(ctx, hctx, opts, slug, action, arg, stage, count, specPath, implPath, reportPath, state, save)
 	}
 
 	// Outbound dispatch transitions: build | approve | fix | recheck | sync | fallback
@@ -306,15 +372,16 @@ func transitionLocked(
 func handleCompletion(
 	ctx context.Context,
 	hctx *core.Context,
+	opts Options,
 	slug, action, arg, stage string,
 	count int,
-	implPath string,
+	specPath, implPath, reportPath string,
 	state *core.FlowState,
 	save func(string) error,
-) error {
+) (*pendingDispatch, error) {
 	validStage := stage == "building" || stage == "fixing" || stage == "reviewing" || stage == "syncing"
 	if !validStage || arg == "" || arg != state.Token {
-		return errors.New("Устаревший или повторный ответ.")
+		return nil, errors.New("Устаревший или повторный ответ.")
 	}
 
 	nextEvent := "blocked"
@@ -333,23 +400,23 @@ func handleCompletion(
 
 	if action == "done" {
 		if _, err := role.Snapshot(ctx, hctx.Git, hctx.Scope, slug, "reviewer", state); err != nil {
-			return err
+			return nil, err
 		}
 		baseSHA, err := core.Field(implPath, "Базовый SHA всей фичи")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rawEnd, err := core.Field(implPath, "Итоговый SHA кода")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		endMap, end, err := hctx.Scope.ResolveEnds(ctx, hctx.Git, rawEnd, state)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		implDigest, ok, err := core.FileDigest(implPath)
 		if err != nil || !ok {
-			return errors.New("Не найден implementation.md.")
+			return nil, errors.New("Не найден implementation.md.")
 		}
 
 		if state.ReviewBase != "" {
@@ -362,10 +429,10 @@ func handleCompletion(
 		switch stage {
 		case "reviewing":
 			if end != state.End || implDigest != state.Implementation {
-				return errors.New("Снимок изменился во время ревью.")
+				return nil, errors.New("Снимок изменился во время ревью.")
 			}
 			if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err != nil {
-				return err
+				return nil, err
 			}
 			switch ev.Verdict {
 			case "принято":
@@ -379,7 +446,7 @@ func handleCompletion(
 			case "проверка заблокирована":
 				nextEvent = "blocked"
 			default:
-				return fmt.Errorf("Неизвестный вердикт ревью: %q.", ev.Verdict)
+				return nil, fmt.Errorf("Неизвестный вердикт ревью: %q.", ev.Verdict)
 			}
 
 		case "syncing":
@@ -388,7 +455,7 @@ func handleCompletion(
 				prevEnd = state.End
 			}
 			if end == prevEnd {
-				return errors.New("Нет нового коммита синхронизации с основной веткой.")
+				return nil, errors.New("Нет нового коммита синхронизации с основной веткой.")
 			}
 			// Verify every target continues its pre-sync commit (no history rewrite).
 			targets := hctx.Scope.Targets(state, endMap, baseSHA, end)
@@ -403,7 +470,7 @@ func handleCompletion(
 				}
 				if tip := state.SyncTargets[t.Name]; tip != "" {
 					if _, err := hctx.Git.Run(ctx, t.Path, "merge-base", "--is-ancestor", tip, t.EndSHA); err != nil {
-						return fmt.Errorf("%s: результат не содержит %s", t.Name, tip)
+						return nil, fmt.Errorf("%s: результат не содержит %s", t.Name, tip)
 					}
 					if hctx.Scope.IsWorkspace() {
 						r := state.Repos[t.Name]
@@ -416,20 +483,20 @@ func handleCompletion(
 					if state.SyncStrategy == "rebase" {
 						merges, err := hctx.Git.Run(ctx, t.Path, "rev-list", "--merges", tip+".."+t.EndSHA)
 						if err != nil {
-							return err
+							return nil, err
 						}
 						if merges != "" {
-							return fmt.Errorf("%s: после rebase остались merge-коммиты", t.Name)
+							return nil, fmt.Errorf("%s: после rebase остались merge-коммиты", t.Name)
 						}
 						continue
 					}
 				}
 				if _, err := hctx.Git.Run(ctx, t.Path, "merge-base", "--is-ancestor", prevTarget, t.EndSHA); err != nil {
-					return err
+					return nil, err
 				}
 			}
 			if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err != nil {
-				return err
+				return nil, err
 			}
 			state.End = end
 			state.Implementation = implDigest
@@ -454,7 +521,7 @@ func handleCompletion(
 		default: // building | fixing
 			if stage == "fixing" {
 				if end == state.End {
-					return errors.New("Нет нового результата исправлений.")
+					return nil, errors.New("Нет нового результата исправлений.")
 				}
 				state.PrevEnd = state.End
 				if hctx.Scope.IsWorkspace() {
@@ -465,7 +532,7 @@ func handleCompletion(
 				state.PrevReposEnd = nil
 			}
 			if err := hctx.Hooks.EmitValidateDone(ctx, hctx, ev); err != nil {
-				return err
+				return nil, err
 			}
 			state.End = end
 			state.Implementation = implDigest
@@ -487,15 +554,25 @@ func handleCompletion(
 		state.ManualEdits = nil
 	}
 	if err := save(nextEvent); err != nil {
-		return err
+		return nil, err
 	}
 
 	ev.NextStage = nextEvent
 	ev.SyncDone = syncDone
 	if err := hctx.Hooks.EmitAfterTransition(ctx, hctx, ev); err != nil {
-		return err
+		return nil, err
 	}
 	flushWarnings(hctx, ev)
+
+	// Autopilot handling after completion:
+	if state.Auto != nil && state.Auto.Active {
+		if isHeadlessRuntime(hctx) {
+			// In headless CLI, outer flow.Run drives the flat loop.
+			return nil, nil
+		}
+		// Orca async chain: handle next step directly without waking Planner unless accepted/paused.
+		return handleOrcaAutopilotCompletion(ctx, hctx, opts, slug, nextEvent, count, syncDone, specPath, implPath, reportPath, state, save)
+	}
 
 	note := ""
 	if syncDone {
@@ -507,10 +584,10 @@ func handleCompletion(
 		slug, nextEvent, note, count, guidance,
 	)
 	if hctx.Runtime != nil {
-		return hctx.Runtime.NotifyPlanner(ctx, hctx.Root, slug, state.Planner, msg)
+		return nil, hctx.Runtime.NotifyPlanner(ctx, hctx.Root, slug, state.Planner, msg)
 	}
 	_, err := hctx.Orca.JSON(ctx, hctx.Root, "agent", "send", "orca_session_id:"+state.Planner, "--text", msg)
-	return err
+	return nil, err
 }
 
 // plannerStageGuidance returns the exact stage-specific protocol for Planner via progressive
@@ -848,6 +925,37 @@ func handleDispatch(
 		state.SnapshotTrees = nil
 		state.ManualEdits = nil
 		state.RepeatedRejection = false
+		state.DiffIntegrityFlags = nil
+		state.YahConfigChanged = false
+		state.RoutineChecksPassedEnd = ""
+		state.RoutineChecksConfigured = false
+		if opts.Auto {
+			if hctx.Runtime != nil && hctx.Runtime.Name() == "manual" {
+				return nil, core.WithExitCode(core.ExitError, errors.New("Режим --auto не поддерживается для runtime=manual."))
+			}
+			policy, effectiveStopAt, err := resolveAutoPolicy(ctx, hctx, opts, state)
+			if err != nil {
+				return nil, err
+			}
+			maxSteps := defaultAutoMaxSteps
+			if opts.MaxSteps > 0 {
+				maxSteps = opts.MaxSteps
+			}
+			nowSec := nowUnix(opts)
+			state.Auto = &core.AutoState{
+				Active:             true,
+				StopAt:             effectiveStopAt,
+				StartedAt:          nowSec,
+				StepStartedAt:      nowSec,
+				MaxWallSeconds:     int(policy.MaxWallDuration().Seconds()),
+				StepTimeoutSeconds: int(policy.StepTimeoutDuration().Seconds()),
+				MaxSteps:           maxSteps,
+				Steps:              0,
+			}
+			warnIfNoRoutineChecks(hctx, state)
+		} else {
+			state.Auto = nil
+		}
 	}
 	token, err := randomHex(12)
 	if err != nil {
@@ -873,6 +981,25 @@ func handleDispatch(
 		ev.DispatchTask += "\n" + strings.Join(ev.PromptAppends, "\n")
 	}
 
+	if state.Auto != nil && state.Auto.Active {
+		if len(state.ManualEdits) > 0 && action != "build" && action != "fallback" {
+			detail := "Обнаружены ручные правки: " + strings.Join(state.ManualEdits, ", ")
+			*state = previous
+			if state.Auto == nil {
+				state.Auto = &core.AutoState{}
+			}
+			pauseAutopilot(state, "manual_edit", detail)
+			if err := save(stage); err != nil {
+				return nil, err
+			}
+			return nil, core.WithExitCode(core.ExitNeedsHuman, errors.New(detail))
+		}
+		if action == "approve" || action == "fix" || action == "recheck" {
+			state.Auto.Steps++
+		}
+		state.Auto.StepStartedAt = nowUnix(opts)
+	}
+
 	if err := save(nextStage); err != nil {
 		return nil, err
 	}
@@ -882,6 +1009,13 @@ func handleDispatch(
 		dispatchFn = role.Launch
 	}
 	stateCopy := state.Clone()
+	var stepTimeout, idleTimeout time.Duration
+	if state.Auto != nil && state.Auto.Active && isHeadlessRuntime(hctx) {
+		if state.Auto.StepTimeoutSeconds > 0 {
+			stepTimeout = time.Duration(state.Auto.StepTimeoutSeconds) * time.Second
+		}
+		idleTimeout = defaultAutoIdleTimeout
+	}
 	launchOpts := role.LaunchOptions{
 		Role:          targetRole,
 		Slug:          slug,
@@ -892,6 +1026,8 @@ func handleDispatch(
 		Reuse:         strings.EqualFold(opts.FreshMode, "reuse"),
 		Task:          ev.DispatchTask,
 		StateOverride: &stateCopy,
+		StepTimeout:   stepTimeout,
+		IdleTimeout:   idleTimeout,
 	}
 	return &pendingDispatch{
 		launchOpts: launchOpts,
@@ -997,6 +1133,9 @@ func handleDismiss(
 	save func(string) error,
 	printJSON func(any),
 ) error {
+	if state != nil && state.Auto != nil && state.Auto.Active {
+		return core.WithExitCode(core.ExitError, errors.New("FLOW dismiss запрещён при активном автопилоте. Сначала остановите его через FLOW auto off."))
+	}
 	if opts.Clear {
 		state.DismissedReviewIssues = nil
 		if err := save(stage); err != nil {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // ConventionalCommitPattern is the built-in regex for commit_preset="conventional".
@@ -143,6 +144,151 @@ func (c CouncilConfig) Validate() error {
 	return nil
 }
 
+// AutoConfig configures Delivery Autopilot in .yah.json ("auto" section).
+type AutoConfig struct {
+	StopAt        string   `json:"stop_at,omitempty"`        // "accepted" (default) | "draft-pr" | "finish" | "off"
+	MaxWallTime   string   `json:"max_wall_time,omitempty"`  // default "30m"
+	StepTimeout   string   `json:"step_timeout,omitempty"`   // default "15m"
+	MaxDiffFiles  int      `json:"max_diff_files,omitempty"` // 0 = disabled
+	EscalatePaths []string `json:"escalate_paths,omitempty"` // path globs incl. "**"
+}
+
+// StopAtRank returns strictness rank for stop_at ("off" < "accepted" < "draft-pr" < "finish").
+func StopAtRank(stopAt string) int {
+	switch strings.ToLower(strings.TrimSpace(stopAt)) {
+	case "off":
+		return 0
+	case "accepted", "":
+		return 1
+	case "draft-pr":
+		return 2
+	case "finish":
+		return 3
+	default:
+		return -1
+	}
+}
+
+// Normalized returns a copy of AutoConfig with defaults applied.
+func (a AutoConfig) Normalized() AutoConfig {
+	out := a
+	out.StopAt = strings.ToLower(strings.TrimSpace(out.StopAt))
+	if out.StopAt == "" {
+		out.StopAt = "accepted"
+	}
+	out.MaxWallTime = strings.TrimSpace(out.MaxWallTime)
+	if out.MaxWallTime == "" {
+		out.MaxWallTime = "30m"
+	}
+	out.StepTimeout = strings.TrimSpace(out.StepTimeout)
+	if out.StepTimeout == "" {
+		out.StepTimeout = "15m"
+	}
+	if len(out.EscalatePaths) > 0 {
+		cleaned := make([]string, 0, len(out.EscalatePaths))
+		seen := make(map[string]bool, len(out.EscalatePaths))
+		for _, p := range out.EscalatePaths {
+			p = strings.TrimSpace(p)
+			if p != "" && !seen[p] {
+				seen[p] = true
+				cleaned = append(cleaned, p)
+			}
+		}
+		out.EscalatePaths = cleaned
+	}
+	return out
+}
+
+// Validate checks AutoConfig values and duration syntax.
+func (a AutoConfig) Validate() error {
+	if s := strings.ToLower(strings.TrimSpace(a.StopAt)); s != "" && StopAtRank(s) < 0 {
+		return fmt.Errorf("неизвестное значение auto.stop_at: %q (допустимо: accepted, draft-pr, finish, off)", a.StopAt)
+	}
+	if wt := strings.TrimSpace(a.MaxWallTime); wt != "" {
+		d, err := time.ParseDuration(wt)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("некорректное значение auto.max_wall_time: %q (ожидается положительная длительность, например 30m)", a.MaxWallTime)
+		}
+	}
+	if st := strings.TrimSpace(a.StepTimeout); st != "" {
+		d, err := time.ParseDuration(st)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("некорректное значение auto.step_timeout: %q (ожидается положительная длительность, например 15m)", a.StepTimeout)
+		}
+	}
+	if a.MaxDiffFiles < 0 {
+		return fmt.Errorf("auto.max_diff_files не может быть отрицательным: %d", a.MaxDiffFiles)
+	}
+	for i, p := range a.EscalatePaths {
+		if strings.TrimSpace(p) == "" {
+			return fmt.Errorf("auto.escalate_paths[%d] не может быть пустым", i)
+		}
+	}
+	return nil
+}
+
+// MaxWallDuration returns the parsed max_wall_time (default 30m).
+func (a AutoConfig) MaxWallDuration() time.Duration {
+	n := a.Normalized()
+	d, err := time.ParseDuration(n.MaxWallTime)
+	if err != nil || d <= 0 {
+		return 30 * time.Minute
+	}
+	return d
+}
+
+// StepTimeoutDuration returns the parsed step_timeout (default 15m).
+func (a AutoConfig) StepTimeoutDuration() time.Duration {
+	n := a.Normalized()
+	d, err := time.ParseDuration(n.StepTimeout)
+	if err != nil || d <= 0 {
+		return 15 * time.Minute
+	}
+	return d
+}
+
+// MergeAutoConfig merges root AutoConfig with optional per-service overrides
+// using the strictest-wins policy:
+//   - stop_at: off < accepted < draft-pr < finish
+//   - max_wall_time / step_timeout: minimum positive duration
+//   - max_diff_files: minimum non-zero limit (0 = disabled)
+//   - escalate_paths: union of all patterns
+func MergeAutoConfig(root AutoConfig, services ...AutoConfig) AutoConfig {
+	merged := root.Normalized()
+	wallDur := merged.MaxWallDuration()
+	stepDur := merged.StepTimeoutDuration()
+
+	seenPaths := make(map[string]bool, len(merged.EscalatePaths))
+	for _, p := range merged.EscalatePaths {
+		seenPaths[p] = true
+	}
+
+	for _, rawSvc := range services {
+		svc := rawSvc.Normalized()
+		if StopAtRank(svc.StopAt) >= 0 && StopAtRank(svc.StopAt) < StopAtRank(merged.StopAt) {
+			merged.StopAt = svc.StopAt
+		}
+		if d := svc.MaxWallDuration(); d > 0 && d < wallDur {
+			wallDur = d
+			merged.MaxWallTime = svc.MaxWallTime
+		}
+		if d := svc.StepTimeoutDuration(); d > 0 && d < stepDur {
+			stepDur = d
+			merged.StepTimeout = svc.StepTimeout
+		}
+		if svc.MaxDiffFiles > 0 && (merged.MaxDiffFiles == 0 || svc.MaxDiffFiles < merged.MaxDiffFiles) {
+			merged.MaxDiffFiles = svc.MaxDiffFiles
+		}
+		for _, p := range svc.EscalatePaths {
+			if !seenPaths[p] {
+				seenPaths[p] = true
+				merged.EscalatePaths = append(merged.EscalatePaths, p)
+			}
+		}
+	}
+	return merged
+}
+
 // GateConfig represents project-level harness configuration loaded from
 // .yah.json or docs/agent-workflow/config.json.
 type GateConfig struct {
@@ -150,6 +296,7 @@ type GateConfig struct {
 	Packs             []string                     `json:"packs,omitempty"` // e.g. ["backend"], ["backend","frontend"], ["auto"], or [] to disable auto-detection
 	RoutineChecks     []string                     `json:"routine_checks,omitempty"`
 	TimeoutSeconds    int                          `json:"timeout_seconds,omitempty"`
+	PreviewCommand    string                       `json:"preview_command,omitempty"`
 	FreshBuilderOnFix string                       `json:"fresh_builder_on_fix,omitempty"` // "auto" | "always" | "never"
 	FSObservation     string                       `json:"fs_observation,omitempty"`       // "workspace" | "always" | "off"
 	Runtime           string                       `json:"runtime,omitempty"`              // "auto" | "orca" | "opencode" | "codex" | "claude" | "manual"
@@ -157,10 +304,19 @@ type GateConfig struct {
 	RoleModels        map[string][]RoleModelConfig `json:"role_models,omitempty"`          // optional per-role model priority override for Orca
 	Council           *CouncilConfig               `json:"council,omitempty"`              // optional multi-model adversarial council settings
 	Git               *GitConfig                   `json:"git,omitempty"`                  // optional GitFlow, branch/commit/ticket, push & PR policy
+	Auto              *AutoConfig                  `json:"auto,omitempty"`                 // optional Delivery Autopilot settings
 	Hooks             map[string][]ShellHookConfig `json:"hooks,omitempty"`
 	HasPacks          bool                         `json:"-"`
 	HasRoutineChecks  bool                         `json:"-"`
 	HasTimeoutSeconds bool                         `json:"-"`
+}
+
+// EffectiveAuto returns a normalized AutoConfig with defaults applied.
+func (c GateConfig) EffectiveAuto() AutoConfig {
+	if c.Auto == nil {
+		return (AutoConfig{}).Normalized()
+	}
+	return c.Auto.Normalized()
 }
 
 // EffectiveGit returns a normalized GitConfig with defaults applied.
@@ -511,6 +667,34 @@ func ConfigSchema() map[string]any {
 					"default": 180,
 				},
 			},
+			"auto": map[string]any{
+				"stop_at": map[string]any{
+					"type":        "string",
+					"default":     "accepted",
+					"enum":        []string{"accepted", "draft-pr", "finish", "off"},
+					"description": "Целевая остановка Delivery Autopilot (off запрещает автопилот и не перекрывается --until).",
+				},
+				"max_wall_time": map[string]any{
+					"type":        "string (Go duration)",
+					"default":     "30m",
+					"description": "Максимальное общее время работы автопилота.",
+				},
+				"step_timeout": map[string]any{
+					"type":        "string (Go duration)",
+					"default":     "15m",
+					"description": "Максимальное время одного шага роли (Builder/Reviewer).",
+				},
+				"max_diff_files": map[string]any{
+					"type":        "int",
+					"default":     0,
+					"description": "Максимум изменённых файлов в BASE..END до запуска Reviewer (0 = без ограничения).",
+				},
+				"escalate_paths": map[string]any{
+					"type":        "string[]",
+					"default":     []string{},
+					"description": "Glob-паттерны путей (поддерживается **), при изменении которых автопилот паузится на accepted.",
+				},
+			},
 			"git": map[string]any{
 				"default_branch": map[string]any{
 					"type":        "string",
@@ -704,6 +888,11 @@ func LoadGateConfig(root string) (GateConfig, error) {
 		}
 		if cfg.Council != nil {
 			if err := cfg.Council.Validate(); err != nil {
+				return cfg, err
+			}
+		}
+		if cfg.Auto != nil {
+			if err := cfg.Auto.Validate(); err != nil {
 				return cfg, err
 			}
 		}

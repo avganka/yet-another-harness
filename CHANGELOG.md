@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+- **Delivery Autopilot (`FLOW build --auto`, `FLOW auto off`, `FLOW resume`, `--draft`) и таксономия кодов выхода `0..5`:**
+  - Секция `"auto"` в `.yah.json` (`stop_at`, `max_wall_time`, `step_timeout`, `max_diff_files`, `escalate_paths`) с multi-repo strictest merge (`off < accepted < draft-pr < finish`, min ненулевых `max_diff_files`, min положительных таймаутов, union `escalate_paths`), поддержкой в `ConfigSchema()` и `yah migrate`.
+  - Автономный цикл `build → ready → approve → review ↔ fix → recheck → accepted` (и гибридное завершение `draft-pr` / `finish` с автогенерацией `summary.md` в CLI, `--draft` в `internal/finish`, отключением `auto_merge` при `frontend` + `preview_command` и без авто-`cleanup`): асинхронная цепочка в Orca (`Planner` спит до `accepted`/паузы, `FLOW status` вычисляет `stalled`) и плоский цикл с `yah-<slug>.run.lock`, `step_timeout` и `idle_timeout` (`5m`) с kill группы процессов в headless CLI (`opencode`, `codex`, `claude`).
+  - Встроенные Circuit Breakers (`max_wall_time`, `max_steps`, `EditGuard` manual edits, `max_diff_files`, `escalate_paths`, `RepeatedRejection`, `Fixes >= 3`, изменение `.yah.json`, запрет `FLOW dismiss`, `[yah warn]` без `routine_checks`), детерминированный Go `DiffIntegrityPlugin` и отметка пройденных `routine_checks` на текущем SHA в `PromptDynamic` для `Reviewer`.
+  - Машиночитаемые коды выхода `0` (`OK`), `1` (`Error`), `2` (`NeedsHuman`), `3` (`BlockedOrLimit`), `4` (`SessionOccupied`), `5` (`BudgetExceeded`) с сохранением `42` (`ChatSelectionFailed`).
+
 ## [0.3.0] - 2026-12-30
 
 ### Добавлено

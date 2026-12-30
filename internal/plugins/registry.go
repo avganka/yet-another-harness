@@ -11,6 +11,7 @@ func RegisterAll(ctx *core.Context, fallbackReadDoc func(rel string) (string, bo
 		NewGitPolicyPlugin(),
 		NewReviewPolicyPlugin(),
 		NewProjectGatesPlugin(),
+		NewDiffIntegrityPlugin(),
 		NewFSObservationPlugin(),
 		NewPreviewLifecyclePlugin(),
 		NewTelemetryPlugin(),

@@ -25,6 +25,7 @@ func (p *ProjectGatesPlugin) Name() string       { return "projectgates" }
 
 func (p *ProjectGatesPlugin) Apply(ctx *core.Context) error {
 	ctx.Hooks.OnValidateDone(30, p.runRoutineChecks)
+	ctx.Hooks.OnPromptDynamic(47, p.injectRoutineChecksPassed)
 
 	// Wire external project shell hooks onto every lifecycle hook point.
 	ctx.Hooks.OnBeforeTransition(80, func(c context.Context, h *core.Context, ev *core.TransitionEvent) error {
@@ -59,7 +60,20 @@ func (p *ProjectGatesPlugin) runRoutineChecks(ctx context.Context, hctx *core.Co
 		return nil
 	}
 	if !hctx.Scope.IsWorkspace() {
-		return CheckProjectGate(ctx, hctx.Root, nil, 120)
+		ran, err := CheckProjectGateWithCount(ctx, hctx.Root, nil, 120)
+		if ev.State != nil {
+			ev.State.RoutineChecksConfigured = ran > 0
+			if err == nil && ran > 0 {
+				endSHA := ev.EndSHA
+				if endSHA == "" {
+					endSHA = ev.State.End
+				}
+				ev.State.RoutineChecksPassedEnd = endSHA
+			} else {
+				ev.State.RoutineChecksPassedEnd = ""
+			}
+		}
+		return err
 	}
 	targets := hctx.Scope.Targets(ev.State, ev.EndMap, ev.BaseSHA, ev.EndSHA)
 	var childTargets []core.RepoTarget
@@ -71,6 +85,7 @@ func (p *ProjectGatesPlugin) runRoutineChecks(ctx context.Context, hctx *core.Co
 
 	// Run all affected child repo gates + root workspace gate in parallel.
 	errs := make([]error, len(childTargets)+1)
+	counts := make([]int, len(childTargets)+1)
 	var wg sync.WaitGroup
 	for i, t := range childTargets {
 		wg.Add(1)
@@ -80,7 +95,9 @@ func (p *ProjectGatesPlugin) runRoutineChecks(ctx context.Context, hctx *core.Co
 			if timeout <= 0 {
 				timeout = 120
 			}
-			if err := CheckProjectGate(ctx, target.Path, target.FallbackChecks, timeout); err != nil {
+			ran, err := CheckProjectGateWithCount(ctx, target.Path, target.FallbackChecks, timeout)
+			counts[idx] = ran
+			if err != nil {
 				errs[idx] = fmt.Errorf("[%s] %w", target.Name, err)
 			}
 		}(i, t)
@@ -88,23 +105,61 @@ func (p *ProjectGatesPlugin) runRoutineChecks(ctx context.Context, hctx *core.Co
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		errs[len(childTargets)] = CheckProjectGate(ctx, hctx.Root, nil, 120)
+		counts[len(childTargets)], errs[len(childTargets)] = CheckProjectGateWithCount(ctx, hctx.Root, nil, 120)
 	}()
 	wg.Wait()
 
+	totalRan := 0
+	for _, c := range counts {
+		totalRan += c
+	}
 	for _, err := range errs {
 		if err != nil {
+			if ev.State != nil {
+				ev.State.RoutineChecksConfigured = totalRan > 0
+				ev.State.RoutineChecksPassedEnd = ""
+			}
 			return err
+		}
+	}
+	if ev.State != nil {
+		ev.State.RoutineChecksConfigured = totalRan > 0
+		if totalRan > 0 {
+			endSHA := ev.EndSHA
+			if endSHA == "" {
+				endSHA = ev.State.End
+			}
+			ev.State.RoutineChecksPassedEnd = endSHA
+		} else {
+			ev.State.RoutineChecksPassedEnd = ""
 		}
 	}
 	return nil
 }
 
+func (p *ProjectGatesPlugin) injectRoutineChecksPassed(_ context.Context, _ *core.Context, ev *core.PromptEvent) error {
+	if ev == nil || ev.State == nil || strings.ToLower(ev.Role) != "reviewer" {
+		return nil
+	}
+	if ev.State.RoutineChecksPassedEnd == "" || ev.State.RoutineChecksPassedEnd != ev.State.End {
+		return nil
+	}
+	ev.AddDynamic("routine-checks-passed", 47,
+		fmt.Sprintf("`routine_checks` уже пройдены движком YAH на текущем SHA (%s) — не трать время на их повторный запуск.", ev.State.RoutineChecksPassedEnd))
+	return nil
+}
+
 // CheckProjectGate runs deterministic routine_checks configured in .yah.json (or fallbackChecks).
 func CheckProjectGate(ctx context.Context, root string, fallbackChecks []string, fallbackTimeout int) error {
+	_, err := CheckProjectGateWithCount(ctx, root, fallbackChecks, fallbackTimeout)
+	return err
+}
+
+// CheckProjectGateWithCount runs deterministic routine_checks and returns the number of executed commands.
+func CheckProjectGateWithCount(ctx context.Context, root string, fallbackChecks []string, fallbackTimeout int) (int, error) {
 	cfg, err := core.LoadGateConfig(root)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	commands := fallbackChecks
 	if cfg.HasRoutineChecks {
@@ -117,17 +172,19 @@ func CheckProjectGate(ctx context.Context, root string, fallbackChecks []string,
 	if cfg.HasTimeoutSeconds && cfg.TimeoutSeconds > 0 {
 		timeout = cfg.TimeoutSeconds
 	}
+	ran := 0
 	for _, rawCmd := range commands {
 		cmdStr := strings.TrimSpace(rawCmd)
 		if cmdStr == "" {
 			continue
 		}
+		ran++
 		runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 		combined, err := runShellInProcessGroup(runCtx, root, cmdStr, nil, false)
 		cancel()
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-				return fmt.Errorf("Гейт проекта: таймаут (%ds) на команде `%s`.", timeout, cmdStr)
+				return ran, fmt.Errorf("Гейт проекта: таймаут (%ds) на команде `%s`.", timeout, cmdStr)
 			}
 			code := 1
 			var exitErr *exec.ExitError
@@ -139,10 +196,10 @@ func CheckProjectGate(ctx context.Context, root string, fallbackChecks []string,
 			if tail != "" {
 				detail = "\n" + tail
 			}
-			return fmt.Errorf("Гейт проекта не прошёл (`%s`, код %d).%s", cmdStr, code, detail)
+			return ran, fmt.Errorf("Гейт проекта не прошёл (`%s`, код %d).%s", cmdStr, code, detail)
 		}
 	}
-	return nil
+	return ran, nil
 }
 
 type hookOutput struct {

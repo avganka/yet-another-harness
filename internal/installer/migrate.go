@@ -775,6 +775,16 @@ func compatible(key string, raw json.RawMessage) bool {
 			return false
 		}
 		return gitCfg.Validate() == nil
+	case "auto":
+		var probe map[string]json.RawMessage
+		if json.Unmarshal(raw, &probe) != nil || probe == nil {
+			return false
+		}
+		var autoCfg core.AutoConfig
+		if json.Unmarshal(raw, &autoCfg) != nil {
+			return false
+		}
+		return autoCfg.Validate() == nil
 	}
 	return false
 }

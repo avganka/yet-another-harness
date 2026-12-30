@@ -59,10 +59,6 @@ func (r *ClaudeRuntime) DispatchRole(
 	req core.DispatchRequest,
 	buildPrompt func(reuse bool) (string, error),
 ) (core.DispatchResult, error) {
-	execFn := r.Exec
-	if execFn == nil {
-		execFn = defaultCommandExec
-	}
 
 	sessionKey := fmt.Sprintf("claude:%s:%s", req.Role, req.Slug)
 	prevSession := loadCLISession(ctx, r.git, req.Worktree.Path, sessionKey)
@@ -93,7 +89,7 @@ func (r *ClaudeRuntime) DispatchRole(
 		args = append(args, "--permission-mode", permMode)
 	}
 
-	stdout, stderr, err := execFn(ctx, req.Worktree.Path, r.Bin, args, prompt)
+	stdout, stderr, err := runAgentCommand(ctx, r.Exec, req.Worktree.Path, r.Bin, args, prompt, req.StepTimeout, req.IdleTimeout)
 	if err != nil {
 		detail := strings.TrimSpace(stderr)
 		if detail == "" {
