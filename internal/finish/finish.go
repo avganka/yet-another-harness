@@ -1110,6 +1110,17 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 		mainBranch, _ := git.Run(ctx, mainPath, "branch", "--show-current")
 		removeRef = state.TargetBranch != "" || mainBranch != targetBranch
 	}
+	if removeRef {
+		// Detach HEAD before deleting the branch ref so an async worktree removal
+		// does not see a dangling HEAD and dirty index ("all files A").
+		if _, err := git.Run(ctx, root, "update-ref", "--no-deref", "HEAD", mergedSource); err != nil {
+			return nil, err
+		}
+		if err := core.VerifyAndDeleteMergedRefForRemote(ctx, git, mainPath, mergedBranch, targetBranch, remote, mergedSource, expectedCommit, mergeStrategy); err != nil {
+			_, _ = git.Run(ctx, root, "symbolic-ref", "HEAD", "refs/heads/"+mergedBranch)
+			return nil, err
+		}
+	}
 	var res map[string]any
 	if hctx.Runtime != nil {
 		res, err = hctx.Runtime.RemoveWorktree(ctx, root, wtInfo, canDeleteBranch && !removeRef)
@@ -1121,12 +1132,13 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 		res, err = hctx.Orca.JSON(ctx, root, args...)
 	}
 	if err != nil {
-		return nil, err
-	}
-	if removeRef {
-		if err := core.VerifyAndDeleteMergedRefForRemote(ctx, git, mainPath, mergedBranch, targetBranch, remote, mergedSource, expectedCommit, mergeStrategy); err != nil {
-			return nil, err
+		if removeRef {
+			if _, statErr := os.Stat(root); statErr == nil {
+				_, _ = git.Run(ctx, mainPath, "update-ref", "refs/heads/"+mergedBranch, mergedSource, "")
+				_, _ = git.Run(ctx, root, "symbolic-ref", "HEAD", "refs/heads/"+mergedBranch)
+			}
 		}
+		return nil, err
 	}
 	ev.Result = res
 	_ = hctx.Hooks.EmitAfterCleanup(ctx, hctx, ev)

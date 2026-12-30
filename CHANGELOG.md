@@ -18,6 +18,10 @@
 
 - **`yah migrate` и `yah install`:** убран фильтр `!= "trunk"` при предложении `git.branches`, поддержано поле `config_version` в `compatible()`, а `yah migrate` (при `!ConfigOnly`) и интерактивный `yah install` автоматически проставляют `config_version: 1`.
 
+### Исправлено
+
+- **Гонка в `finish.Cleanup` при асинхронном удалении worktree в Orca:** при `removeRef == true` (слияние в `release/*` или когда `mainBranch != targetBranch`) `HEAD` worktree теперь переводится в detached на `mergedSource` и ветка удаляется через `core.VerifyAndDeleteMergedRefForRemote` до вызова `RemoveWorktree` / `orca worktree rm`, с best-effort откатом ветки и `HEAD` при ошибке.
+
 ## [0.3.1] - 2026-12-30
 
 ### Добавлено
