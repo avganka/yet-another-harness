@@ -611,3 +611,145 @@ func TestCleanupUntrackedFeatureArtifactsWhenCommitArtifactsFalse(t *testing.T) 
 		t.Fatalf("expected feature/demo ref deleted, got %q", refs)
 	}
 }
+
+type cleanupRuntimeStub struct {
+	*agentrt.ManualRuntime
+	removeFn func(ctx context.Context, root string, wt core.WorktreeInfo, deleteBranch bool) (map[string]any, error)
+}
+
+func (r *cleanupRuntimeStub) RemoveWorktree(ctx context.Context, root string, wt core.WorktreeInfo, deleteBranch bool) (map[string]any, error) {
+	return r.removeFn(ctx, root, wt, deleteBranch)
+}
+
+func TestCleanupDetachesHeadAndDeletesRefBeforeAsyncRemoveWorktree(t *testing.T) {
+	ctx := t.Context()
+	mainDir, wtDir, base, endSHA, s, h := setupAcceptedFeature(t)
+	if _, err := h.Git.Run(ctx, mainDir, "update-ref", "refs/remotes/origin/release/v4", base); err != nil {
+		t.Fatal(err)
+	}
+	s.TargetBranch = "release/v4"
+	s.WorkType = "feature"
+	h.Config.Git = &core.GitConfig{
+		CommitArtifacts: "never",
+		Branches: map[string]core.BranchConfig{
+			"feature": {Branch: "feature/{slug}", Into: "release"},
+			"release": {Branch: "release/v*"},
+		},
+	}
+
+	var called bool
+	h.Runtime = &cleanupRuntimeStub{
+		ManualRuntime: agentrt.NewManualRuntime(h.Git),
+		removeFn: func(ctx context.Context, root string, wt core.WorktreeInfo, deleteBranch bool) (map[string]any, error) {
+			called = true
+			if deleteBranch {
+				t.Fatalf("expected deleteBranch=false when removeRef=true")
+			}
+			if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+				t.Fatalf("expected feature/demo ref already deleted before RemoveWorktree, got %q", refs)
+			}
+			if sym, err := h.Git.Run(ctx, wtDir, "symbolic-ref", "-q", "HEAD"); err == nil {
+				t.Fatalf("expected detached HEAD before RemoveWorktree, got symbolic-ref %q", sym)
+			}
+			head, err := h.Git.Run(ctx, wtDir, "rev-parse", "HEAD")
+			if err != nil || head != endSHA {
+				t.Fatalf("expected detached HEAD at %s, got %q (err=%v)", endSHA, head, err)
+			}
+			st, err := h.Git.Run(ctx, wtDir, "status", "--porcelain")
+			if err != nil || st != "" {
+				t.Fatalf("expected clean git status before RemoveWorktree, got %q (err=%v)", st, err)
+			}
+			return map[string]any{"removing": true, "stopsCaller": true}, nil
+		},
+	}
+
+	plan, err := finish.Plan(ctx, h, "demo", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := finish.Fingerprint(plan)
+	res, err := finish.Merge(ctx, h, "demo", s, fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitSHA, _ := res["commit"].(string)
+	s.Stage = "merged"
+	s.Merged = res
+
+	out, err := finish.Cleanup(ctx, h, "demo", s, commitSHA)
+	if err != nil {
+		t.Fatalf("Cleanup failed: %v", err)
+	}
+	if !called {
+		t.Fatal("expected RemoveWorktree to be called")
+	}
+	if removing, _ := out["removing"].(bool); !removing {
+		t.Fatalf("expected async removing=true result, got %#v", out)
+	}
+	if _, err := h.Git.Run(ctx, mainDir, "worktree", "remove", wtDir); err != nil {
+		t.Fatalf("expected subsequent git worktree remove without --force to succeed: %v", err)
+	}
+}
+
+func TestCleanupRollsBackRefAndHeadOnSyncRemoveWorktreeError(t *testing.T) {
+	ctx := t.Context()
+	mainDir, wtDir, base, endSHA, s, h := setupAcceptedFeature(t)
+	if _, err := h.Git.Run(ctx, mainDir, "update-ref", "refs/remotes/origin/release/v4", base); err != nil {
+		t.Fatal(err)
+	}
+	s.TargetBranch = "release/v4"
+	s.WorkType = "feature"
+	h.Config.Git = &core.GitConfig{
+		CommitArtifacts: "never",
+		Branches: map[string]core.BranchConfig{
+			"feature": {Branch: "feature/{slug}", Into: "release"},
+			"release": {Branch: "release/v*"},
+		},
+	}
+
+	manual := agentrt.NewManualRuntime(h.Git)
+	var attempts int
+	h.Runtime = &cleanupRuntimeStub{
+		ManualRuntime: manual,
+		removeFn: func(ctx context.Context, root string, wt core.WorktreeInfo, deleteBranch bool) (map[string]any, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, context.DeadlineExceeded
+			}
+			return manual.RemoveWorktree(ctx, root, wt, deleteBranch)
+		},
+	}
+
+	plan, err := finish.Plan(ctx, h, "demo", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := finish.Fingerprint(plan)
+	res, err := finish.Merge(ctx, h, "demo", s, fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitSHA, _ := res["commit"].(string)
+	s.Stage = "merged"
+	s.Merged = res
+
+	if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+		t.Fatal("expected first Cleanup call to fail on RemoveWorktree error")
+	}
+	if gotBranch, err := h.Git.Run(ctx, wtDir, "branch", "--show-current"); err != nil || gotBranch != "feature/demo" {
+		t.Fatalf("expected HEAD restored to feature/demo after rollback, got %q (err=%v)", gotBranch, err)
+	}
+	if gotRef, err := h.Git.Run(ctx, mainDir, "rev-parse", "refs/heads/feature/demo"); err != nil || gotRef != endSHA {
+		t.Fatalf("expected refs/heads/feature/demo restored to %s after rollback, got %q (err=%v)", endSHA, gotRef, err)
+	}
+
+	if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+		t.Fatalf("expected retry Cleanup after rollback to succeed: %v", err)
+	}
+	if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+		t.Fatalf("expected feature/demo ref deleted after retry, got %q", refs)
+	}
+	if _, err := os.Stat(wtDir); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree directory removed after retry, stat err=%v", err)
+	}
+}
