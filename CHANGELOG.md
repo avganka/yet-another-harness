@@ -28,6 +28,10 @@
   - В `yah install` оставлено 5 флагов (`-y/--yes`, `--dry-run`, `--no-commit`, `--workspace`, `--with-hooks`); `--git-flow` удалён с диагностической подсказкой (обновлены `install.sh`, `install.ps1`, подсказки `yah migrate` и документация); `--no-commit` и `--workspace` в TTY преднастраивают мастер.
   - `yah migrate` и `yah install`: убран фильтр `!= "trunk"` при предложении `git.branches`, поддержано поле `config_version` в `compatible()`, а `yah migrate` (при `!ConfigOnly`) и интерактивный `yah install` автоматически проставляют `config_version: 1`.
 
+### Удалено
+
+- **Поддержка legacy Python-харнесса:** из `internal/templates` и `internal/installer` удалены `LegacyPythonFiles`, `.py`-хеши в `previous-workflow.txt`, автоудаление `docs/agent-workflow/*.py` при установке/миграции, парсинг `MODELS` из `docs/agent-workflow/feature_role.py`, соответствующие тесты и упоминания в скилле `$migrate` и документации (поддержка пользовательских Python-проектов и миграция JSON-конфигов сохранены).
+
 ### Исправлено
 
 - **Безопасность `guardrails.installHooks`:** добавлена проверка `os.Lstat` (симлинки и не-обычные файлы пропускаются без перезаписи как `skipped (non-regular hook)`), а ошибки `os.ReadFile`, отличные от `os.IsNotExist`, возвращаются явно вместо перезаписи файла.

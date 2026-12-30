@@ -119,19 +119,18 @@ func TestInstallAutoCommitPreservesUnrelatedChangesAndSupportsNoCommit(t *testin
 	}
 }
 
-func TestUpgradeFromLegacyPythonHarnessRemovesUntouchedPyAndKeepsCustom(t *testing.T) {
+func TestUpgradeUpdatesManagedTemplatesPreservesAgentsAndLeavesPythonUntouched(t *testing.T) {
 	ctx := context.Background()
 	git := core.NewExecGitRunner()
-	dir := initGitProject(t, filepath.Join(t.TempDir(), "legacy"))
+	dir := initGitProject(t, filepath.Join(t.TempDir(), "upgrade"))
 
 	wfDir := filepath.Join(dir, "docs", "agent-workflow")
 	_ = os.MkdirAll(wfDir, 0o755)
-	legacyFlow := []byte("# legacy flow.py\n")
-	_ = os.WriteFile(filepath.Join(wfDir, "flow.py"), legacyFlow, 0o644)
+	oldRoles := []byte("# old roles.md\n")
+	_ = os.WriteFile(filepath.Join(wfDir, "roles.md"), oldRoles, 0o644)
+	_ = os.WriteFile(filepath.Join(wfDir, "flow.py"), []byte("# existing flow.py\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(wfDir, "gates.py"), []byte("# user customized gates.py\n"), 0o644)
-	// Legacy manifest records the original untouched flow.py hash (and a different original hash for gates.py).
-	manifest := core.BytesDigest(legacyFlow) + " docs/agent-workflow/flow.py\n" +
-		core.BytesDigest([]byte("# original gates.py\n")) + " docs/agent-workflow/gates.py\n"
+	manifest := core.BytesDigest(oldRoles) + " docs/agent-workflow/roles.md\n"
 	_ = os.WriteFile(filepath.Join(wfDir, "installed-files.txt"), []byte(manifest), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("# Custom AGENTS\n"), 0o644)
 
@@ -139,11 +138,15 @@ func TestUpgradeFromLegacyPythonHarnessRemovesUntouchedPyAndKeepsCustom(t *testi
 	if err := Run(ctx, git, Options{Target: dir, Stdout: &out, Stderr: &out}); err != nil {
 		t.Fatalf("upgrade install failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(wfDir, "flow.py")); !os.IsNotExist(err) {
-		t.Fatalf("untouched legacy flow.py should have been removed during upgrade")
+	rolesBytes, err := os.ReadFile(filepath.Join(wfDir, "roles.md"))
+	if err != nil || bytes.Equal(rolesBytes, oldRoles) {
+		t.Fatalf("managed roles.md should have been updated during upgrade")
 	}
-	if _, err := os.Stat(filepath.Join(wfDir, "gates.py")); err != nil {
-		t.Fatalf("hand-modified gates.py must be preserved during upgrade")
+	if data, err := os.ReadFile(filepath.Join(wfDir, "flow.py")); err != nil || string(data) != "# existing flow.py\n" {
+		t.Fatalf("existing flow.py must not be removed or modified during upgrade, got err=%v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(wfDir, "gates.py")); err != nil || string(data) != "# user customized gates.py\n" {
+		t.Fatalf("existing gates.py must be preserved during upgrade, got err=%v", err)
 	}
 	agentsBytes, _ := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
 	if string(agentsBytes) != "# Custom AGENTS\n" {

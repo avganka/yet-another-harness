@@ -93,10 +93,10 @@ func Migrate(opts MigrationOptions, out io.Writer) error {
 			return err
 		}
 		for _, a := range plan.actions {
-			if r.Source == r.Target && (a.Action == unchangedTemplate || a.Action == updateTemplate || a.Action == removeLegacy) {
+			if r.Source == r.Target && (a.Action == unchangedTemplate || a.Action == updateTemplate) {
 				managed[a.Path] = true
 			}
-			if a.modifies() || a.Action == keepLegacy {
+			if a.modifies() {
 				r.Templates = append(r.Templates, a)
 			}
 		}
@@ -506,9 +506,6 @@ func (r *migrationReport) configChange() (configEdit, error) {
 		if !r.ConfigOnly {
 			if r.Detected.Runtime != "" {
 				addAuto("runtime", r.Detected.Runtime)
-			}
-			if len(r.Detected.RoleModels) > 0 {
-				addAuto("role_models", r.Detected.RoleModels)
 			}
 			if r.Detected.FreshBuilder != "" {
 				addAuto("fresh_builder_on_fix", r.Detected.FreshBuilder)

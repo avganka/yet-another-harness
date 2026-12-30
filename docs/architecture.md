@@ -37,7 +37,7 @@ internal/
 ├── dump/               # Сбор диагностических .tar.gz архивов фичи с маскированием секретов (core.Redact)
 ├── usage/              # Подсчёт токенов и cache hit % по задаче (Antigravity, Codex, Claude Code, OpenCode + история yah-metrics.jsonl)
 ├── templates/          # //go:embed шаблонов .md/.yaml и previous-workflow.txt
-├── installer/          # Общее ядро установки/синхронизации (ApplyBaseLayer, ApplySyncUpgrade на json.RawMessage), уборка legacy .py, автокоммит
+├── installer/          # Общее ядро установки/синхронизации (ApplyBaseLayer, ApplySyncUpgrade на json.RawMessage), автокоммит
 ├── updater/            # Самообновление бинарника yah update из GitHub Releases (macOS / Linux / Windows)
 ├── wizard/             # Компактный интерактивный мастер yah install (карточка автодетекта + выборочные опции) и дельта-мастер yah sync
 └── plugins/            # Встроенные DI-плагины (writezones, editguard, secrets, gitpolicy, projectgates, reviewpolicy, fsobservation, previewlifecycle, telemetry, promptcore, extctx, domainpacks, workspacectx, freshcontext)

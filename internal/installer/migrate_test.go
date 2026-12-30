@@ -43,9 +43,10 @@ func TestMigrationUpgrade(t *testing.T) {
 	write("docs/agent-workflow/gates.json", `{"timeout_seconds":900}`)
 	write(".yah.json", `{"timeout_seconds":45,"custom":9007199254740993,"git":{"fetch_before_branch":false}}`)
 	write("AGENTS.md", "house rules")
+	write("docs/agent-workflow/roles.md", "old roles")
 	write("docs/agent-workflow/flow.py", "legacy")
 	write("docs/agent-workflow/gates.py", "custom")
-	write("docs/agent-workflow/installed-files.txt", core.BytesDigest([]byte("legacy"))+" docs/agent-workflow/flow.py\n")
+	write("docs/agent-workflow/installed-files.txt", core.BytesDigest([]byte("old roles"))+" docs/agent-workflow/roles.md\n")
 	opts := MigrationOptions{Target: dir}
 	r := report(t, opts)
 	if r.Applied || r.Fingerprint == "" || !slices.Equal(r.AddFields, []string{"preview_command", "preview_ready_timeout", "routine_checks"}) || !slices.Equal(r.KeepFields, []string{"timeout_seconds"}) || !slices.Equal(r.ManualFields, []string{"hooks"}) {
@@ -62,15 +63,18 @@ func TestMigrationUpgrade(t *testing.T) {
 	if err != nil || cfg.TimeoutSeconds != 45 || cfg.EffectiveGit().FetchEnabled() || !slices.Equal(cfg.RoutineChecks, []string{"touch PRIVATE"}) || len(cfg.Hooks) > 0 {
 		t.Fatalf("%+v %v", cfg, err)
 	}
-	for _, rel := range []string{"PRIVATE", "docs/agent-workflow/flow.py", "docs/agent-workflow/workspace-services-guide.md"} {
+	for _, rel := range []string{"PRIVATE", "docs/agent-workflow/workspace-services-guide.md"} {
 		if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
 			t.Fatalf("unexpected %s", rel)
 		}
 	}
+	if b, err := os.ReadFile(filepath.Join(dir, "docs/agent-workflow/roles.md")); err != nil || string(b) == "old roles" {
+		t.Fatalf("expected managed roles.md to be updated, got %q (%v)", string(b), err)
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, ".agents/skills/migrate/SKILL.md")); err != nil || !strings.Contains(string(b), "name: migrate") {
 		t.Fatalf("missing migrate skill: %v", err)
 	}
-	for rel, want := range map[string]string{"AGENTS.md": "house rules", "docs/agent-workflow/gates.py": "custom", ".yah.json": "9007199254740993"} {
+	for rel, want := range map[string]string{"AGENTS.md": "house rules", "docs/agent-workflow/flow.py": "legacy", "docs/agent-workflow/gates.py": "custom", ".yah.json": "9007199254740993"} {
 		b, err := os.ReadFile(filepath.Join(dir, rel))
 		if err != nil || !strings.Contains(string(b), want) {
 			t.Fatalf("%s: %v", rel, err)
@@ -609,61 +613,21 @@ func TestMigrateCompatibleLegacyConfigMigratesFullGateConfigFields(t *testing.T)
 	}
 }
 
-func TestMigrateExtractsRoleModelsFromLegacyFeatureRolePy(t *testing.T) {
+func TestMigrateIgnoresLegacyFeatureRolePy(t *testing.T) {
 	t.Setenv("YAH_RUNTIME", "")
 	t.Setenv("ORCA_TERMINAL_HANDLE", "")
 	t.Setenv("ORCA_CLI_COMMAND", "")
 
 	dir := t.TempDir()
-	migrationFile(t, dir, "docs/agent-workflow/feature_role.py", `"""Legacy role runner. PRIVATE token comment."""
-MODELS = {
-    # don't break on apostrophes in Python comments!
-    "researcher": (
-        # user's preferred model
-        ("claude", "claude-opus-5", "high"),
-    ),
+	migrationFile(t, dir, "docs/agent-workflow/feature_role.py", `MODELS = {
+    "researcher": (("claude", "claude-opus-5", "high"),),
     "planner": ("antigravity", "gemini-4-neon", "medium"),
-    "builder": (
-        ("codex", "gpt-6.2-sol", "high"),
-        ("opencode", "opencode-go/glm-5.4", None),
-    ),
-    "reviewer": (
-        ("opencode", "opencode-go/glm-5.4", None),
-    ),
 }
 `)
 
-	opts := MigrationOptions{Target: dir}
-	r := report(t, opts)
-	if r.Detected == nil || len(r.Detected.RoleModels) != 4 {
-		t.Fatalf("expected 4 roles extracted from feature_role.py, got %+v", r.Detected)
-	}
-	if !slices.Contains(r.AutoFields, "role_models") {
-		t.Fatalf("expected role_models in auto_fields, got %v", r.AutoFields)
-	}
-
-	opts.Apply = r.Fingerprint
-	if !report(t, opts).Applied {
-		t.Fatal("apply failed")
-	}
-	cfg, err := core.LoadGateConfig(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.RoleModels["researcher"]) != 1 || cfg.RoleModels["researcher"][0].Agent != "claude" || cfg.RoleModels["researcher"][0].Model != "claude-opus-5" || cfg.RoleModels["researcher"][0].Effort != "high" {
-		t.Fatalf("unexpected researcher role_models: %+v", cfg.RoleModels["researcher"])
-	}
-	if len(cfg.RoleModels["planner"]) != 1 || cfg.RoleModels["planner"][0].Agent != "antigravity" || cfg.RoleModels["planner"][0].Model != "gemini-4-neon" {
-		t.Fatalf("unexpected planner role_models: %+v", cfg.RoleModels["planner"])
-	}
-	if len(cfg.RoleModels["builder"]) != 2 || cfg.RoleModels["builder"][1].Effort != "" {
-		t.Fatalf("unexpected builder role_models: %+v", cfg.RoleModels["builder"])
-	}
-
-	opts.Apply = ""
-	again := report(t, opts)
-	if slices.Contains(again.AutoFields, "role_models") {
-		t.Fatalf("expected role_models not re-added after apply, got %v", again.AutoFields)
+	r := report(t, MigrationOptions{Target: dir})
+	if slices.Contains(r.AutoFields, "role_models") {
+		t.Fatalf("must not auto-populate role_models from feature_role.py, got auto_fields=%v", r.AutoFields)
 	}
 }
 
