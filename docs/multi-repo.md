@@ -5,9 +5,9 @@ Workspace объединяет несколько репозиториев в о
 ## Инициализация и управление сервисами
 
 ```bash
-# 1. Инициализировать пустой контейнер workspace:
+# 1. Инициализировать пустой контейнер workspace (неинтерактивно с --yes --with-hooks или через мастер в TTY):
 mkdir -p agent-harness && git -C agent-harness init -b main
-yah install ./agent-harness --workspace --with-hooks
+yah install ./agent-harness --workspace --yes --with-hooks
 
 # 2. Зарегистрировать сервисы (из корня agent-harness):
 cd agent-harness

@@ -390,3 +390,47 @@ func TestGuardrailsRespectsCoreHooksPath(t *testing.T) {
 		t.Fatalf("expected HasManagedHooks=true after install")
 	}
 }
+
+func TestGuardrailsSkipsNonRegularHooksAndPropagatesReadError(t *testing.T) {
+	dir, git := initTestRepo(t, "main")
+	ctx := context.Background()
+	hooksDir := filepath.Join(dir, ".git", "hooks")
+
+	// Symlink pre-commit pointing outside hooksDir must be skipped without touching target.
+	outsideTarget := filepath.Join(dir, "outside.txt")
+	if err := os.WriteFile(outsideTarget, []byte("keep-me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlinkHook := filepath.Join(hooksDir, "pre-commit")
+	if err := os.Symlink(outsideTarget, symlinkHook); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Install(ctx, git, dir, nil)
+	if err != nil {
+		t.Fatalf("Install failed on symlink hook: %v", err)
+	}
+	if res["pre-commit"] != "skipped (non-regular hook)" {
+		t.Fatalf("pre-commit = %q, want skipped (non-regular hook)", res["pre-commit"])
+	}
+	if res["pre-push"] != "installed" {
+		t.Fatalf("pre-push = %q, want installed", res["pre-push"])
+	}
+	gotOutside, err := os.ReadFile(outsideTarget)
+	if err != nil || string(gotOutside) != "keep-me" {
+		t.Fatalf("symlink target was modified: %q, err=%v", string(gotOutside), err)
+	}
+
+	// Non-IsNotExist ReadFile error must be returned rather than overwriting the hook.
+	if os.Geteuid() == 0 {
+		t.Skip("skipping chmod 0000 test when running as root")
+	}
+	unreadable := filepath.Join(hooksDir, "pre-push")
+	if err := os.Chmod(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+	if _, err := Install(ctx, git, dir, nil); err == nil {
+		t.Fatal("expected Install to return ReadFile error for unreadable hook")
+	}
+}

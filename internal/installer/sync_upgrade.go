@@ -458,9 +458,28 @@ func PendingSyncSteps(root string, lookPath func(string) (string, error)) ([]Syn
 	return steps, nil
 }
 
-// BumpConfigVersion sets config_version = core.CurrentConfigVersion in root .yah.json.
+// ActiveConfigRelPath returns the relative path of the active config file,
+// preferring .yah.json, falling back to docs/agent-workflow/config.json if present
+// without .yah.json so legacy config is not shadowed.
+func ActiveConfigRelPath(root string) string {
+	if _, err := os.Lstat(filepath.Join(root, ".yah.json")); err == nil {
+		return ".yah.json"
+	}
+	legacy := filepath.ToSlash(filepath.Join("docs", "agent-workflow", "config.json"))
+	if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(legacy))); err == nil {
+		return legacy
+	}
+	return ".yah.json"
+}
+
+// ActiveConfigPath returns the absolute path to the active config file.
+func ActiveConfigPath(root string) string {
+	return filepath.Join(root, filepath.FromSlash(ActiveConfigRelPath(root)))
+}
+
+// BumpConfigVersion sets config_version = core.CurrentConfigVersion in the active config file.
 func BumpConfigVersion(root string, dryRun bool) (bool, error) {
-	cfgPath := filepath.Join(root, ".yah.json")
+	cfgPath := ActiveConfigPath(root)
 	return patchJSONObject(cfgPath, dryRun, func(obj map[string]json.RawMessage) (bool, error) {
 		var cur int
 		if raw, ok := obj["config_version"]; ok && json.Unmarshal(raw, &cur) == nil && cur >= core.CurrentConfigVersion {
@@ -492,9 +511,12 @@ func DetectRecommendedGitPreset(root string) string {
 	return "trunk"
 }
 
-// SyncUpgradeInput holds the selections collected by the interactive delta wizard.
+// SyncUpgradeInput holds the selections collected by the interactive wizard or delta upgrade.
 type SyncUpgradeInput struct {
 	ConfigVersion       int
+	Runtime             string
+	RoleModels          map[string][]core.RoleModelConfig
+	RuntimeModels       map[string]string
 	RootGitPreset       map[string]any
 	ServiceGitOverrides map[string]map[string]any // key: relative service path
 	Council             *core.CouncilConfig
@@ -535,17 +557,37 @@ func mergeGitPresetIntoRaw(obj map[string]json.RawMessage, preset map[string]any
 	return setJSONField(obj, "git", tmp["git"])
 }
 
-// ApplySyncUpgrade applies interactive delta-wizard selections to .yah.json (and optional
-// service .yah.json overrides without committing inside external service repos).
+// ApplySyncUpgrade applies interactive wizard / delta-upgrade selections to the active config
+// (and optional service .yah.json overrides without committing inside external service repos).
 func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, error) {
 	var res SyncUpgradeResult
-	rootCfgPath := filepath.Join(root, ".yah.json")
-	needRootPatch := in.ConfigVersion > 0 || in.RootGitPreset != nil || in.Council != nil || in.EmbeddedDocs != nil || in.SetRoutineChecks || len(in.RoutineChecks) > 0
+	rootCfgRel := ActiveConfigRelPath(root)
+	rootCfgPath := filepath.Join(root, filepath.FromSlash(rootCfgRel))
+	needRootPatch := in.ConfigVersion > 0 || in.Runtime != "" || len(in.RoleModels) > 0 || len(in.RuntimeModels) > 0 ||
+		in.RootGitPreset != nil || in.Council != nil || in.EmbeddedDocs != nil || in.SetRoutineChecks || len(in.RoutineChecks) > 0
 	if needRootPatch {
 		changed, err := patchJSONObject(rootCfgPath, false, func(obj map[string]json.RawMessage) (bool, error) {
 			dirty := false
+			if in.Runtime != "" {
+				if err := setJSONField(obj, "runtime", in.Runtime); err != nil {
+					return false, err
+				}
+				dirty = true
+			}
+			if len(in.RoleModels) > 0 {
+				if err := setJSONField(obj, "role_models", in.RoleModels); err != nil {
+					return false, err
+				}
+				dirty = true
+			}
+			if len(in.RuntimeModels) > 0 {
+				if err := setJSONField(obj, "runtime_models", in.RuntimeModels); err != nil {
+					return false, err
+				}
+				dirty = true
+			}
 			if in.RootGitPreset != nil {
-				if err := mergeGitPresetIntoRaw(obj, in.RootGitPreset, ".yah.json"); err != nil {
+				if err := mergeGitPresetIntoRaw(obj, in.RootGitPreset, rootCfgRel); err != nil {
 					return false, err
 				}
 				dirty = true
@@ -589,7 +631,7 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 			return res, err
 		}
 		if changed {
-			res.RootTouched = append(res.RootTouched, ".yah.json")
+			res.RootTouched = append(res.RootTouched, rootCfgRel)
 		}
 	}
 

@@ -22,9 +22,15 @@
 
 ### Изменено
 
-- **`yah migrate` и `yah install`:** убран фильтр `!= "trunk"` при предложении `git.branches`, поддержано поле `config_version` в `compatible()`, а `yah migrate` (при `!ConfigOnly`) и интерактивный `yah install` автоматически проставляют `config_version: 1`.
+- **Упрощён `yah install` и унифицирован движок установки с `yah sync`:**
+  - Интерактивный `yah install` в TTY переведён на модель «единая человекочитаемая карточка автодетекта → 1 Enter (или выборочная настройка опций через пункт 2)» с поддержкой `embedded_docs`, `council`, `GitFlow`, `routine_checks`, `runtime`/`role_models` и git-хуков; убраны `fresh_builder_on_fix`, `fs_observation`, обязательный запрос пути и вопрос про автокоммит.
+  - `yah install` и `yah sync` переведены на общее базовое ядро (`installer.ApplyBaseLayer`), общий писатель конфига на `json.RawMessage` (`installer.ApplySyncUpgrade`, удалены `writeMergedGateConfig` и `presetConfig`), обновление управляемого блока `AGENTS.md` и защиту от затенения `docs/agent-workflow/config.json`.
+  - В `yah install` оставлено 5 флагов (`-y/--yes`, `--dry-run`, `--no-commit`, `--workspace`, `--with-hooks`); `--git-flow` удалён с диагностической подсказкой (обновлены `install.sh`, `install.ps1`, подсказки `yah migrate` и документация); `--no-commit` и `--workspace` в TTY преднастраивают мастер.
+  - `yah migrate` и `yah install`: убран фильтр `!= "trunk"` при предложении `git.branches`, поддержано поле `config_version` в `compatible()`, а `yah migrate` (при `!ConfigOnly`) и интерактивный `yah install` автоматически проставляют `config_version: 1`.
 
 ### Исправлено
+
+- **Безопасность `guardrails.installHooks`:** добавлена проверка `os.Lstat` (симлинки и не-обычные файлы пропускаются без перезаписи как `skipped (non-regular hook)`), а ошибки `os.ReadFile`, отличные от `os.IsNotExist`, возвращаются явно вместо перезаписи файла.
 
 - **Гонка в `finish.Cleanup` при асинхронном удалении worktree в Orca:** при `removeRef == true` (слияние в `release/*` или когда `mainBranch != targetBranch`) `HEAD` worktree теперь переводится в detached на `mergedSource` и ветка удаляется через `core.VerifyAndDeleteMergedRefForRemote` до вызова `RemoveWorktree` / `orca worktree rm`, с best-effort откатом ветки и `HEAD` при ошибке.
 

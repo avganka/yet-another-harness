@@ -759,10 +759,14 @@ func TestMigrationSuggestsGitFlowPreset(t *testing.T) {
 			}
 		}
 		_, signals := detectGitPolicy(dir, false, nil, nil)
-		if !strings.Contains(strings.Join(signals, " "), "--git-flow "+preset) {
+		if !strings.Contains(strings.Join(signals, " "), "Рекомендуемая схема веток: "+preset) {
 			t.Fatal(signals)
 		}
-		if err := Run(t.Context(), git, Options{Target: dir, GitFlow: preset, NoCommit: true, Stdout: io.Discard}); err != nil {
+		fields, err := GitFlowPreset(preset, PrimaryBranchForPreset(dir, preset), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplySyncUpgrade(dir, SyncUpgradeInput{RootGitPreset: fields}); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := core.LoadGateConfig(dir)
@@ -773,7 +777,7 @@ func TestMigrationSuggestsGitFlowPreset(t *testing.T) {
 
 	// Workspace with plain `main` root still surfaces preset hint from child service branches.
 	wsRoot := initGitProject(t, t.TempDir())
-	svcDir := initGitProject(t, t.TempDir())
+	svcDir := initGitProject(t, filepath.Join(wsRoot, "svc"))
 	git := core.NewExecGitRunner()
 	for _, b := range []string{"develop", "release/v1"} {
 		if _, err := git.Run(t.Context(), svcDir, "branch", b); err != nil {
@@ -781,7 +785,7 @@ func TestMigrationSuggestsGitFlowPreset(t *testing.T) {
 		}
 	}
 	_, wsSignals := detectGitPolicy(wsRoot, true, []string{svcDir}, nil)
-	if !strings.Contains(strings.Join(wsSignals, " "), "--git-flow gitflow") {
+	if !strings.Contains(strings.Join(wsSignals, " "), "Рекомендуемая схема веток: gitflow") {
 		t.Fatalf("expected workspace signals to include child service preset hint, got %v", wsSignals)
 	}
 }
@@ -827,7 +831,7 @@ func TestMigrationV030BranchesNoBranchTemplateAndRecommendedPreset(t *testing.T)
 	if r2.Detected == nil || r2.Detected.Git == nil || r2.Detected.Git.RecommendedPreset != "release" {
 		t.Fatalf("expected recommended_preset=release, got %+v", r2.Detected)
 	}
-	if !strings.Contains(strings.Join(r2.AgentAnalyze, "\n"), "yah install --git-flow release") {
+	if !strings.Contains(strings.Join(r2.AgentAnalyze, "\n"), "пресет release") {
 		t.Fatalf("expected git.branches task in agent_analyze, got %v", r2.AgentAnalyze)
 	}
 	opts2 := MigrationOptions{Target: dir2, Apply: r2.Fingerprint}

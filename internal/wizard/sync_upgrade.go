@@ -105,88 +105,39 @@ func RunSyncUpgrade(ctx context.Context, opts SyncUpgradeOptions) (SyncUpgradeRe
 			_ = done
 
 		case installer.StepIDCouncil:
-			clis := installer.DetectCouncilCLIs(opts.LookPath)
-			choice, err := u.askChoice("Настроить независимый совет моделей (yah council)?", []choiceOption{
-				{Value: "yes", Label: "Включить", Desc: fmt.Sprintf("найдены CLI: %s", strings.Join(clis, ", "))},
-				{Value: "no", Label: "Не настраивать", Desc: "зафиксировать отказ"},
-				{Value: "skip", Label: "Пропустить позже", Desc: "вернуться при следующем yah sync"},
-			}, 0)
+			_, skip, err := askCouncilStep(opts.LookPath, u, &upgradeIn, &skipped, step, true)
 			if err != nil {
 				completedAll = false
 				interrupted = true
 				skipped = append(skipped, step)
 				continue
 			}
-			switch choice {
-			case "yes":
-				lenses := []string{"critic", "minimalist", "architect"}
-				limit := len(clis)
-				if limit > 3 {
-					limit = 3
-				}
-				members := make([]core.CouncilMemberConfig, 0, limit)
-				for idx := 0; idx < limit; idx++ {
-					members = append(members, core.CouncilMemberConfig{
-						CLI:  clis[idx],
-						Lens: lenses[idx],
-					})
-				}
-				upgradeIn.Council = &core.CouncilConfig{Members: members}
-			case "no":
-				upgradeIn.Council = &core.CouncilConfig{}
-			case "skip":
+			if skip {
 				completedAll = false
-				skipped = append(skipped, step)
 			}
 
 		case installer.StepIDEmbeddedDocs:
-			choice, err := u.askChoice("Хранить инструкции внутри бинарника yah (embedded_docs)?", []choiceOption{
-				{Value: "false", Label: "Нет — хранить копии в проекте", Desc: "docs/agent-workflow/ и .agents/skills/"},
-				{Value: "true", Label: "Да — встроенные инструкции (embedded_docs: true)", Desc: "чтение через yah doc <name>"},
-				{Value: "skip", Label: "Пропустить позже", Desc: "вернуться при следующем yah sync"},
-			}, 0)
+			_, skip, err := askEmbeddedDocsStep(u, &upgradeIn, &skipped, step, true)
 			if err != nil {
 				completedAll = false
 				interrupted = true
 				skipped = append(skipped, step)
 				continue
 			}
-			switch choice {
-			case "true":
-				v := true
-				upgradeIn.EmbeddedDocs = &v
-			case "false":
-				v := false
-				upgradeIn.EmbeddedDocs = &v
-			case "skip":
+			if skip {
 				completedAll = false
-				skipped = append(skipped, step)
 			}
 
 		case installer.StepIDRoutineChecks:
-			det := installer.DetectRoutineChecks(targetAbs)
-			choice, err := u.askChoice("Подключить автоопределённые быстрые проверки (routine_checks)?", []choiceOption{
-				{Value: "yes", Label: "Да — " + strings.Join(det.Checks, "; ")},
-				{Value: "no", Label: "Нет — оставить пустым"},
-				{Value: "skip", Label: "Пропустить позже", Desc: "вернуться при следующем yah sync"},
-			}, 0)
+			_, skip, err := askRoutineChecksStep(targetAbs, u, &upgradeIn, &skipped, step, true)
 			if err != nil {
 				completedAll = false
 				interrupted = true
 				skipped = append(skipped, step)
 				continue
 			}
-			switch choice {
-			case "yes":
-				upgradeIn.RoutineChecks = det.Checks
-				upgradeIn.TimeoutSeconds = det.TimeoutSeconds
-				upgradeIn.SetRoutineChecks = true
-			case "no":
-				upgradeIn.RoutineChecks = []string{}
-				upgradeIn.SetRoutineChecks = true
-			case "skip":
+			if skip {
 				completedAll = false
-				skipped = append(skipped, step)
 			}
 		}
 	}
@@ -327,6 +278,158 @@ func askGitFlowStep(
 				}
 			}
 		}
+	}
+	return true, false, nil
+}
+
+func askCouncilStep(
+	lookPath func(string) (string, error),
+	u *ui,
+	upgradeIn *installer.SyncUpgradeInput,
+	skipped *[]installer.SyncStep,
+	step installer.SyncStep,
+	allowSkip bool,
+) (done bool, wasSkipped bool, err error) {
+	clis := installer.DetectCouncilCLIs(lookPath)
+	fmt.Fprintln(u.out, u.dim("Автодетект yah council работает из коробки; здесь можно явно зафиксировать состав или отключить совет."))
+	opts := []choiceOption{
+		{Value: "yes", Label: "Включить", Desc: fmt.Sprintf("найдены CLI: %s", strings.Join(clis, ", "))},
+		{Value: "no", Label: "Не настраивать", Desc: "зафиксировать отказ"},
+	}
+	if allowSkip {
+		opts = append(opts, choiceOption{Value: "skip", Label: "Пропустить позже", Desc: "вернуться при следующем yah sync"})
+	}
+	choice, err := u.askChoice("Настроить независимый совет моделей (yah council)?", opts, 0)
+	if err != nil {
+		return false, false, err
+	}
+	switch choice {
+	case "yes":
+		lenses := []string{"critic", "minimalist", "architect"}
+		limit := len(clis)
+		if limit > 3 {
+			limit = 3
+		}
+		members := make([]core.CouncilMemberConfig, 0, limit)
+		for idx := 0; idx < limit; idx++ {
+			members = append(members, core.CouncilMemberConfig{
+				CLI:  clis[idx],
+				Lens: lenses[idx],
+			})
+		}
+		upgradeIn.Council = &core.CouncilConfig{Members: members}
+		return true, false, nil
+	case "no":
+		upgradeIn.Council = &core.CouncilConfig{}
+		return true, false, nil
+	case "skip":
+		*skipped = append(*skipped, step)
+		return false, true, nil
+	}
+	return false, false, nil
+}
+
+func askEmbeddedDocsStep(
+	u *ui,
+	upgradeIn *installer.SyncUpgradeInput,
+	skipped *[]installer.SyncStep,
+	step installer.SyncStep,
+	allowSkip bool,
+) (done bool, wasSkipped bool, err error) {
+	opts := []choiceOption{
+		{Value: "false", Label: "Нет — хранить копии в проекте", Desc: "docs/agent-workflow/ и .agents/skills/"},
+		{Value: "true", Label: "Да — встроенные инструкции (embedded_docs: true)", Desc: "чтение через yah doc <name>"},
+	}
+	if allowSkip {
+		opts = append(opts, choiceOption{Value: "skip", Label: "Пропустить позже", Desc: "вернуться при следующем yah sync"})
+	}
+	choice, err := u.askChoice("Хранить инструкции внутри бинарника yah (embedded_docs)?", opts, 0)
+	if err != nil {
+		return false, false, err
+	}
+	switch choice {
+	case "true":
+		v := true
+		upgradeIn.EmbeddedDocs = &v
+		return true, false, nil
+	case "false":
+		v := false
+		upgradeIn.EmbeddedDocs = &v
+		return true, false, nil
+	case "skip":
+		*skipped = append(*skipped, step)
+		return false, true, nil
+	}
+	return false, false, nil
+}
+
+func askRoutineChecksStep(
+	targetAbs string,
+	u *ui,
+	upgradeIn *installer.SyncUpgradeInput,
+	skipped *[]installer.SyncStep,
+	step installer.SyncStep,
+	allowSkip bool,
+) (done bool, wasSkipped bool, err error) {
+	det := installer.DetectRoutineChecks(targetAbs)
+	if allowSkip {
+		choice, err := u.askChoice("Подключить автоопределённые быстрые проверки (routine_checks)?", []choiceOption{
+			{Value: "yes", Label: "Да — " + strings.Join(det.Checks, "; ")},
+			{Value: "no", Label: "Нет — оставить пустым"},
+			{Value: "skip", Label: "Пропустить позже", Desc: "вернуться при следующем yah sync"},
+		}, 0)
+		if err != nil {
+			return false, false, err
+		}
+		switch choice {
+		case "yes":
+			upgradeIn.RoutineChecks = det.Checks
+			upgradeIn.TimeoutSeconds = det.TimeoutSeconds
+			upgradeIn.SetRoutineChecks = true
+			return true, false, nil
+		case "no":
+			upgradeIn.RoutineChecks = []string{}
+			upgradeIn.SetRoutineChecks = true
+			return true, false, nil
+		case "skip":
+			*skipped = append(*skipped, step)
+			return false, true, nil
+		}
+		return false, false, nil
+	}
+
+	var suggested []string
+	if existingCfg, cfgErr := core.LoadGateConfig(targetAbs); cfgErr == nil && len(existingCfg.RoutineChecks) > 0 {
+		suggested = existingCfg.RoutineChecks
+	} else {
+		suggested = det.Checks
+	}
+	hint := "пусто — не менять; '-' — отключить"
+	if len(suggested) > 0 {
+		hint = fmt.Sprintf("Enter = %s; '-' = отключить", strings.Join(suggested, "; "))
+	}
+	raw, err := u.readLine(fmt.Sprintf("Быстрые проверки routine_checks (через `;`) [%s]: ", hint))
+	if err != nil {
+		return false, false, err
+	}
+	switch raw {
+	case "":
+		upgradeIn.RoutineChecks = suggested
+		upgradeIn.TimeoutSeconds = det.TimeoutSeconds
+		upgradeIn.SetRoutineChecks = true
+	case "-":
+		upgradeIn.RoutineChecks = []string{}
+		upgradeIn.SetRoutineChecks = true
+	default:
+		var custom []string
+		for _, part := range strings.Split(raw, ";") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				custom = append(custom, trimmed)
+			}
+		}
+		upgradeIn.RoutineChecks = custom
+		upgradeIn.TimeoutSeconds = det.TimeoutSeconds
+		upgradeIn.SetRoutineChecks = true
 	}
 	return true, false, nil
 }

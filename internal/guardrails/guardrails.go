@@ -360,11 +360,22 @@ func installHooks(ctx context.Context, git core.GitRunner, root, commit, push st
 	results := make(map[string]string, 2)
 	for name, body := range hooks {
 		hookPath := filepath.Join(hooksDir, name)
-		if existing, err := os.ReadFile(hookPath); err == nil {
+		info, lerr := os.Lstat(hookPath)
+		if lerr == nil {
+			if !info.Mode().IsRegular() {
+				results[name] = "skipped (non-regular hook)"
+				continue
+			}
+			existing, rerr := os.ReadFile(hookPath)
+			if rerr != nil {
+				return nil, rerr
+			}
 			if !isAnyManagedHook(string(existing)) {
 				results[name] = "skipped (custom hook exists)"
 				continue
 			}
+		} else if !os.IsNotExist(lerr) {
+			return nil, lerr
 		}
 		if err := os.WriteFile(hookPath, []byte(body), 0o755); err != nil {
 			return nil, err

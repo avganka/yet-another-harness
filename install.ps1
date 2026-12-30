@@ -17,7 +17,6 @@ param(
     [switch]$DryRun,
     [switch]$WithHooks,
     [switch]$Workspace,
-    [string]$GitFlow = "",
     [switch]$NoCommit,
     [Parameter(ValueFromRemainingArguments=$true)]
     [string[]]$ExtraArgs
@@ -198,7 +197,6 @@ if ($Yes) { $installArgs += "--yes" }
 if ($DryRun) { $installArgs += "--dry-run" }
 if ($WithHooks) { $installArgs += "--with-hooks" }
 if ($Workspace) { $installArgs += "--workspace" }
-if (-not [string]::IsNullOrWhiteSpace($GitFlow)) { $installArgs += @("--git-flow", $GitFlow) }
 if ($NoCommit) { $installArgs += "--no-commit" }
 if ($ExtraArgs) { $installArgs += $ExtraArgs }
 

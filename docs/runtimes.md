@@ -32,7 +32,7 @@ yah info runtime --runtime opencode
 
 | Подкоманда | Назначение |
 |---|---|
-| `yah install [target] [--yes] [флаги]` | Установка и настройка харнесса: интерактивный мастер в TTY (single/multi-repo, рантайм, выбор моделей, политики, `.yah.json`) или скриптовая установка с `--yes`/флагами |
+| `yah install [target] [флаги]` | Установка и настройка харнесса: компактный мастер в TTY (карточка автодетекта → 1 Enter или выборочная настройка опций; `--no-commit`/`--workspace` преднастраивают мастер) или скриптовая установка с `-y/--yes`, `--dry-run`, `--with-hooks` и вне TTY |
 | `yah sync [target] [--dry-run] [--no-commit]` | Синхронизация файлов и установленных хуков харнесса в проекте (или workspace) с установленной версией `yah` |
 | `yah update [--check] [--version TAG] [--force]` | Самообновление бинарника `yah` из GitHub Releases (macOS / Linux / Windows) |
 | `yah migrate` | Открыть чат с помощником по миграции — см. [migration.md](migration.md) |

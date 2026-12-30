@@ -45,11 +45,11 @@ irm https://raw.githubusercontent.com/avganka/yet-another-harness/master/install
 ### 2. Настройка проекта и обновления
 
 ```bash
-# Установка и интерактивная настройка проекта (single/multi-repo, рантайм, модели, политики, git-хуки):
+# Установка и интерактивная настройка проекта (карточка автодетекта → 1 Enter или выборочная настройка):
 yah install [путь-к-проекту]
 
-# Неинтерактивная установка (для скриптов/CI — с --yes или флагами):
-yah install [путь-к-проекту] --yes [--git-flow release] [--with-hooks] [--workspace] [--no-commit]
+# Неинтерактивная установка (для скриптов/CI — с --yes, --dry-run, --with-hooks или вне TTY):
+yah install [путь-к-проекту] --yes [--with-hooks] [--workspace] [--no-commit] [--dry-run]
 
 # Обновить сам бинарник yah из GitHub Releases:
 yah update                  # или yah update --check / yah update --version v0.1.0
@@ -58,7 +58,7 @@ yah update                  # или yah update --check / yah update --version v
 yah sync [путь-к-проекту]   # автоопределяет multi-repo workspace и хуки
 ```
 
-Выберите `trunk`, `release`, `gitflow` или `env` в мастере либо через `--git-flow`. Проверить [схему веток](docs/gitflow.md) можно командой `yah info git`.
+Схему веток (`trunk`, `release`, `gitflow` или `env`) можно выбрать в интерактивном `yah install` / `yah sync` или задать в `.yah.json` (`git.branches`). Проверить [схему веток](docs/gitflow.md) можно командой `yah info git`.
 
 В исходниках YAH и проектах с `"embedded_docs": true` инструкции доступны из бинарника через `yah doc orchestrator`, `yah doc roles` и `yah doc planner`. Установка и синхронизация пропускают копирование шаблонов.
 
