@@ -195,3 +195,51 @@ func TestRunSyncUpgradeMultiRepoAndPartialSkip(t *testing.T) {
 		t.Fatalf("expected release branch scheme in repos/api/.yah.json, got: %+v", svcCfg.Git)
 	}
 }
+
+func TestWriteMergedGateConfigDefaultPlanSetsConfigVersion(t *testing.T) {
+	dir := t.TempDir()
+	wrote, err := writeMergedGateConfig(&Plan{Target: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wrote {
+		t.Fatalf("expected writeMergedGateConfig to write .yah.json even for default plan")
+	}
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ConfigVersion != core.CurrentConfigVersion {
+		t.Fatalf("expected config_version=%d, got %d", core.CurrentConfigVersion, cfg.ConfigVersion)
+	}
+}
+
+func TestRunSyncUpgradeTicketEnforcement(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"embedded_docs":false}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// gitflow: "2" (release), ticket: "y"
+	input := strings.NewReader("2\ny\n")
+	var out, errOut bytes.Buffer
+	rep, err := RunSyncUpgrade(context.Background(), SyncUpgradeOptions{
+		Target:   dir,
+		In:       input,
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.CompletedAll {
+		t.Fatalf("expected CompletedAll=true")
+	}
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Git == nil || !cfg.Git.RequireTicketInBranch || !cfg.Git.RequireTicketInCommit || cfg.Git.TicketPattern == "" {
+		t.Fatalf("expected ticket enforcement fields in .yah.json, got: %+v", cfg.Git)
+	}
+}

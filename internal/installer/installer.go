@@ -173,7 +173,11 @@ func SyncWithReport(ctx context.Context, git core.GitRunner, opts SyncOptions) (
 	}
 	rep.PendingSteps = pending
 	if len(pending) == 0 && !isSelfHost(absTarget) {
-		if bumped, berr := BumpConfigVersion(absTarget, opts.DryRun); berr == nil && bumped {
+		bumped, berr := BumpConfigVersion(absTarget, opts.DryRun)
+		if berr != nil {
+			return SyncReport{}, berr
+		}
+		if bumped {
 			rootTouched = append(rootTouched, ".yah.json")
 		}
 	}
@@ -571,7 +575,7 @@ func printWorkspaceGuardrailsResult(out io.Writer, res map[string]any) {
 }
 
 // PrintOptionalHints prints post-install optional setup hints at the end of install/sync.
-func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, wsMode, wsExisted bool, out io.Writer) {
+func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, wsMode, wsExisted bool, out io.Writer, extraHints ...string) {
 	if isSelfHost(target) {
 		return
 	}
@@ -653,6 +657,7 @@ func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, 
 			}
 		}
 	}
+	hints = append(hints, extraHints...)
 	if len(hints) > 0 {
 		fmt.Fprintln(out, "\nОпциональные настройки для этого проекта:")
 		for _, h := range hints {

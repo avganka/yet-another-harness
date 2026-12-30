@@ -21,6 +21,11 @@ import (
 const (
 	AgentsStartMarker = "<!-- yah:start -->"
 	AgentsEndMarker   = "<!-- yah:end -->"
+
+	StepIDGitFlow       = "gitflow"
+	StepIDCouncil       = "council"
+	StepIDEmbeddedDocs  = "embedded_docs"
+	StepIDRoutineChecks = "routine_checks"
 )
 
 // SyncStep describes an interactive versioned upgrade step.
@@ -438,16 +443,16 @@ func PendingSyncSteps(root string, lookPath func(string) (string, error)) ([]Syn
 
 	if cfg.ConfigVersion < 1 {
 		if cfg.Git == nil || len(cfg.Git.Branches) == 0 {
-			steps = append(steps, SyncStep{ID: "gitflow", MinVersion: 1, Title: "Схема веток (GitFlow)"})
+			steps = append(steps, SyncStep{ID: StepIDGitFlow, MinVersion: 1, Title: "Схема веток (GitFlow)"})
 		}
 		if !targetConfigHasKey(root, "council") && len(DetectCouncilCLIs(lookPath)) >= 2 {
-			steps = append(steps, SyncStep{ID: "council", MinVersion: 1, Title: "Совет моделей (yah council)"})
+			steps = append(steps, SyncStep{ID: StepIDCouncil, MinVersion: 1, Title: "Совет моделей (yah council)"})
 		}
 		if !isSelfHost(root) && !targetConfigHasKey(root, "embedded_docs") {
-			steps = append(steps, SyncStep{ID: "embedded_docs", MinVersion: 1, Title: "Режим встроенных инструкций (embedded_docs)"})
+			steps = append(steps, SyncStep{ID: StepIDEmbeddedDocs, MinVersion: 1, Title: "Режим встроенных инструкций (embedded_docs)"})
 		}
 		if !wsMode && !targetConfigHasKey(root, "routine_checks") && len(DetectRoutineChecks(root).Checks) > 0 {
-			steps = append(steps, SyncStep{ID: "routine_checks", MinVersion: 1, Title: "Быстрые проверки (routine_checks)"})
+			steps = append(steps, SyncStep{ID: StepIDRoutineChecks, MinVersion: 1, Title: "Быстрые проверки (routine_checks)"})
 		}
 	}
 	return steps, nil
@@ -506,6 +511,30 @@ type SyncUpgradeResult struct {
 	AgentsResult   agentsSyncResult
 }
 
+// ApplyTicketFields populates ticket enforcement fields on a GitFlow preset map.
+func ApplyTicketFields(fields map[string]any) {
+	if fields == nil {
+		return
+	}
+	fields["ticket_pattern"] = "[A-Z]+-[0-9]+"
+	fields["require_ticket_in_branch"] = true
+	fields["require_ticket_in_commit"] = true
+	fields["artifacts_commit_message"] = "docs: [{ticket}] record {slug} artifacts"
+	fields["merge_message_template"] = "chore: [{ticket}] merge {branch}"
+}
+
+func mergeGitPresetIntoRaw(obj map[string]json.RawMessage, preset map[string]any, errCtx string) error {
+	gitObj := map[string]any{}
+	if rawGit, ok := obj["git"]; ok && len(rawGit) > 0 {
+		if err := json.Unmarshal(rawGit, &gitObj); err != nil || gitObj == nil {
+			return fmt.Errorf("Неверный формат git в %s", errCtx)
+		}
+	}
+	tmp := map[string]any{"git": gitObj}
+	MergePreset(tmp, preset)
+	return setJSONField(obj, "git", tmp["git"])
+}
+
 // ApplySyncUpgrade applies interactive delta-wizard selections to .yah.json (and optional
 // service .yah.json overrides without committing inside external service repos).
 func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, error) {
@@ -516,15 +545,7 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 		changed, err := patchJSONObject(rootCfgPath, false, func(obj map[string]json.RawMessage) (bool, error) {
 			dirty := false
 			if in.RootGitPreset != nil {
-				gitObj := map[string]any{}
-				if rawGit, ok := obj["git"]; ok && len(rawGit) > 0 {
-					if err := json.Unmarshal(rawGit, &gitObj); err != nil || gitObj == nil {
-						return false, fmt.Errorf("Неверный формат git в .yah.json")
-					}
-				}
-				tmp := map[string]any{"git": gitObj}
-				MergePreset(tmp, in.RootGitPreset)
-				if err := setJSONField(obj, "git", tmp["git"]); err != nil {
+				if err := mergeGitPresetIntoRaw(obj, in.RootGitPreset, ".yah.json"); err != nil {
 					return false, err
 				}
 				dirty = true
@@ -596,15 +617,7 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 			}
 			svcCfgPath := filepath.Join(root, filepath.FromSlash(relPath), ".yah.json")
 			changed, err := patchJSONObject(svcCfgPath, false, func(obj map[string]json.RawMessage) (bool, error) {
-				gitObj := map[string]any{}
-				if rawGit, ok := obj["git"]; ok && len(rawGit) > 0 {
-					if err := json.Unmarshal(rawGit, &gitObj); err != nil || gitObj == nil {
-						return false, fmt.Errorf("Неверный формат git в %s/.yah.json", relPath)
-					}
-				}
-				tmp := map[string]any{"git": gitObj}
-				MergePreset(tmp, preset)
-				if err := setJSONField(obj, "git", tmp["git"]); err != nil {
+				if err := mergeGitPresetIntoRaw(obj, preset, relPath+"/.yah.json"); err != nil {
 					return false, err
 				}
 				return true, nil
@@ -624,6 +637,13 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 // EmbeddedCleanupCommand returns a ready-to-run shell command (`git rm` or `rm`)
 // for unmodified managed template files listed in docs/agent-workflow/installed-files.txt.
 func EmbeddedCleanupCommand(root string, isGit bool) string {
+	if abs, err := filepath.Abs(root); err == nil {
+		if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+			root = resolved
+		} else {
+			root = abs
+		}
+	}
 	manifestPath := filepath.Join(root, "docs", "agent-workflow", "installed-files.txt")
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -636,8 +656,12 @@ func EmbeddedCleanupCommand(root string, isGit bool) string {
 			continue
 		}
 		dig := strings.TrimSpace(parts[0])
-		rel := filepath.ToSlash(strings.TrimSpace(parts[1]))
-		if rel == "" || rel == "AGENTS.md" {
+		rawRel := strings.TrimSpace(parts[1])
+		if rawRel == "" || filepath.IsAbs(rawRel) || strings.HasPrefix(rawRel, "/") || strings.HasPrefix(rawRel, "\\") {
+			continue
+		}
+		rel := filepath.ToSlash(filepath.Clean(rawRel))
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || rel == "AGENTS.md" {
 			continue
 		}
 		if err := checkParentDirsInsideTarget(root, rel); err != nil {
@@ -694,7 +718,7 @@ func PrintSyncSummary(ctx context.Context, git core.GitRunner, rep SyncReport, o
 			titles[i] = s.Title
 		}
 		fmt.Fprintf(out, "\nПропущенные шаги обновления (запусти `yah sync` повторно для завершения): %s\n", strings.Join(titles, ", "))
-	} else if (rep.Yes || len(rep.PendingSteps) > 0) && len(rep.PendingSteps) > 0 {
+	} else if len(rep.PendingSteps) > 0 {
 		titles := make([]string, len(rep.PendingSteps))
 		for i, s := range rep.PendingSteps {
 			titles[i] = s.Title
@@ -714,9 +738,10 @@ func PrintSyncSummary(ctx context.Context, git core.GitRunner, rep SyncReport, o
 		}
 	}
 	if !rep.DryRun {
-		PrintOptionalHints(ctx, git, rep.Target, rep.WorkspaceMode, rep.WorkspaceExisted, out)
+		var extraHints []string
 		if !isSelfHost(rep.Target) && !targetConfigHasKey(rep.Target, "auto") {
-			fmt.Fprintln(out, "  • Delivery Autopilot (\"auto\" в .yah.json): работает из коробки (stop_at: \"accepted\"); при желании настрой draft-pr/finish или escalate_paths (см. yah info config).")
+			extraHints = append(extraHints, `Delivery Autopilot ("auto" в .yah.json): работает из коробки (stop_at: "accepted"); при желании настрой draft-pr/finish или escalate_paths (см. yah info config).`)
 		}
+		PrintOptionalHints(ctx, git, rep.Target, rep.WorkspaceMode, rep.WorkspaceExisted, out, extraHints...)
 	}
 }

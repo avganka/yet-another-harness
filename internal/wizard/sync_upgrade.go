@@ -91,7 +91,7 @@ func RunSyncUpgrade(ctx context.Context, opts SyncUpgradeOptions) (SyncUpgradeRe
 		}
 		u.step(i+1, len(steps), step.Title)
 		switch step.ID {
-		case "gitflow":
+		case installer.StepIDGitFlow:
 			done, skip, err := askGitFlowStep(ctx, git, targetAbs, u, &upgradeIn, &skipped, step)
 			if err != nil {
 				completedAll = false
@@ -104,7 +104,7 @@ func RunSyncUpgrade(ctx context.Context, opts SyncUpgradeOptions) (SyncUpgradeRe
 			}
 			_ = done
 
-		case "council":
+		case installer.StepIDCouncil:
 			clis := installer.DetectCouncilCLIs(opts.LookPath)
 			choice, err := u.askChoice("Настроить независимый совет моделей (yah council)?", []choiceOption{
 				{Value: "yes", Label: "Включить", Desc: fmt.Sprintf("найдены CLI: %s", strings.Join(clis, ", "))},
@@ -139,7 +139,7 @@ func RunSyncUpgrade(ctx context.Context, opts SyncUpgradeOptions) (SyncUpgradeRe
 				skipped = append(skipped, step)
 			}
 
-		case "embedded_docs":
+		case installer.StepIDEmbeddedDocs:
 			choice, err := u.askChoice("Хранить инструкции внутри бинарника yah (embedded_docs)?", []choiceOption{
 				{Value: "false", Label: "Нет — хранить копии в проекте", Desc: "docs/agent-workflow/ и .agents/skills/"},
 				{Value: "true", Label: "Да — встроенные инструкции (embedded_docs: true)", Desc: "чтение через yah doc <name>"},
@@ -163,7 +163,7 @@ func RunSyncUpgrade(ctx context.Context, opts SyncUpgradeOptions) (SyncUpgradeRe
 				skipped = append(skipped, step)
 			}
 
-		case "routine_checks":
+		case installer.StepIDRoutineChecks:
 			det := installer.DetectRoutineChecks(targetAbs)
 			choice, err := u.askChoice("Подключить автоопределённые быстрые проверки (routine_checks)?", []choiceOption{
 				{Value: "yes", Label: "Да — " + strings.Join(det.Checks, "; ")},
@@ -276,6 +276,9 @@ func askGitFlowStep(
 	if err != nil {
 		return false, false, err
 	}
+	if ticket {
+		installer.ApplyTicketFields(preset)
+	}
 	upgradeIn.RootGitPreset = preset
 
 	if workspace.IsWorkspace(targetAbs) {
@@ -313,6 +316,9 @@ func askGitFlowStep(
 					svcPreset, err := installer.GitFlowPreset(svcChoice, svcBranch, ticket)
 					if err != nil {
 						return false, false, err
+					}
+					if ticket {
+						installer.ApplyTicketFields(svcPreset)
 					}
 					if upgradeIn.ServiceGitOverrides == nil {
 						upgradeIn.ServiceGitOverrides = map[string]map[string]any{}

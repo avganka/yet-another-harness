@@ -453,12 +453,22 @@ func TestCmdSyncFlags(t *testing.T) {
 	if err := cmdInstall(ctx, []string{dir, "--no-commit", "--yes"}); err != nil {
 		t.Fatalf("install failed: %v", err)
 	}
-	for _, flags := range [][]string{
-		{dir, "-y", "--dry-run"},
-		{dir, "--yes", "--no-commit"},
-	} {
-		if err := cmdSync(ctx, flags); err != nil {
-			t.Fatalf("cmdSync %v failed: %v", flags, err)
-		}
+	// Modify AGENTS.md managed block to verify --dry-run preserves it and -y updates it.
+	agentsPath := filepath.Join(dir, "AGENTS.md")
+	stale := "<!-- yah:start -->\nstale\n<!-- yah:end -->\n"
+	if err := os.WriteFile(agentsPath, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdSync(ctx, []string{dir, "-y", "--dry-run"}); err != nil {
+		t.Fatalf("cmdSync -y --dry-run failed: %v", err)
+	}
+	if got, _ := os.ReadFile(agentsPath); string(got) != stale {
+		t.Fatalf("expected --dry-run to leave AGENTS.md unchanged")
+	}
+	if err := cmdSync(ctx, []string{dir, "--yes", "--no-commit"}); err != nil {
+		t.Fatalf("cmdSync --yes --no-commit failed: %v", err)
+	}
+	if got, _ := os.ReadFile(agentsPath); strings.Contains(string(got), "stale") || !strings.Contains(string(got), "role-orchestrator.md") {
+		t.Fatalf("expected cmdSync --yes to update AGENTS.md managed block, got:\n%s", string(got))
 	}
 }

@@ -282,9 +282,6 @@ func TestCouncilConfigValidationAndLoad(t *testing.T) {
 }
 
 func TestConfigVersionValidationAndSchema(t *testing.T) {
-	if CurrentConfigVersion != 1 {
-		t.Fatalf("expected CurrentConfigVersion == 1, got %d", CurrentConfigVersion)
-	}
 	dir := t.TempDir()
 	// Default when omitted is 0.
 	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{}`), 0o644); err != nil {
