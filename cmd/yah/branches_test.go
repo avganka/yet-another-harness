@@ -127,9 +127,7 @@ func TestReleaseWorktreeCLI(t *testing.T) {
 	}
 
 	// Unknown --type in cmdRole must fail in ResolveSelection before branch validation.
-	origDir, _ := os.Getwd()
-	_ = os.Chdir(root)
-	defer func() { _ = os.Chdir(origDir) }()
+	t.Chdir(root)
 	if err := cmdRole(ctx, []string{"planner", "demo", "--type", "nonexistent", "--no-worktree"}); err == nil || !strings.Contains(err.Error(), "nonexistent") {
 		t.Fatalf("expected ResolveSelection error for unknown --type, got %v", err)
 	}

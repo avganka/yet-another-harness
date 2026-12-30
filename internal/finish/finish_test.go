@@ -10,6 +10,7 @@ import (
 	"yah/internal/agentrt"
 	"yah/internal/core"
 	"yah/internal/finish"
+	"yah/internal/workspace"
 )
 
 func setupAcceptedFeature(t *testing.T) (mainDir, wtDir, baseSHA, endSHA string, state *core.FlowState, hctx *core.Context) {
@@ -418,6 +419,134 @@ func TestRemoteOnlyTargetAndUnrelatedMainCheckoutCleanup(t *testing.T) {
 		runMain("checkout", "advance")
 		if _, err := finish.Plan(ctx, h, "demo", s); err == nil || !strings.Contains(err.Error(), "разошлись") {
 			t.Fatalf("expected diverged error, got %v", err)
+		}
+	})
+
+	t.Run("multi-repo remote-only target with has_changes false", func(t *testing.T) {
+		ctx := t.Context()
+		git := core.NewExecGitRunner()
+		base := t.TempDir()
+		wsMain := filepath.Join(base, "ws-main")
+		wsWT := filepath.Join(base, "ws-wt")
+		svcMain := filepath.Join(base, "svc-api")
+
+		initRepo := func(dir, branch string) {
+			_ = os.MkdirAll(dir, 0o755)
+			for _, args := range [][]string{
+				{"init", "-b", branch},
+				{"config", "user.name", "Test"},
+				{"config", "user.email", "test@example.com"},
+			} {
+				if _, err := git.Run(ctx, dir, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		initRepo(wsMain, "main")
+		initRepo(svcMain, "main")
+		if _, err := git.Run(ctx, svcMain, "commit", "--allow-empty", "-m", "svc init"); err != nil {
+			t.Fatal(err)
+		}
+		svcHead, _ := git.Run(ctx, svcMain, "rev-parse", "HEAD")
+		// Create remote-only target branch on custom remote "upstream" (no local refs/heads/release/v4).
+		if _, err := git.Run(ctx, svcMain, "update-ref", "refs/remotes/upstream/release/v4", svcHead); err != nil {
+			t.Fatal(err)
+		}
+
+		// Configure workspace root with remote="upstream" and service api.
+		_ = os.WriteFile(filepath.Join(wsMain, ".gitignore"), []byte("repos/\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(wsMain, ".yah.json"), []byte(`{"git":{"remote":"upstream","commit_artifacts":"never"}}`), 0o644)
+		_ = os.WriteFile(filepath.Join(wsMain, "workspace.json"), []byte(`{"version":1,"default_branch":"main","repos":{"api":{"path":"`+filepath.ToSlash(svcMain)+`","kind":"backend"}}}`), 0o644)
+		if _, err := git.Run(ctx, wsMain, "add", ".gitignore", ".yah.json", "workspace.json"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, wsMain, "commit", "-m", "ws init"); err != nil {
+			t.Fatal(err)
+		}
+		wsBase, _ := git.Run(ctx, wsMain, "rev-parse", "HEAD")
+		if _, err := git.Run(ctx, wsMain, "worktree", "add", "-b", "feature/demo", wsWT, "HEAD"); err != nil {
+			t.Fatal(err)
+		}
+		// Mount service worktree at repos/api on feature/demo at svcHead (has_changes == false against upstream/release/v4).
+		svcWT := filepath.Join(wsWT, "repos", "api")
+		if _, err := git.Run(ctx, svcMain, "worktree", "add", "-b", "feature/demo", svcWT, svcHead); err != nil {
+			t.Fatal(err)
+		}
+		// Add a root workspace change so root has_changes == true while svc has_changes == false.
+		_ = os.WriteFile(filepath.Join(wsWT, "README.md"), []byte("demo\n"), 0o644)
+		if _, err := git.Run(ctx, wsWT, "add", "README.md"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, wsWT, "commit", "-m", "ws feature"); err != nil {
+			t.Fatal(err)
+		}
+		wsEnd, _ := git.Run(ctx, wsWT, "rev-parse", "HEAD")
+
+		featDir := filepath.Join(wsWT, "docs", "features", "demo")
+		_ = os.MkdirAll(featDir, 0o755)
+		spec := "# Spec\n- Ревизия — 1\n- Состояние — согласована\n\n## Критерии приёмки\n- ok\n"
+		analysis := "# Analysis\n- Базовый SHA всей фичи — " + wsBase + "\n"
+		impl := "# Impl\n- Ревизия spec.md — 1\n- Состояние — готова к ревью\n- Базовый SHA всей фичи — " + wsBase + "\n- Итоговый SHA кода — api:" + svcHead + ", workspace:" + wsEnd + "\n"
+		review := "# Review\n- Ревизия spec.md — 1\n- Базовый SHA всей фичи — " + wsBase + "\n- Итоговый SHA кода — api:" + svcHead + ", workspace:" + wsEnd + "\n- Вердикт — принято\n"
+		summary := "# Summary\nDone\n"
+		_ = os.WriteFile(filepath.Join(featDir, "spec.md"), []byte(spec), 0o644)
+		_ = os.WriteFile(filepath.Join(featDir, "analysis.md"), []byte(analysis), 0o644)
+		_ = os.WriteFile(filepath.Join(featDir, "implementation.md"), []byte(impl), 0o644)
+		_ = os.WriteFile(filepath.Join(featDir, "review.md"), []byte(review), 0o644)
+		_ = os.WriteFile(filepath.Join(featDir, "summary.md"), []byte(summary), 0o644)
+
+		// Move wsMain off `main` so main is closed.
+		if _, err := git.Run(ctx, wsMain, "checkout", "-b", "unrelated"); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg, err := core.LoadGateConfig(wsWT)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &core.FlowState{
+			Stage:          "accepted",
+			Rev:            "1",
+			Spec:           core.BytesDigest([]byte(spec)),
+			Implementation: core.BytesDigest([]byte(impl)),
+			Report:         core.BytesDigest([]byte(review)),
+			End:            wsEnd,
+			RepoTargets:    map[string]string{"api": "release/v4"},
+			Repos: map[string]core.RepoState{
+				workspace.WorkspaceRepoName: {Branch: "feature/demo", Base: wsBase, TargetBranch: "main"},
+				"api":                       {Branch: "feature/demo", Base: svcHead, TargetBranch: "release/v4"},
+			},
+			ReposEnd: map[string]string{
+				workspace.WorkspaceRepoName: wsEnd,
+				"api":                       svcHead,
+			},
+		}
+		wsCfg, err := workspace.LoadConfig(ctx, git, wsWT)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := workspace.NewWorkspaceRepoScope(wsWT, wsCfg)
+		h := core.NewContext(wsWT, git, nil, scope, core.NewFileStateStore(git), cfg)
+		h.Runtime = agentrt.NewManualRuntime(git)
+
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("multi-repo plan on remote-only target failed: %v", err)
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatalf("multi-repo merge on remote-only target failed: %v", err)
+		}
+		_ = os.RemoveAll(filepath.Join(wsWT, "docs"))
+		commitSHA, _ := res["commit"].(string)
+		s.Stage = "merged"
+		s.Merged = res
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("multi-repo cleanup on remote-only target failed: %v", err)
+		}
+		if refs, _ := git.Run(ctx, svcMain, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+			t.Fatalf("expected service feature/demo ref deleted, got %q", refs)
 		}
 	})
 }

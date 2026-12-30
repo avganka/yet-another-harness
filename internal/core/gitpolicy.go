@@ -144,7 +144,12 @@ func ResolveTargetRef(ctx context.Context, git GitRunner, repoMain, branch, remo
 
 // VerifyAndDeleteMergedRef verifies commit ancestry against targetBranch and atomically removes branch at expectedSourceSHA.
 func VerifyAndDeleteMergedRef(ctx context.Context, git GitRunner, repoMain, branch, targetBranch, expectedSourceSHA, mergedCommitSHA, mergeStrategy string) error {
-	targetRef := ResolveTargetRef(ctx, git, repoMain, targetBranch, "")
+	return VerifyAndDeleteMergedRefForRemote(ctx, git, repoMain, branch, targetBranch, "", expectedSourceSHA, mergedCommitSHA, mergeStrategy)
+}
+
+// VerifyAndDeleteMergedRefForRemote is like VerifyAndDeleteMergedRef, using remote when resolving a remote-only targetBranch.
+func VerifyAndDeleteMergedRefForRemote(ctx context.Context, git GitRunner, repoMain, branch, targetBranch, remote, expectedSourceSHA, mergedCommitSHA, mergeStrategy string) error {
+	targetRef := ResolveTargetRef(ctx, git, repoMain, targetBranch, remote)
 	if _, err := git.Run(ctx, repoMain, "merge-base", "--is-ancestor", "--end-of-options", mergedCommitSHA, targetRef); err != nil {
 		return err
 	}

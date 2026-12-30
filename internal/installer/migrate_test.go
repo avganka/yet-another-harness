@@ -907,3 +907,33 @@ func TestMigrationEmbeddedDocsSkipsTemplatesAndDetectsLegacyCLI(t *testing.T) {
 		t.Fatalf("expected critical-thinking hint in agent_analyze, got %v", r2.AgentAnalyze)
 	}
 }
+
+func TestMigrationAddFieldsSuppressesAgentAnalyzeDuplicatesAndScansYahJSON(t *testing.T) {
+	dir := t.TempDir()
+	migrationFile(t, dir, ".orca-gates.json", `{"embedded_docs":true,"council":{"members":[{"cli":"codex","lens":"critic"}]},"git":{"branches":{"main":{},"feature":{"branch":"feature/{slug}","into":"main"}}}}`)
+	migrationFile(t, dir, "AGENTS.md", "Read `yah doc orchestrator` and `yah doc roles`, plus `critical-thinking.md`.\n")
+	migrationFile(t, dir, ".yah.json", `{"routine_checks":["echo PRIVATE && yah slop-check README.md"]}`)
+
+	r := report(t, MigrationOptions{Target: dir})
+	if !slices.Contains(r.AddFields, "council") || !slices.Contains(r.AddFields, "embedded_docs") {
+		t.Fatalf("expected council and embedded_docs in add_fields, got %v", r.AddFields)
+	}
+	analyze := strings.Join(r.AgentAnalyze, "\n")
+	if strings.Contains(analyze, "council:") || strings.Contains(analyze, "embedded_docs:") || strings.Contains(analyze, "git.branches:") {
+		t.Fatalf("expected add_fields to suppress duplicate agent_analyze items, got %v", r.AgentAnalyze)
+	}
+	if r.Detected == nil || len(r.Detected.LegacyCLI) != 1 || r.Detected.LegacyCLI[0].Path != ".yah.json" {
+		t.Fatalf("expected legacy_cli detection in .yah.json, got %+v", r.Detected)
+	}
+
+	// --config-only must not emit root-level harness tasks (council, AGENTS.md, .yah/slop.json, embedded_docs).
+	svcDir := t.TempDir()
+	migrationFile(t, svcDir, ".orca-gates.json", `{"routine_checks":["go test ./..."]}`)
+	rSvc := report(t, MigrationOptions{Target: svcDir, ConfigOnly: true})
+	svcAnalyze := strings.Join(rSvc.AgentAnalyze, "\n")
+	for _, forbidden := range []string{"council:", "AGENTS.md", ".yah/slop.json", "embedded_docs:"} {
+		if strings.Contains(svcAnalyze, forbidden) {
+			t.Fatalf("unexpected root-level task %q in --config-only agent_analyze: %v", forbidden, rSvc.AgentAnalyze)
+		}
+	}
+}

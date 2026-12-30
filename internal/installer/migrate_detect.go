@@ -242,9 +242,6 @@ func (r *migrationReport) detectProject(workspaceHint bool) {
 	if hasAnyDetection(d) {
 		r.Detected = d
 	}
-
-	// 8. Build targeted agent analysis checklist for everything static detection cannot decide.
-	r.AgentAnalyze = buildAgentAnalyzeChecklist(r, isWS)
 }
 
 func hasAnyDetection(d *migrationDetected) bool {
@@ -719,7 +716,21 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 	}
 
 	if !r.ConfigOnly {
-		if d != nil && d.Git != nil && d.Git.RecommendedPreset != "" && d.Git.RecommendedPreset != "trunk" && (cfg.Git == nil || len(cfg.Git.Branches) == 0) {
+		hasBranches := cfg.Git != nil && len(cfg.Git.Branches) > 0
+		if !hasBranches && r.ConfigSource != "" {
+			if srcData, serr := os.ReadFile(filepath.Join(r.Source, filepath.FromSlash(r.ConfigSource))); serr == nil {
+				var srcObj map[string]json.RawMessage
+				if json.Unmarshal(srcData, &srcObj) == nil {
+					for k, rawGit := range srcObj {
+						if strings.EqualFold(k, "git") && hasTaskBranches(rawGit) {
+							hasBranches = true
+							break
+						}
+					}
+				}
+			}
+		}
+		if d != nil && d.Git != nil && d.Git.RecommendedPreset != "" && d.Git.RecommendedPreset != "trunk" && !hasBranches {
 			tasks = append(tasks, "git.branches: обнаружен пресет "+d.Git.RecommendedPreset+" — предложи схему веток (yah install --git-flow "+d.Git.RecommendedPreset+" или yah info git) вместо плоского branch_template")
 		}
 		if d == nil || d.Git == nil || d.Git.CommitPreset == "" {
@@ -771,25 +782,27 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 		tasks = append(tasks, "legacy_cli: в "+strings.Join(paths, ", ")+" найдены устаревшие вызовы v0.1-v0.2 — замени yah setup -> yah install, yah runtime|models|config -> yah info runtime|models|config|git, yah secrets -> yah ext secrets, yah slop-check -> yah gates slop и убери --profile")
 	}
 
-	if !targetConfigHasKey(r.Target, "council") && !slices.Contains(r.AddFields, "council") {
-		tasks = append(tasks, "council: проверь установленные CLI (claude, codex, agy, opencode) и при необходимости настрой независимый совет в .yah.json (council.members, council.timeout_seconds) для yah council")
-	}
-
-	if agentsData, err := os.ReadFile(filepath.Join(r.Target, "AGENTS.md")); err == nil {
-		body := string(agentsData)
-		if !strings.Contains(body, "critical-thinking") && !strings.Contains(body, "$council") {
-			tasks = append(tasks, "AGENTS.md (critical-thinking / $council): добавь ссылку на critical-thinking.md (или yah doc critical-thinking) и упоминание $council для сложных решений и ревью")
+	if !r.ConfigOnly {
+		if !targetConfigHasKey(r.Target, "council") && !slices.Contains(r.AddFields, "council") {
+			tasks = append(tasks, "council: проверь установленные CLI (claude, codex, agy, opencode) и при необходимости настрой независимый совет в .yah.json (council.members, council.timeout_seconds) для yah council")
 		}
-	} else if embeddedDocs(r.Target) {
-		tasks = append(tasks, "AGENTS.md (critical-thinking / $council): при создании точки входа добавь ссылки на yah doc critical-thinking и $council")
-	}
 
-	if !fileExists(filepath.Join(r.Target, ".yah", "slop.json")) {
-		tasks = append(tasks, ".yah/slop.json: проверь правила анти-слопа через yah gates slop rules и при необходимости зафиксируй проектные правила через yah gates slop learn")
-	}
+		if agentsData, err := os.ReadFile(filepath.Join(r.Target, "AGENTS.md")); err == nil {
+			body := string(agentsData)
+			if !strings.Contains(body, "critical-thinking") && !strings.Contains(body, "$council") {
+				tasks = append(tasks, "AGENTS.md (critical-thinking / $council): добавь ссылку на critical-thinking.md (или yah doc critical-thinking) и упоминание $council для сложных решений и ревью")
+			}
+		} else if embeddedDocs(r.Target) {
+			tasks = append(tasks, "AGENTS.md (critical-thinking / $council): при создании точки входа добавь ссылки на yah doc critical-thinking и $council")
+		}
 
-	if !targetConfigHasKey(r.Target, "embedded_docs") && !slices.Contains(r.AddFields, "embedded_docs") && !embeddedDocs(r.Target) {
-		tasks = append(tasks, "embedded_docs: при желании не хранить копии docs/agent-workflow/ и .agents/skills/ в репозитории можно включить \"embedded_docs\": true в .yah.json и читать инструкции через yah doc <name>")
+		if !fileExists(filepath.Join(r.Target, ".yah", "slop.json")) {
+			tasks = append(tasks, ".yah/slop.json: проверь правила анти-слопа через yah gates slop rules и при необходимости зафиксируй проектные правила через yah gates slop learn")
+		}
+
+		if !targetConfigHasKey(r.Target, "embedded_docs") && !slices.Contains(r.AddFields, "embedded_docs") && !embeddedDocs(r.Target) {
+			tasks = append(tasks, "embedded_docs: при желании не хранить копии docs/agent-workflow/ и .agents/skills/ в репозитории можно включить \"embedded_docs\": true в .yah.json и читать инструкции через yah doc <name>")
+		}
 	}
 
 	return tasks
@@ -818,7 +831,7 @@ func detectLegacyCLICalls(source string, review map[string][]string) []detectedL
 			if strings.HasPrefix(rel, "... (+") || seen[rel] {
 				continue
 			}
-			if rel == ".yah.json" || rel == "docs/agent-workflow/config.json" || strings.HasPrefix(rel, "docs/agent-workflow/") {
+			if strings.HasPrefix(rel, "docs/agent-workflow/") && rel != "docs/agent-workflow/config.json" {
 				continue
 			}
 			seen[rel] = true

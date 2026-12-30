@@ -115,6 +115,7 @@ func Migrate(opts MigrationOptions, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	r.AgentAnalyze = buildAgentAnalyzeChecklist(&r, r.Workspace || workspaceHint)
 	r.inspectMissing(workspaceHint)
 	if len(r.Conflicts) > 0 {
 		r.Next = "Обсудите конфликты в чате и повторите анализ после их разрешения."

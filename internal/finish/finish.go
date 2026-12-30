@@ -876,31 +876,24 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 			hasChanges, _ := rp["has_changes"].(bool)
 
 			var commitSHA string
-			rExpected := rp["main"].(string)
-			rLocal := rExpected
-			if v, ok := rp["main_local"].(string); ok {
-				rLocal = v
-			}
+			rExpected, rLocal := expectedTargetPair(rp)
 			if hasChanges {
 				c, merr := mergeSingleRepo(ctx, git, rMain, rp["merge_message"].(string), rSource, rTree, rDefault, rp["merge_strategy"].(string), rExpected, rLocal)
 				if merr != nil {
-					var done []string
-					for dn := range mergedRepos {
-						done = append(done, dn)
-					}
-					sort.Strings(done)
-					note := ""
-					if len(done) > 0 {
-						note = " Уже влиты: " + strings.Join(done, ", ") + "."
-					}
-					return nil, fmt.Errorf("%w%s", merr, note)
+					return nil, formatMergedReposErr(merr, mergedRepos)
 				}
 				commitSHA = c
 			} else {
 				commitSHA = rExpected
 				if rLocal != "" && rLocal != rExpected {
-					if checkout, cerr := targetCheckout(ctx, git, rMain, rDefault); cerr == nil && checkout == "" {
-						_, _ = git.Run(ctx, rMain, "update-ref", "refs/heads/"+rDefault, rExpected, rLocal)
+					checkout, cerr := targetCheckout(ctx, git, rMain, rDefault)
+					if cerr != nil {
+						return nil, formatMergedReposErr(cerr, mergedRepos)
+					}
+					if checkout == "" {
+						if _, uerr := git.Run(ctx, rMain, "update-ref", "refs/heads/"+rDefault, rExpected, rLocal); uerr != nil {
+							return nil, formatMergedReposErr(uerr, mergedRepos)
+						}
 					}
 				}
 			}
@@ -919,11 +912,7 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 		curSource, _ := current["source"].(string)
 		curTree, _ := current["tree"].(string)
 		defBranch, _ := info["default_branch"].(string)
-		curMain := current["main"].(string)
-		curLocal := curMain
-		if v, ok := current["main_local"].(string); ok {
-			curLocal = v
-		}
+		curMain, curLocal := expectedTargetPair(current)
 		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, defBranch, info["merge_strategy"].(string), curMain, curLocal)
 		if err != nil {
 			return nil, err
@@ -956,11 +945,7 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 	} else {
 		curSource, _ := current["source"].(string)
 		curTree, _ := current["tree"].(string)
-		curMain := current["main"].(string)
-		curLocal := curMain
-		if v, ok := current["main_local"].(string); ok {
-			curLocal = v
-		}
+		curMain, curLocal := expectedTargetPair(current)
 		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, info["default_branch"].(string), info["merge_strategy"].(string), curMain, curLocal)
 		if err != nil {
 			return nil, err
@@ -1129,6 +1114,28 @@ func resolveClean(p string) string {
 		return r
 	}
 	return abs
+}
+
+func expectedTargetPair(plan map[string]any) (string, string) {
+	expected, _ := plan["main"].(string)
+	local := expected
+	if v, ok := plan["main_local"].(string); ok {
+		local = v
+	}
+	return expected, local
+}
+
+func formatMergedReposErr(err error, mergedRepos map[string]any) error {
+	var done []string
+	for dn := range mergedRepos {
+		done = append(done, dn)
+	}
+	sort.Strings(done)
+	note := ""
+	if len(done) > 0 {
+		note = " Уже влиты: " + strings.Join(done, ", ") + "."
+	}
+	return fmt.Errorf("%w%s", err, note)
 }
 
 func equalJSON(a, b any) bool {
