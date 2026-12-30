@@ -27,7 +27,7 @@
     "reviewer": [
       {
         "agent": "antigravity",
-        "model": "gemini-4-carbon",
+        "model": "gemini-4-neon",
         "effort": "medium"
       }
     ]
