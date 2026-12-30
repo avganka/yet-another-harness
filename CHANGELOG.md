@@ -13,6 +13,21 @@
   - `yah info config --schema [ключ...]` выводит компактный 1-строчный JSON всей схемы или запрошенного среза (`--schema git.sync_strategy`, `--schema auto`), сохраняя полную обратную совместимость голого `yah info config`.
   - Встроенные шаблоны в `internal/templates/files/` (`AGENTS.md`, `role-orchestrator.md`, `role-planner.md`, скиллы `migrate`, `project-init`, `council`, `retro`) и документация обновлены на выборочное чтение через `yah info config` (и `yah workspace info` для веток multi-repo). Формат `.yah.json` на диске сохранён без изменений (по замерам CLI сокращает объём вывода на 90–99.6%).
 
+- **Версионированный `yah sync` на чистом Go (4 слоя обновления) и `config_version`:**
+  - В `GateConfig` (`.yah.json`) добавлено поле `config_version` (`int`, `core.CurrentConfigVersion = 1`) с валидацией `>= 0` и описанием в `ConfigSchema()`.
+  - Управляемый блок `AGENTS.md` с маркерами `<!-- yah:start -->` / `<!-- yah:end -->` (в `internal/templates/files/AGENTS.md` и внешнем `embedded_docs: true`): `yah sync` автоматически обновляет только содержимое между маркерами, сохраняя проектные правила снаружи и выводя подсказку/предупреждение при отсутствии или поломке маркеров.
+  - Интерактивный дельта-мастер в TTY (`wizard.RunSyncUpgrade`, флаг `-y`/`--yes` в `yah sync`): пошагово предлагает ещё не настроенные опции (`gitflow` с multi-repo per-service overrides, `council` при ≥2 CLI в `PATH`, `embedded_docs` с генерацией безопасной команды `git rm`/`rm` для немодифицированных управляемых файлов, `routine_checks` в single-repo) и поднимает `config_version` только при полном прохождении показанных шагов.
+  - Безопасные JSON-миграции на `json.RawMessage` (перенос legacy `workspace.json.default_branch` в корневой `.yah.json` и очистка дублей в `workspace.json`) и аудит устаревших CLI-вызовов с 1-based номерами строк без утечки секретов, а также вывод единой итоговой сводки строго после всех автокоммитов.
+  - В `AGENTS.md`, `.yah.json` (`git.rules_note`) и `role-orchestrator.md` добавлены правила SemVer (`patch` / `minor` / `major`) для выбора и создания релизных веток `release/vX.Y.Z`.
+
+### Изменено
+
+- **`yah migrate` и `yah install`:** убран фильтр `!= "trunk"` при предложении `git.branches`, поддержано поле `config_version` в `compatible()`, а `yah migrate` (при `!ConfigOnly`) и интерактивный `yah install` автоматически проставляют `config_version: 1`.
+
+### Исправлено
+
+- **Гонка в `finish.Cleanup` при асинхронном удалении worktree в Orca:** при `removeRef == true` (слияние в `release/*` или когда `mainBranch != targetBranch`) `HEAD` worktree теперь переводится в detached на `mergedSource` и ветка удаляется через `core.VerifyAndDeleteMergedRefForRemote` до вызова `RemoveWorktree` / `orca worktree rm`, с best-effort откатом ветки и `HEAD` при ошибке.
+
 ## [0.3.1] - 2026-12-30
 
 ### Добавлено

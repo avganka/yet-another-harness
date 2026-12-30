@@ -34,24 +34,49 @@ type Options struct {
 
 // SyncOptions configures `yah sync` — synchronizing harness files in an existing project or workspace.
 type SyncOptions struct {
-	Target   string
-	DryRun   bool
-	NoCommit bool
-	Stdout   io.Writer
-	Stderr   io.Writer
+	Target    string
+	DryRun    bool
+	NoCommit  bool
+	Yes       bool
+	SkipHints bool
+	LookPath  func(string) (string, error)
+	Stdout    io.Writer
+	Stderr    io.Writer
 }
 
 // Sync updates harness files in an already-initialized project (or multi-repo workspace)
 // to match the templates embedded in the current yah binary.
 func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
+	rep, err := SyncWithReport(ctx, git, opts)
+	if err != nil {
+		return err
+	}
+	if !opts.SkipHints {
+		PrintSyncSummary(ctx, git, rep, opts.Stdout)
+	}
+	return nil
+}
+
+// SyncWithReport runs layers 1, 2, and 4 of `yah sync`, returning a SyncReport for
+// optional interactive upgrade (layer 3) and post-commit summary rendering.
+func SyncWithReport(ctx context.Context, git core.GitRunner, opts SyncOptions) (SyncReport, error) {
 	if git == nil {
 		git = core.NewExecGitRunner()
 	}
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+
 	targetDir := strings.TrimSpace(opts.Target)
 	if targetDir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
-			return err
+			return SyncReport{}, err
 		}
 		targetDir = wd
 		if top, err := git.Run(ctx, wd, "rev-parse", "--show-toplevel"); err == nil && strings.TrimSpace(top) != "" {
@@ -60,48 +85,67 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 	}
 	absTarget, err := filepath.Abs(targetDir)
 	if err != nil {
-		return err
+		return SyncReport{}, err
 	}
 	if resolved, err := filepath.EvalSymlinks(absTarget); err == nil {
 		absTarget = resolved
 	}
 	if info, err := os.Stat(absTarget); err != nil || !info.IsDir() {
-		return fmt.Errorf("Папка проекта недоступна: %s", targetDir)
+		return SyncReport{}, fmt.Errorf("Папка проекта недоступна: %s", targetDir)
 	}
 
 	wsMode := workspace.IsWorkspace(absTarget)
 	embedded := embeddedDocs(absTarget)
 	if !wsMode && !hasInstalledHarness(absTarget) && !embedded {
-		return fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah install.", absTarget)
+		return SyncReport{}, fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah install.", absTarget)
 	}
 
 	withHooks := workspace.IsGitRepo(ctx, git, absTarget) && guardrails.HasManagedHooks(ctx, git, absTarget)
 
+	// Layer 1: templates, hooks, and workspace sync.
 	if err := Run(ctx, git, Options{
 		Target:        absTarget,
 		DryRun:        opts.DryRun,
 		WithHooks:     withHooks,
 		WorkspaceMode: wsMode && !embedded,
 		NoCommit:      opts.NoCommit,
-		SkipHints:     wsMode && !opts.DryRun,
-		Stdout:        opts.Stdout,
-		Stderr:        opts.Stderr,
+		SkipHints:     true,
+		Stdout:        stdout,
+		Stderr:        stderr,
 	}); err != nil {
-		return err
+		return SyncReport{}, err
+	}
+
+	rep := SyncReport{
+		Target:           absTarget,
+		WorkspaceMode:    wsMode,
+		WorkspaceExisted: wsMode,
+		DryRun:           opts.DryRun,
+		Yes:              opts.Yes,
+	}
+
+	var rootTouched []string
+
+	// Layer 2: managed block in AGENTS.md.
+	agRes, err := SyncAgentsManagedBlock(absTarget, opts.DryRun)
+	if err != nil {
+		return SyncReport{}, err
+	}
+	if agRes.Hint != "" {
+		rep.Hints = append(rep.Hints, agRes.Hint)
+	}
+	if agRes.Warning != "" {
+		rep.Warnings = append(rep.Warnings, agRes.Warning)
+	}
+	if agRes.Touched {
+		rootTouched = append(rootTouched, "AGENTS.md")
+		fmt.Fprintln(stdout, "Обновить — AGENTS.md (управляемый блок)")
 	}
 
 	if wsMode && !opts.DryRun {
-		stdout := opts.Stdout
-		if stdout == nil {
-			stdout = os.Stdout
-		}
-		stderr := opts.Stderr
-		if stderr == nil {
-			stderr = os.Stderr
-		}
 		res, err := workspace.SyncWorkspace(ctx, git, absTarget)
 		if err != nil {
-			return err
+			return SyncReport{}, err
 		}
 		encoded, _ := json.MarshalIndent(res, "", "  ")
 		fmt.Fprintln(stdout, string(encoded))
@@ -110,9 +154,45 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 			syncPaths = []string{workspace.ServicesDoc}
 		}
 		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync workspace services", stderr, stderr, syncPaths)
-		PrintOptionalHints(ctx, git, absTarget, true, true, stdout)
 	}
-	return nil
+
+	// Layer 4: safe JSON migrations and legacy CLI audit.
+	migTouched, migActions, migWarnings, err := MigrateWorkspaceDefaultBranch(absTarget, opts.DryRun)
+	if err != nil {
+		return SyncReport{}, err
+	}
+	for _, a := range migActions {
+		fmt.Fprintln(stdout, a)
+	}
+	rep.Warnings = append(rep.Warnings, migWarnings...)
+	rootTouched = append(rootTouched, migTouched...)
+
+	pending, err := PendingSyncSteps(absTarget, opts.LookPath)
+	if err != nil {
+		return SyncReport{}, err
+	}
+	rep.PendingSteps = pending
+	if len(pending) == 0 && !isSelfHost(absTarget) {
+		bumped, berr := BumpConfigVersion(absTarget, opts.DryRun)
+		if berr != nil {
+			return SyncReport{}, berr
+		}
+		if bumped {
+			rootTouched = append(rootTouched, ".yah.json")
+		}
+	}
+
+	if !opts.DryRun && len(rootTouched) > 0 {
+		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync config and AGENTS.md", stdout, stderr, rootTouched)
+	}
+
+	hits, err := AuditLegacyCLI(absTarget)
+	if err != nil {
+		return SyncReport{}, err
+	}
+	rep.LegacyCLI = hits
+
+	return rep, nil
 }
 
 func hasInstalledHarness(absTarget string) bool {
@@ -182,7 +262,7 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 				if opts.DryRun {
 					fmt.Fprintln(stdout, "Добавить — AGENTS.md (точка входа yah doc)")
 				} else {
-					entry := "# Инструкции проекта (yah)\n\nВстроенные инструкции ролей доступны через CLI:\n- Оркестратор: `yah doc orchestrator`\n- Роли и переходы: `yah doc roles`\n- Критическое мышление и совет: `yah doc critical-thinking`, `$council`\n"
+					entry := EmbeddedAgentsEntry()
 					if err := core.WriteFileAtomic(agentsPath, []byte(entry), 0o644); err != nil {
 						return err
 					}
@@ -495,7 +575,7 @@ func printWorkspaceGuardrailsResult(out io.Writer, res map[string]any) {
 }
 
 // PrintOptionalHints prints post-install optional setup hints at the end of install/sync.
-func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, wsMode, wsExisted bool, out io.Writer) {
+func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, wsMode, wsExisted bool, out io.Writer, extraHints ...string) {
 	if isSelfHost(target) {
 		return
 	}
@@ -577,6 +657,7 @@ func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, 
 			}
 		}
 	}
+	hints = append(hints, extraHints...)
 	if len(hints) > 0 {
 		fmt.Fprintln(out, "\nОпциональные настройки для этого проекта:")
 		for _, h := range hints {

@@ -1,4 +1,5 @@
 {
+  "config_version": 1,
   "embedded_docs": true,
   "packs": [],
   "routine_checks": ["go vet ./...", "go test ./..."],
@@ -56,6 +57,7 @@
     "default_branch": "master",
     "finish_mode": "local-merge",
     "commit_artifacts": "never",
+    "rules_note": "Релизные ветки release/vX.Y.Z именуются по SemVer от последнего тега v*: patch (Z+1) — только фиксы; minor (Y+1.0) — обратно совместимые фичи; major (X+1.0.0) — breaking changes.",
     "branches": {
       "master": { "tags": "v*" },
       "release": { "branch": "release/v*", "from": "master", "merge_to": ["master"] },

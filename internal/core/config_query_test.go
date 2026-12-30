@@ -20,6 +20,7 @@ func TestQueryConfigDefaultsAndExplicitValues(t *testing.T) {
 		wantSet bool
 	}{
 		{"git.default_branch", "main", true},
+		{"config_version", 0, true},
 		{"git.sync_strategy", "merge", true},
 		{"git.finish_mode", "local-merge", true},
 		{"git.fetch_before_branch", true, true},

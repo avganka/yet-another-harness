@@ -294,9 +294,13 @@ func MergeAutoConfig(root AutoConfig, services ...AutoConfig) AutoConfig {
 	return merged
 }
 
+// CurrentConfigVersion is the latest .yah.json schema version supported by this binary.
+const CurrentConfigVersion = 1
+
 // GateConfig represents project-level harness configuration loaded from
 // .yah.json or docs/agent-workflow/config.json.
 type GateConfig struct {
+	ConfigVersion     int                          `json:"config_version,omitempty"`
 	EmbeddedDocs      bool                         `json:"embedded_docs,omitempty"`
 	Packs             []string                     `json:"packs,omitempty"` // e.g. ["backend"], ["backend","frontend"], ["auto"], or [] to disable auto-detection
 	RoutineChecks     []string                     `json:"routine_checks,omitempty"`
@@ -607,6 +611,12 @@ func ConfigSchema() map[string]any {
 		"config_files":    []string{".yah.json", "docs/agent-workflow/config.json"},
 		"multi_repo_note": "Единый источник правды для default_branch и git-политики — .yah.json (в single-repo и в корне multi-repo; сервис наследует git.default_branch из корневого .yah.json и может переопределить его в своём <service>/.yah.json). Поле default_branch в workspace.json остаётся только как legacy-фолбэк.",
 		"fields": map[string]any{
+			"config_version": map[string]any{
+				"type":        "int",
+				"default":     0,
+				"current":     CurrentConfigVersion,
+				"description": "Версия схемы конфигурации yah (0/отсутствует — legacy; актуальная версия: 1).",
+			},
 			"embedded_docs": map[string]any{"type": "boolean", "default": false, "description": "Использовать встроенные инструкции без копирования в проект."},
 			"runtime": map[string]any{
 				"type":    "string",
@@ -869,6 +879,9 @@ func LoadGateConfig(root string) (GateConfig, error) {
 		}
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			return cfg, fmt.Errorf("Неверный формат %s: %w", rel, err)
+		}
+		if cfg.ConfigVersion < 0 {
+			return cfg, fmt.Errorf("Некорректное значение config_version в %s: %d (ожидается >= 0)", rel, cfg.ConfigVersion)
 		}
 		if _, ok := raw["packs"]; ok {
 			cfg.HasPacks = true
