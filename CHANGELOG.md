@@ -7,6 +7,12 @@
 
 ### Добавлено
 
+- **Выборочное чтение конфигурации и схемы (`yah info config [--schema] [--json] [ключ...]`):**
+  - В `internal/core` добавлены `QueryConfig` и `QueryConfigSchema` (`internal/core/config_query.go`), а также поля `preview_url` и `preview_ready_timeout` в `GateConfig` для полной согласованности с `ConfigSchema()`.
+  - `yah info config <ключ...> [--json]` возвращает только запрошенные эффективные значения `.yah.json` (или `docs/agent-workflow/config.json` / дефолтов) в компактном текстовом формате (`значение` для 1 скаляра, `key=value` для нескольких ключей, 1-строчный JSON для массивов/объектов и `--json`), не выгружая весь конфиг в контекст агента.
+  - `yah info config --schema [ключ...]` выводит компактный 1-строчный JSON всей схемы или запрошенного среза (`--schema git.sync_strategy`, `--schema auto`), сохраняя полную обратную совместимость голого `yah info config`.
+  - Встроенные шаблоны в `internal/templates/files/` (`AGENTS.md`, `role-orchestrator.md`, `role-planner.md`, скиллы `migrate`, `project-init`, `council`, `retro`) и документация обновлены на выборочное чтение через `yah info config` (и `yah workspace info` для веток multi-repo). Формат `.yah.json` на диске сохранён без изменений (по замерам CLI сокращает объём вывода на 90–99.6%).
+
 - **Версионированный `yah sync` на чистом Go (4 слоя обновления) и `config_version`:**
   - В `GateConfig` (`.yah.json`) добавлено поле `config_version` (`int`, `core.CurrentConfigVersion = 1`) с валидацией `>= 0` и описанием в `ConfigSchema()`.
   - Управляемый блок `AGENTS.md` с маркерами `<!-- yah:start -->` / `<!-- yah:end -->` (в `internal/templates/files/AGENTS.md` и внешнем `embedded_docs: true`): `yah sync` автоматически обновляет только содержимое между маркерами, сохраняя проектные правила снаружи и выводя подсказку/предупреждение при отсутствии или поломке маркеров.

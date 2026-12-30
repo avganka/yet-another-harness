@@ -11,7 +11,7 @@ description: "Пост-фичевое ретро (Compound Engineering / Ratchet
 
 1. `docs/features/<slug>/review.md`, `summary.md` и (при наличии) `analysis.md` / `spec.md`.
 2. Локальные метрики workflow, если есть: `<git-common-dir>/yah-metrics.jsonl`.
-3. Текущие правила проекта: `AGENTS.md`, `ARCHITECTURE.md`, `GLOSSARY.md`, `docs/adr/`, `.yah.json`.
+3. Текущие правила проекта: `AGENTS.md`, `ARCHITECTURE.md`, `GLOSSARY.md`, `docs/adr/`; нужные поля конфига читай выборочно через `yah info config <ключ...>` (например, `packs routine_checks`), не загружая весь `.yah.json`.
 
 ## Что найти (максимум 1–3 самых полезных улучшения)
 
