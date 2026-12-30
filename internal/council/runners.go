@@ -164,13 +164,15 @@ func runMemberCLI(ctx context.Context, dir string, m Member, prompt string, exec
 		args = append(args, "-")
 
 	case "agy":
-		// In agy CLI, -p=<prompt> takes the prompt as its flag value and must not
-		// be paired with --disable-slash-commands (which disables --mode plan).
-		// --sandbox enforces terminal restrictions alongside --mode plan.
+		// Disable slash commands (avoids /plan injecting implementation_plan.md) and pass
+		// explicit read-only sandbox + tool permissions so non-interactive -p runs can inspect
+		// the repo without triggering CancelCascadeInvocation on soft-denied confirmations.
+		const agyReadOnlySettings = `{"enableTerminalSandbox":true,"toolPermission":"request-review","permissions":{"deny":["write_file(*)","mcp(*)","read_url(*)","execute_url(*)"],"allow":["command(rg)","command(grep)","command(ls)","command(find)","command(cat)","command(head)","command(tail)","command(wc)","command(tree)","command(git status)","command(git diff)","command(git log)","command(git show)","command(git ls-files)","command(git rev-parse)"]}}`
 		args = []string{
-			"--mode", "plan",
+			"--disable-slash-commands",
 			"--sandbox",
 			"--output-format", "json",
+			"--settings", agyReadOnlySettings,
 		}
 		if m.Model != "" {
 			args = append(args, "--model", m.Model)

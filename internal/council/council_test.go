@@ -2,7 +2,9 @@ package council
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -180,9 +182,42 @@ func TestRunParallelReadOnlyFlagsPartialFailureAndRedaction(t *testing.T) {
 	if !strings.Contains(codexArgs, "-s read-only") || !strings.Contains(codexArgs, "--ephemeral") || !strings.Contains(codexArgs, "--effort high") {
 		t.Fatalf("codex missing read-only/ephemeral/effort flags: %s", codexArgs)
 	}
-	agyArgs := strings.Join(seenArgs["agy"], " ")
-	if !strings.Contains(agyArgs, "--mode plan") || !strings.Contains(agyArgs, "--sandbox") || !strings.Contains(agyArgs, "-p=") || strings.Contains(agyArgs, "--disable-slash-commands") {
-		t.Fatalf("agy must use --mode plan --sandbox and -p=<prompt> without --disable-slash-commands: %s", agyArgs)
+	agyRawArgs := seenArgs["agy"]
+	agyArgs := strings.Join(agyRawArgs, " ")
+	if slices.Contains(agyRawArgs, "--mode") ||
+		!slices.Contains(agyRawArgs, "--disable-slash-commands") ||
+		!slices.Contains(agyRawArgs, "--sandbox") ||
+		!strings.Contains(agyArgs, "--output-format json") ||
+		!strings.Contains(agyArgs, "-p=") {
+		t.Fatalf("agy must use --disable-slash-commands --sandbox --output-format json --settings and -p=<prompt> without --mode: %s", agyArgs)
+	}
+	settingsIdx := slices.Index(agyRawArgs, "--settings")
+	if settingsIdx == -1 || settingsIdx+1 >= len(agyRawArgs) {
+		t.Fatalf("agy missing --settings <json>: %v", agyRawArgs)
+	}
+	var agySettings struct {
+		EnableTerminalSandbox bool   `json:"enableTerminalSandbox"`
+		ToolPermission        string `json:"toolPermission"`
+		Permissions           struct {
+			Deny  []string `json:"deny"`
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(agyRawArgs[settingsIdx+1]), &agySettings); err != nil {
+		t.Fatalf("agy --settings must be valid JSON: %v (raw=%q)", err, agyRawArgs[settingsIdx+1])
+	}
+	wantDeny := []string{"write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"}
+	wantAllow := []string{
+		"command(rg)", "command(grep)", "command(ls)", "command(find)",
+		"command(cat)", "command(head)", "command(tail)", "command(wc)", "command(tree)",
+		"command(git status)", "command(git diff)", "command(git log)",
+		"command(git show)", "command(git ls-files)", "command(git rev-parse)",
+	}
+	if !agySettings.EnableTerminalSandbox ||
+		agySettings.ToolPermission != "request-review" ||
+		!slices.Equal(agySettings.Permissions.Deny, wantDeny) ||
+		!slices.Equal(agySettings.Permissions.Allow, wantAllow) {
+		t.Fatalf("unexpected agy --settings: %+v", agySettings)
 	}
 	opencodeArgs := strings.Join(seenArgs["opencode"], " ")
 	if !strings.Contains(opencodeArgs, "--agent plan") || !strings.Contains(opencodeArgs, "--archived") || strings.Contains(opencodeArgs, "--auto") {

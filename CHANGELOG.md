@@ -31,6 +31,7 @@
 ### Исправлено
 
 - **Гонка в `finish.Cleanup` при асинхронном удалении worktree в Orca:** при `removeRef == true` (слияние в `release/*` или когда `mainBranch != targetBranch`) `HEAD` worktree теперь переводится в detached на `mergedSource` и ветка удаляется через `core.VerifyAndDeleteMergedRefForRemote` до вызова `RemoveWorktree` / `orca worktree rm`, с best-effort откатом ветки и `HEAD` при ошибке.
+- **`yah council` (`agy`):** убран флаг `--mode plan` и добавлены `--disable-slash-commands` и `--settings` с явным read-only профилем песочницы (`enableTerminalSandbox: true`, `toolPermission: "request-review"`, `permissions.deny` для записи/сети/MCP и `permissions.allow` для read-only команд инспекции и `git`), чтобы неинтерактивный запуск `agy -p` не обрывался на `CancelCascadeInvocation` и не подмешивал `/plan`.
 
 ## [0.3.1] - 2026-12-30
 
