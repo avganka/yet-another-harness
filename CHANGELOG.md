@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-30
+
 ### Добавлено
 
 - **Delivery Autopilot (`FLOW build --auto`, `FLOW auto off`, `FLOW resume`, `--draft`) и таксономия кодов выхода `0..5`:**
@@ -122,7 +124,8 @@
   - GitFlow (`FLOW sync`, `FLOW finish`), role-aware bash git-гардрейлы, `EditGuard`, `FLOW dismiss`, `.worktreeinclude` и `yah dump` с маскированием секретов (`core.Redact`).
   - Интерактивный мастер `yah setup` и помощник по миграции `yah migrate`.
 
-[Unreleased]: https://github.com/avganka/yet-another-harness/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/avganka/yet-another-harness/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/avganka/yet-another-harness/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/avganka/yet-another-harness/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/avganka/yet-another-harness/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/avganka/yet-another-harness/releases/tag/v0.1.0
