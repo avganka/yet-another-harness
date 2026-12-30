@@ -11,7 +11,6 @@ import (
 
 	"yah/internal/agentrt"
 	"yah/internal/core"
-	"yah/internal/installer"
 )
 
 func initRepo(t *testing.T, dir string, files map[string]string) string {
@@ -38,358 +37,379 @@ func initRepo(t *testing.T, dir string, files map[string]string) string {
 	return core.ResolveClean(dir)
 }
 
-func TestWizardSingleRepoWithModelFilterEffortAndConfigMerge(t *testing.T) {
+func TestWizardQuickOneEnterInstallAndCoreHooksPath(t *testing.T) {
 	dir := initRepo(t, filepath.Join(t.TempDir(), "app"), map[string]string{
 		"go.mod": "module demo\ngo 1.24\n",
-		// Existing custom hook must be preserved when wizard merges .yah.json!
-		".yah.json": `{"hooks":{"validate_done":[{"command":"echo keep-me"}]}}`,
+		// Existing custom hook and unknown field must survive ApplySyncUpgrade.
+		".yah.json": `{"custom_keep":123,"hooks":{"validate_done":[{"command":"echo keep-me"}]}}`,
 	})
 
-	fakeModels := []agentrt.DiscoveredModel{
-		{Agent: "codex", ID: "gpt-6.3-astra", Label: "GPT-6.3-Astra", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium", Source: "orca"},
-		{Agent: "antigravity", ID: "gemini-4-neon", Label: "Gemini Neon", Efforts: []string{"low", "medium"}, DefaultEffort: "medium", Source: "orca"},
-		{Agent: "opencode", ID: "opencode-go/glm-5.4", Source: "orca"},
-	}
-
-	// Simulated interactive user answers:
-	// 1. Target: Enter (default dir)
-	// 2. Mode: 1 (single-repo)
-	// 3. Runtime: 2 (orca)
-	// 4. Configure models? y
-	//    - planner: /gemini -> 1 (gemini-4-neon) -> 2 (medium)
-	//    - builder: 1 (gpt-6.3-astra) -> 3 (high)
-	//    - reviewer: /glm -> 1 (opencode-go/glm-5.4, no efforts)
-	//    - researcher: Enter (keep default)
-	// 5. Policies:
-	//    - git hooks? y
-	//    - fresh-context: 2 (always)
-	//    - fs-observation: 2 (always)
-	//    - routine_checks: Enter (accept auto-suggested "go test ./...")
-	//    - auto-commit? y
-	// 6. Confirm apply? y
-	input := strings.Join([]string{
-		"",        // target
-		"1",       // single-repo
-		"2",       // orca runtime
-		"y",       // configure models
-		"/gemini", // filter planner
-		"1",       // pick gemini-4-neon
-		"2",       // effort medium
-		"y",       // add fallback model for planner
-		"/glm",    // filter planner fallback
-		"1",       // pick opencode-go/glm-5.4 as planner fallback
-		"",        // no more planner fallbacks
-		"1",       // pick gpt-6.3-astra for builder
-		"3",       // effort high
-		"",        // no builder fallback
-		"/glm",    // filter reviewer
-		"1",       // pick opencode-go/glm-5.4
-		"",        // no reviewer fallback
-		"",        // researcher skip
-		"y",       // git hooks
-		"2",       // fresh_builder_on_fix = always
-		"2",       // fs_observation = always
-		"",        // accept suggested "go test ./..."
-		"",        // Git defaults
-		"y",       // auto-commit
-		"y",       // confirm apply
-		"",
-	}, "\n")
-
-	var out, errBuf bytes.Buffer
+	var out, errOut bytes.Buffer
 	plan, err := Run(context.Background(), Options{
-		Target: dir,
-		In:     strings.NewReader(input),
-		Out:    &out,
-		Err:    &errBuf,
-		DiscoverModels: func(context.Context, string) ([]agentrt.DiscoveredModel, string) {
-			return fakeModels, "orca agent models"
-		},
+		Target:   dir,
+		In:       strings.NewReader("\n"), // 1 Enter!
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
 		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
-			return []agentrt.RuntimeInfo{
-				{Name: "orca", Available: true, Active: true},
-				{Name: "opencode", Available: true},
-			}, "orca", nil
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true}}, "claude", nil
 		},
 	})
 	if err != nil {
-		t.Fatalf("wizard.Run failed: %v\noutput:\n%s", err, out.String())
+		t.Fatalf("wizard.Run failed: %v\nerr:\n%s", err, errOut.String())
 	}
-	if plan.Runtime != "orca" || plan.FreshBuilderOnFix != "always" || plan.FSObservation != "always" {
+	if plan.Cancelled || !plan.WithHooks || !plan.AutoCommit {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "docs", "agent-workflow", "workspace-services-guide.md")); !os.IsNotExist(err) {
-		t.Fatalf("single-repo wizard must not install workspace-services-guide.md")
+
+	outStr := out.String()
+	// Card must be human-readable without raw JSON or Go map dumps.
+	if strings.Contains(outStr, "map[") {
+		t.Fatalf("summary card must not contain Go map dumps, got:\n%s", outStr)
+	}
+	for _, want := range []string{"Сводка настройки YAH", "Single-repo", "включены (pre-commit, pre-push)", "go test", "Обновить с текущими настройками"} {
+		if !strings.Contains(outStr, want) {
+			t.Fatalf("expected %q in output, got:\n%s", want, outStr)
+		}
+	}
+	commitIdx := strings.Index(outStr, "Автокоммит —")
+	doneIdx := strings.Index(outStr, "Готово! Харнесс настроен")
+	if commitIdx < 0 || doneIdx < 0 || commitIdx >= doneIdx {
+		t.Fatalf("expected single autocommit before final summary, got:\n%s", outStr)
 	}
 
-	// Verify merged .yah.json kept existing hook AND wrote all wizard selections!
-	rawBytes, err := os.ReadFile(filepath.Join(dir, ".yah.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved map[string]any
-	if err := json.Unmarshal(rawBytes, &saved); err != nil {
-		t.Fatal(err)
-	}
-	if _, hasHooks := saved["hooks"]; !hasHooks {
-		t.Fatalf("existing hooks in .yah.json must be preserved! got: %s", string(rawBytes))
-	}
 	cfg, err := core.LoadGateConfig(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Runtime != "orca" || cfg.FreshBuilderOnFix != "always" || cfg.FSObservation != "always" {
-		t.Fatalf("unexpected loaded GateConfig: %+v", cfg)
+	if cfg.ConfigVersion != core.CurrentConfigVersion {
+		t.Fatalf("ConfigVersion = %d, want %d", cfg.ConfigVersion, core.CurrentConfigVersion)
 	}
-	if len(cfg.RoutineChecks) != 2 || cfg.RoutineChecks[0] != "go vet ./..." || cfg.RoutineChecks[1] != "go test ./..." {
-		t.Fatalf("expected auto-suggested [go vet ./... go test ./...], got %v", cfg.RoutineChecks)
+	if len(cfg.RoutineChecks) == 0 {
+		t.Fatalf("expected autodetected routine_checks to be saved")
 	}
-	if len(cfg.RoleModels["planner"]) != 2 || cfg.RoleModels["planner"][0].Model != "gemini-4-neon" || cfg.RoleModels["planner"][1].Model != "opencode-go/glm-5.4" {
-		t.Fatalf("unexpected planner RoleModels (expected primary + fallback): %+v", cfg.RoleModels["planner"])
+	if len(cfg.Hooks["validate_done"]) != 1 || cfg.Hooks["validate_done"][0].Command != "echo keep-me" {
+		t.Fatalf("existing hooks were lost: %+v", cfg.Hooks)
 	}
-	if len(cfg.RoleModels["builder"]) != 1 || cfg.RoleModels["builder"][0].Model != "gpt-6.3-astra" || cfg.RoleModels["builder"][0].Effort != "high" {
-		t.Fatalf("unexpected builder RoleModels: %+v", cfg.RoleModels["builder"])
-	}
-	if len(cfg.RoleModels["reviewer"]) != 1 || cfg.RoleModels["reviewer"][0].Model != "opencode-go/glm-5.4" {
-		t.Fatalf("unexpected reviewer RoleModels: %+v", cfg.RoleModels["reviewer"])
-	}
-}
-
-func TestWizardMultiRepoWithOpenCodeAndServiceRegistration(t *testing.T) {
-	base := t.TempDir()
-	wsDir := initRepo(t, filepath.Join(base, "ws"), map[string]string{"README.md": "ws\n"})
-	svcDir := initRepo(t, filepath.Join(base, "api"), map[string]string{"api.go": "package api\n"})
-
-	ocModels := []agentrt.DiscoveredModel{
-		{Agent: "opencode", ID: "opencode-go/glm-5.4", Source: "opencode"},
-		{Agent: "opencode", ID: "opencode-go/deepseek-v4-pro", Source: "opencode"},
+	rawData, _ := os.ReadFile(filepath.Join(dir, ".yah.json"))
+	if !strings.Contains(string(rawData), `"custom_keep": 123`) {
+		t.Fatalf("unknown field custom_keep was lost:\n%s", string(rawData))
 	}
 
-	input := strings.Join([]string{
-		"",     // target wsDir
-		"2",    // multi-repo workspace
-		"y",    // register services now
-		svcDir, // first service
-		"",     // done adding services
-		"3",    // runtime = opencode
-		"y",    // configure models
-		"",     // planner default
-		"1",    // builder -> opencode-go/glm-5.4
-		"2",    // reviewer -> opencode-go/deepseek-v4-pro
-		"",     // researcher default
-		"y",    // git hooks
-		"",     // fresh-context default (auto)
-		"",     // fs-observation default (workspace)
-		"",     // Git defaults
-		"y",    // auto-commit
-		"y",    // confirm
-		"",
-	}, "\n")
-
-	var out bytes.Buffer
-	plan, err := Run(context.Background(), Options{
-		Target: wsDir,
-		In:     strings.NewReader(input),
-		Out:    &out,
-		Err:    &out,
-		DiscoverModels: func(context.Context, string) ([]agentrt.DiscoveredModel, string) {
-			return ocModels, "opencode models"
-		},
-		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
-			return []agentrt.RuntimeInfo{
-				{Name: "opencode", Available: true, Active: true},
-			}, "opencode", nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("multi-repo wizard failed: %v\n%s", err, out.String())
-	}
-	if !plan.WorkspaceMode || plan.Runtime != "opencode" {
-		t.Fatalf("unexpected multi-repo plan: %+v", plan)
-	}
-	if _, err := os.Stat(filepath.Join(wsDir, "docs", "agent-workflow", "workspace-services-guide.md")); err != nil {
-		t.Fatalf("multi-repo wizard should install workspace-services-guide.md")
-	}
-	if _, err := os.Stat(filepath.Join(wsDir, "workspace.json")); err != nil {
-		t.Fatalf("workspace.json not created")
-	}
-	if _, err := os.Stat(filepath.Join(wsDir, "docs", "workspace-services.md")); err != nil {
-		t.Fatalf("docs/workspace-services.md not generated for registered api service")
-	}
-	cfg, err := core.LoadGateConfig(wsDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Runtime != "opencode" || cfg.RuntimeModels["builder"] != "opencode-go/glm-5.4" || cfg.RuntimeModels["reviewer"] != "opencode-go/deepseek-v4-pro" {
-		t.Fatalf("unexpected CLI runtime_models config: %+v", cfg)
-	}
-}
-
-func TestWizardOrcaManualEntryRequiresAgentPrefixAndDeduplicates(t *testing.T) {
-	dir := initRepo(t, filepath.Join(t.TempDir(), "manual-orca"), map[string]string{"go.mod": "module demo\ngo 1.24\n"})
-	input := strings.Join([]string{
-		"",              // target
-		"1",             // single-repo
-		"2",             // orca
-		"y",             // configure models
-		"missing-agent", // rejected for orca (lacks agent:)
-		"codex:gpt-5.4", // accepted for planner
-		"y",             // add fallback
-		"codex:gpt-5.4", // duplicate -> ignored
-		"",              // done planner
-		"",              // skip builder
-		"",              // skip reviewer
-		"",              // skip researcher
-		"n",             // hooks
-		"1",             // fresh auto
-		"1",             // fs_observation workspace
-		"-",             // skip routine checks
-		"n",             // custom git
-		"n",             // auto-commit
-		"y",             // confirm
-		"",
-	}, "\n")
-
-	var out bytes.Buffer
-	plan, err := Run(context.Background(), Options{
-		Target: dir,
-		In:     strings.NewReader(input),
-		Out:    &out,
-		Err:    &out,
-		DiscoverModels: func(context.Context, string) ([]agentrt.DiscoveredModel, string) {
-			return nil, "unavailable"
-		},
-		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
-			return []agentrt.RuntimeInfo{{Name: "orca", Available: true, Active: true}}, "orca", nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("wizard failed: %v\n%s", err, out.String())
-	}
-	if len(plan.RoleModels["planner"]) != 1 || plan.RoleModels["planner"][0].Agent != "codex" || plan.RoleModels["planner"][0].Model != "gpt-5.4" {
-		t.Fatalf("expected single deduplicated codex/gpt-5.4 for planner, got %+v", plan.RoleModels["planner"])
-	}
-}
-
-func TestWizardGitFlowPresets(t *testing.T) {
-	for preset, into := range map[string]string{"trunk": "", "gitflow": "develop", "release": "release", "env": "dev"} {
-		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"git":{"branch_template":"old/{slug}","finish_mode":"manual"}}`), 0644)
-		fields, err := installer.GitFlowPreset(preset, "master", true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = writeMergedGateConfig(&Plan{Target: dir, Git: fields}); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := core.LoadGateConfig(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		g := cfg.Git
-		if g.DefaultBranch != "master" || g.FinishMode != "manual" || g.Branches["feature"].Into != into || g.ForTask("feature").RenderBranchName("demo", "APP-42") != "feature/APP-42-demo" {
-			t.Fatal(preset, g)
-		}
-		if preset != "trunk" && (g.BranchTemplate != "" || g.Branches["hotfix"].Into != "master" || g.ForTask("hotfix").RenderBranchName("x", "APP-42") != "hotfix/APP-42-x") {
-			t.Fatal(g)
-		}
-	}
-}
-
-func TestWizardMonorepoDepth2CoreHooksPathOrderAndExistingChecks(t *testing.T) {
-	dir := initRepo(t, filepath.Join(t.TempDir(), "mono"), map[string]string{
-		"apps/web/package.json":   `{"scripts":{"typecheck":"tsc --noEmit"}}`,
-		"apps/web/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
-		"services/api/Cargo.toml": "[package]\nname = \"api\"\n",
-		".husky/pre-commit":       "#!/bin/sh\necho husky\n",
-	})
+	// Verify core.hooksPath is detected and shown as skipped on the card.
 	git := core.NewExecGitRunner()
 	if _, err := git.Run(context.Background(), dir, "config", "core.hooksPath", ".husky"); err != nil {
 		t.Fatal(err)
 	}
-
-	input := strings.Join([]string{
-		"",  // target
-		"1", // single-repo
-		"1", // runtime default
-		"n", // configure models
-		"",  // git hooks -> default N due to core.hooksPath
-		"",  // fresh-context default
-		"",  // fs-observation default
-		"",  // routine_checks -> accept monorepo depth-2 + Cargo
-		"",  // gitflow default
-		"y", // auto-commit
-		"y", // confirm
-		"",
-	}, "\n")
-
-	var out bytes.Buffer
-	plan, err := Run(context.Background(), Options{
-		Target: dir,
-		In:     strings.NewReader(input),
-		Out:    &out,
-		Err:    &out,
+	out.Reset()
+	plan2, err := Run(context.Background(), Options{
+		Target:   dir,
+		In:       strings.NewReader("3\n"), // Cancel
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
 		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
-			return []agentrt.RuntimeInfo{{Name: "claude", Available: true, Active: true}}, "claude", nil
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true}}, "claude", nil
 		},
 	})
 	if err != nil {
-		t.Fatalf("wizard failed: %v\n%s", err, out.String())
+		t.Fatal(err)
 	}
-	if plan.WithHooks {
-		t.Fatalf("expected WithHooks=false by default when core.hooksPath is set")
+	if !plan2.Cancelled || plan2.WithHooks || plan2.CoreHooksPath != ".husky" {
+		t.Fatalf("expected cancelled plan with core.hooksPath=.husky, got: %+v", plan2)
+	}
+	if !strings.Contains(out.String(), "пропущены (настроен core.hooksPath=.husky)") || !strings.Contains(out.String(), "Обновить с текущими настройками") {
+		t.Fatalf("expected core.hooksPath status and update label, got:\n%s", out.String())
+	}
+}
+
+func TestWizardOrcaRequiresRoleModelsBeforeApply(t *testing.T) {
+	dir := initRepo(t, filepath.Join(t.TempDir(), "orca-app"), map[string]string{
+		"README.md": "hello\n",
+	})
+	fakeModels := []agentrt.DiscoveredModel{
+		{Agent: "codex", ID: "gpt-6.3-astra", Label: "GPT-6.3-Astra", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium", Source: "orca"},
+		{Agent: "antigravity", ID: "gemini-4-neon", Label: "Gemini Neon", Efforts: []string{"low", "medium"}, DefaultEffort: "medium", Source: "orca"},
+	}
+
+	// 1 (apply) -> triggers mandatory role_models for orca:
+	// planner: /gemini -> 1 (gemini-4-neon) -> 2 (medium) -> n (no fallback)
+	// builder: 1 (gpt-6.3-astra) -> 3 (high) -> n
+	// reviewer: 1 -> 2 -> n
+	// researcher: Enter (skip)
+	input := strings.NewReader("1\n/gemini\n1\n2\nn\n1\n3\nn\n1\n2\nn\n\n")
+	var out, errOut bytes.Buffer
+	plan, err := Run(context.Background(), Options{
+		Target:   dir,
+		In:       input,
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "orca", Available: true}}, "orca", nil
+		},
+		DiscoverModels: func(context.Context, string) ([]agentrt.DiscoveredModel, string) {
+			return fakeModels, "fake-orca"
+		},
+	})
+	if err != nil {
+		t.Fatalf("orca wizard failed: %v\nerr:\n%s", err, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Установить с этими настройками") {
+		t.Fatalf("expected clean repo to show 'Установить с этими настройками', got:\n%s", out.String())
+	}
+	if len(plan.RoleModels["planner"]) != 1 || plan.RoleModels["planner"][0].Agent != "antigravity" {
+		t.Fatalf("unexpected planner role_models: %+v", plan.RoleModels["planner"])
+	}
+	if len(plan.RoleModels["builder"]) != 1 || plan.RoleModels["builder"][0].Effort != "high" {
+		t.Fatalf("unexpected builder role_models: %+v", plan.RoleModels["builder"])
 	}
 	cfg, err := core.LoadGateConfig(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.TimeoutSeconds != 180 {
-		t.Fatalf("expected timeout_seconds=180 for HeavyBuild monorepo, got %d", cfg.TimeoutSeconds)
+	if len(cfg.RoleModels["planner"]) != 1 {
+		t.Fatalf("role_models not persisted in .yah.json: %+v", cfg.RoleModels)
 	}
-	wantChecks := []string{
-		"(cd apps/web && pnpm run typecheck)",
-		"(cd services/api && cargo check)",
-		"(cd services/api && cargo test)",
-	}
-	if strings.Join(cfg.RoutineChecks, "|") != strings.Join(wantChecks, "|") {
-		t.Fatalf("got routine_checks %v, want %v", cfg.RoutineChecks, wantChecks)
-	}
+}
 
-	output := out.String()
-	if !strings.Contains(output, "core.hooksPath=.husky") {
-		t.Fatalf("expected core.hooksPath warning in output, got:\n%s", output)
-	}
-	doneIdx := strings.LastIndex(output, "Готово!")
-	commitIdx := strings.LastIndex(output, "Автокоммит —")
-	hintsIdx := strings.Index(output, "Опциональные настройки для этого проекта:")
-	if doneIdx < 0 || commitIdx < 0 || hintsIdx < 0 || hintsIdx < doneIdx || hintsIdx < commitIdx {
-		t.Fatalf("expected hints strictly after Автокоммит and Готово! (commit=%d done=%d hints=%d)\n%s", commitIdx, doneIdx, hintsIdx, output)
-	}
-	if !strings.Contains(output[hintsIdx:], "$project-init") || !strings.Contains(output[hintsIdx:], ".husky/pre-commit") {
-		t.Fatalf("expected $project-init and .husky/pre-commit in final hints, got:\n%s", output[hintsIdx:])
-	}
-
-	// Re-running wizard must preserve existing routine_checks and timeout_seconds.
-	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"routine_checks":["make custom"],"timeout_seconds":240}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var out2 bytes.Buffer
-	if _, err := Run(context.Background(), Options{
-		Target: dir,
-		In:     strings.NewReader(input),
-		Out:    &out2,
-		Err:    &out2,
-		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
-			return []agentrt.RuntimeInfo{{Name: "claude", Available: true, Active: true}}, "claude", nil
+func TestWizardSelectiveOptionsEmbeddedMultiRepoGitFlowCouncilHooks(t *testing.T) {
+	// 1. Clean project with embedded_docs: true via option 2 -> must NOT copy docs/agent-workflow/ or .agents/skills/!
+	cleanDir := initRepo(t, filepath.Join(t.TempDir(), "emb-clean"), map[string]string{
+		"go.mod": "module emb\ngo 1.24\n",
+	})
+	// Action 2 (options) -> select 3 (embedded_docs), 4 (gitflow), 5 (checks), 6 (council), 7 (hooks): "3,4,5,6,7"
+	// embedded_docs: 2 (true)
+	// gitflow: 2 (release), ticket: y, wantPolicies: y, sync: 1 (merge), finish: 1 (local-merge), push: 2 (feature-only)
+	// checks: make check
+	// council: 1 (yes)
+	// hooks: n (disable)
+	// Then back on card: 1 (apply)
+	input := strings.NewReader("2\n3,4,5,6,7\n2\n2\ny\ny\n1\n1\n2\nmake check\n1\nn\n1\n")
+	var out, errOut bytes.Buffer
+	plan, err := Run(context.Background(), Options{
+		Target:   cleanDir,
+		NoCommit: true, // --no-commit pre-configures interactive wizard
+		In:       input,
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(name string) (string, error) {
+			if name == "claude" || name == "codex" {
+				return "/usr/bin/" + name, nil
+			}
+			return "", os.ErrNotExist
 		},
-	}); err != nil {
-		t.Fatalf("second wizard run failed: %v\n%s", err, out2.String())
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true}}, "claude", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("selective options wizard failed: %v\nerr:\n%s", err, errOut.String())
 	}
-	cfg2, err := core.LoadGateConfig(dir)
+	if plan.AutoCommit || plan.WithHooks {
+		t.Fatalf("expected AutoCommit=false and WithHooks=false, got %+v", plan)
+	}
+	if _, err := os.Stat(filepath.Join(cleanDir, "AGENTS.md")); err != nil {
+		t.Fatalf("expected AGENTS.md to be created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cleanDir, "docs", "agent-workflow", "role-orchestrator.md")); !os.IsNotExist(err) {
+		t.Fatalf("embedded_docs=true on clean project must not copy docs/agent-workflow templates")
+	}
+	if _, err := os.Stat(filepath.Join(cleanDir, ".agents", "skills", "planner", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("embedded_docs=true on clean project must not copy .agents/skills templates")
+	}
+	if _, err := os.Stat(filepath.Join(cleanDir, ".git", "hooks", "pre-commit")); !os.IsNotExist(err) {
+		t.Fatalf("disabled hooks must not be installed")
+	}
+
+	cfg, err := core.LoadGateConfig(cleanDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg2.RoutineChecks) != 1 || cfg2.RoutineChecks[0] != "make custom" || cfg2.TimeoutSeconds != 240 {
-		t.Fatalf("expected existing routine_checks and timeout_seconds=240 preserved, got %+v", cfg2)
+	if !cfg.EmbeddedDocs {
+		t.Fatalf("expected embedded_docs=true in .yah.json")
+	}
+	if cfg.EffectiveGit().PushPolicy != "feature-only" || !cfg.EffectiveGit().RequireTicketInBranch {
+		t.Fatalf("unexpected git config: %+v", cfg.Git)
+	}
+	if len(cfg.RoutineChecks) != 1 || cfg.RoutineChecks[0] != "make check" {
+		t.Fatalf("unexpected routine_checks: %+v", cfg.RoutineChecks)
+	}
+	if cfg.Council == nil || len(cfg.Council.Members) != 2 {
+		t.Fatalf("expected 2 council members, got: %+v", cfg.Council)
+	}
+
+	// 2. Multi-repo workspace pre-configured via Options.WorkspaceMode + service registration.
+	wsRoot := initRepo(t, filepath.Join(t.TempDir(), "ws"), map[string]string{"README.md": "ws\n"})
+	svcAPI := initRepo(t, filepath.Join(wsRoot, "repos", "api"), map[string]string{"README.md": "api\n"})
+	// Action 2 -> 1 (mode) -> 2 (multi) -> y (register) -> svcAPI -> Enter (done) -> 1 (apply)
+	wsIn := strings.NewReader("2\n1\n2\ny\n" + svcAPI + "\n\n1\n")
+	out.Reset()
+	wsPlan, err := Run(context.Background(), Options{
+		Target:        wsRoot,
+		WorkspaceMode: true,
+		In:            wsIn,
+		Out:           &out,
+		Err:           &errOut,
+		LookPath:      func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "manual", Available: true}}, "manual", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("workspace wizard failed: %v", err)
+	}
+	if !wsPlan.WorkspaceMode || len(wsPlan.RegisterServices) != 1 {
+		t.Fatalf("unexpected wsPlan: %+v", wsPlan)
+	}
+	rawWS, err := os.ReadFile(filepath.Join(wsRoot, "workspace.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(rawWS, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if repos, ok := parsed["repos"].(map[string]any); !ok || len(repos) != 1 {
+		t.Fatalf("expected 1 registered repo in workspace.json, got %s", string(rawWS))
+	}
+}
+
+func TestWizardRerunUpdateAndSwitchToEmbeddedCleanup(t *testing.T) {
+	dir := initRepo(t, filepath.Join(t.TempDir(), "existing"), map[string]string{
+		"README.md": "hello\n",
+	})
+	ctx := context.Background()
+
+	// Initial install with templates on disk.
+	var out, errOut bytes.Buffer
+	_, err := Run(ctx, Options{
+		Target:   dir,
+		In:       strings.NewReader("1\n"),
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "manual", Available: true}}, "manual", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-run and switch to embedded_docs: true via option 2 -> 3 (embedded_docs) -> 2 (true) -> 1 (apply).
+	out.Reset()
+	_, err = Run(ctx, Options{
+		Target:   dir,
+		In:       strings.NewReader("2\n3\n2\n1\n"),
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "manual", Available: true}}, "manual", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("re-run switch to embedded failed: %v", err)
+	}
+	outStr := out.String()
+	commitIdx := strings.Index(outStr, "Автокоммит —")
+	cleanupIdx := strings.Index(outStr, "git rm --")
+	if commitIdx < 0 || cleanupIdx < 0 || commitIdx >= cleanupIdx {
+		t.Fatalf("expected EmbeddedCleanupCommand strictly after commit, got:\n%s", outStr)
+	}
+	agentsData, _ := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+	if !strings.Contains(string(agentsData), "yah doc orchestrator") {
+		t.Fatalf("expected AGENTS.md managed block updated to embedded entry, got:\n%s", string(agentsData))
+	}
+}
+
+func TestWizardReviewEdgeCases(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Explicit "routine_checks": [] must not be overwritten on 1-Enter re-run,
+	//    and explicit runtime "claude" can be switched back to "auto".
+	dir := initRepo(t, filepath.Join(t.TempDir(), "edge1"), map[string]string{
+		"go.mod":    "module edge1\ngo 1.24\n",
+		".yah.json": `{"runtime":"claude","routine_checks":[]}`,
+	})
+	// Option 2 -> 2 (runtime) -> 1 (auto) -> n (no models) -> 1 (apply)
+	var out, errOut bytes.Buffer
+	_, err := Run(ctx, Options{
+		Target:   dir,
+		In:       strings.NewReader("2\n2\n1\nn\n1\n"),
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true}}, "claude", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("edge1 failed: %v", err)
+	}
+	cfg, err := core.LoadGateConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Runtime != "auto" {
+		t.Fatalf("expected runtime switched back to auto, got %q", cfg.Runtime)
+	}
+	if len(cfg.RoutineChecks) != 0 {
+		t.Fatalf("expected explicit empty routine_checks to be preserved, got %+v", cfg.RoutineChecks)
+	}
+
+	// 2. Skip in GitFlow step must NOT set config_version: 1,
+	//    and switching single -> multi must clear autodetected routine_checks.
+	dir2 := initRepo(t, filepath.Join(t.TempDir(), "edge2"), map[string]string{
+		"go.mod": "module edge2\ngo 1.24\n",
+	})
+	// Option 2 -> 1,4 (mode + gitflow) -> 2 (multi) -> n (no services) -> 5 (skip gitflow) -> 1 (apply)
+	out.Reset()
+	_, err = Run(ctx, Options{
+		Target:   dir2,
+		In:       strings.NewReader("2\n1,4\n2\nn\n5\n1\n"),
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "manual", Available: true}}, "manual", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("edge2 failed: %v", err)
+	}
+	cfg2, err := core.LoadGateConfig(dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.ConfigVersion != 0 {
+		t.Fatalf("expected ConfigVersion=0 when gitflow step was skipped, got %d", cfg2.ConfigVersion)
+	}
+	if len(cfg2.RoutineChecks) != 0 {
+		t.Fatalf("expected routine_checks cleared on single->multi switch, got %+v", cfg2.RoutineChecks)
+	}
+
+	// 3. Non-git directory declining git init shows hooks and autocommit unavailable on card.
+	nonGit := t.TempDir()
+	out.Reset()
+	plan3, err := Run(ctx, Options{
+		Target:   nonGit,
+		In:       strings.NewReader("n\n3\n"), // decline git init -> cancel on card
+		Out:      &out,
+		Err:      &errOut,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "manual", Available: true}}, "manual", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("edge3 failed: %v", err)
+	}
+	if plan3.IsGitRepo || plan3.WithHooks || plan3.AutoCommit {
+		t.Fatalf("expected IsGitRepo=false, WithHooks=false, AutoCommit=false, got %+v", plan3)
+	}
+	if !strings.Contains(out.String(), "недоступны (нет Git-репозитория)") || !strings.Contains(out.String(), "недоступен (нет Git-репозитория)") {
+		t.Fatalf("expected non-git unavailable labels in card, got:\n%s", out.String())
 	}
 }

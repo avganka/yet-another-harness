@@ -1796,12 +1796,11 @@ func cmdInstall(ctx context.Context, args []string) error {
 		fmt.Print(`Использование: yah install [target] [флаги]
 
 Устанавливает и настраивает харнесс в проекте.
-В интерактивном терминале без флагов запускает мастер настройки;
-с -y/--yes, с флагами или вне TTY работает неинтерактивно.
+В интерактивном терминале запускает компактный мастер настройки (в т.ч. с --no-commit / --workspace);
+с -y/--yes, --dry-run, --with-hooks или вне TTY работает неинтерактивно.
 
 Флаги:
   -y, --yes                         Не запрашивать интерактивный ввод (для скриптов и агентов)
-  --git-flow trunk|release|gitflow|env  Записать схему веток в .yah.json
   --workspace                       Инициализировать multi-repo контейнер (workspace.json)
   --with-hooks                      Установить/обновить git-гардрейлы
   --dry-run                         Показать план без записи
@@ -1810,32 +1809,25 @@ func cmdInstall(ctx context.Context, args []string) error {
 		return nil
 	}
 	var opts installer.Options
-	hasScriptFlag := false
+	nonInteractiveFlag := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		switch arg {
-		case "--git-flow":
-			if i+1 >= len(args) || args[i+1] == "" {
-				return errors.New("--git-flow требует имя пресета")
-			}
-			i++
-			opts.GitFlow = args[i]
-			hasScriptFlag = true
-		case "-y", "--yes":
-			hasScriptFlag = true
-		case "--dry-run":
+		switch {
+		case arg == "--git-flow" || strings.HasPrefix(arg, "--git-flow="):
+			return errors.New("Флаг --git-flow удалён. Схема веток настраивается в интерактивном `yah install` / `yah sync` или через `git.branches` в `.yah.json` (см. `yah info git`).")
+		case arg == "-y" || arg == "--yes":
+			nonInteractiveFlag = true
+		case arg == "--dry-run":
 			opts.DryRun = true
-			hasScriptFlag = true
-		case "--with-hooks":
+			nonInteractiveFlag = true
+		case arg == "--with-hooks":
 			opts.WithHooks = true
-			hasScriptFlag = true
-		case "--workspace":
+			nonInteractiveFlag = true
+		case arg == "--workspace":
 			opts.WorkspaceMode = true
-			hasScriptFlag = true
-		case "--no-commit":
+		case arg == "--no-commit":
 			opts.NoCommit = true
-			hasScriptFlag = true
-		case "--register", "--unregister", "--migrate-from", "--sync", "--list", "--status":
+		case arg == "--register" || arg == "--unregister" || arg == "--migrate-from" || arg == "--sync" || arg == "--list" || arg == "--status":
 			sub := strings.TrimPrefix(arg, "--")
 			if sub == "migrate-from" {
 				sub = "migrate"
@@ -1851,8 +1843,12 @@ func cmdInstall(ctx context.Context, args []string) error {
 			opts.Target = arg
 		}
 	}
-	if !hasScriptFlag && interactiveTerminal() {
-		_, err := wizard.Run(ctx, wizard.Options{Target: opts.Target})
+	if !nonInteractiveFlag && interactiveTerminal() {
+		_, err := wizard.Run(ctx, wizard.Options{
+			Target:        opts.Target,
+			WorkspaceMode: opts.WorkspaceMode,
+			NoCommit:      opts.NoCommit,
+		})
 		return err
 	}
 	return installer.Run(ctx, core.NewExecGitRunner(), opts)

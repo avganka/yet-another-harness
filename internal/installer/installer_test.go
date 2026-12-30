@@ -458,3 +458,108 @@ func TestPrintOptionalHintsProjectInitEmbeddedAndHookCandidates(t *testing.T) {
 		t.Fatalf("expected embedded hints with $project-init and yah doc ARCHITECTURE-TEMPLATE, got:\n%s", embOut)
 	}
 }
+
+func TestInstallUnificationAndNonInteractiveDefaults(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+
+	// 1. Clean repo: Run without WithHooks must not install hooks, must not set config_version or routine_checks,
+	// and must print hints strictly after the single autocommit.
+	dir := initGitProject(t, filepath.Join(t.TempDir(), "clean"))
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/app\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Run(ctx, git, Options{Target: dir, Stdout: &out, Stderr: &out}); err != nil {
+		t.Fatalf("Run clean failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".yah.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected non-interactive Run not to create .yah.json, but it exists")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "hooks", "pre-commit")); !os.IsNotExist(err) {
+		t.Fatalf("expected non-interactive Run without WithHooks not to install git hooks")
+	}
+	outStr := out.String()
+	commitIdx := strings.Index(outStr, "Автокоммит —")
+	hintsIdx := strings.Index(outStr, "Опциональные настройки для этого проекта:")
+	if commitIdx < 0 || hintsIdx < 0 || commitIdx >= hintsIdx {
+		t.Fatalf("expected autocommit before hints, got:\n%s", outStr)
+	}
+
+	// 2. Re-running Run updates managed AGENTS.md block while preserving user text,
+	// and updates already-installed managed hooks even without WithHooks.
+	agentsPath := filepath.Join(dir, "AGENTS.md")
+	customAgents := "# User Header\n\n" + AgentsStartMarker + "\nold\n" + AgentsEndMarker + "\n# User Footer\n"
+	if err := os.WriteFile(agentsPath, []byte(customAgents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hookPath := filepath.Join(dir, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hookPath, []byte("#!/usr/bin/env bash\n# yah-git-guardrail\nold body\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := Run(ctx, git, Options{Target: dir, NoCommit: true, Stdout: &out, Stderr: &out}); err != nil {
+		t.Fatalf("Run re-install failed: %v", err)
+	}
+	gotAgents, _ := os.ReadFile(agentsPath)
+	if !strings.HasPrefix(string(gotAgents), "# User Header\n\n") || !strings.HasSuffix(string(gotAgents), "\n# User Footer\n") {
+		t.Fatalf("outer AGENTS.md text was modified: %q", string(gotAgents))
+	}
+	if strings.Contains(string(gotAgents), "\nold\n") {
+		t.Fatalf("AGENTS.md managed block was not updated: %q", string(gotAgents))
+	}
+	gotHook, _ := os.ReadFile(hookPath)
+	if strings.Contains(string(gotHook), "old body") || !strings.Contains(string(gotHook), "# yah-git-guardrail") {
+		t.Fatalf("managed hook was not upgraded on re-run without WithHooks: %q", string(gotHook))
+	}
+
+	// 3. Non-git directory with WithHooks: true must not fail.
+	nonGitDir := t.TempDir()
+	out.Reset()
+	if err := Run(ctx, git, Options{Target: nonGitDir, WithHooks: true, Stdout: &out, Stderr: &out}); err != nil {
+		t.Fatalf("Run outside git repo failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(nonGitDir, "AGENTS.md")); err != nil {
+		t.Fatalf("expected AGENTS.md in non-git dir: %v", err)
+	}
+}
+
+func TestApplySyncUpgradeLegacyConfigAndRuntimeFields(t *testing.T) {
+	dir := t.TempDir()
+	legacyDir := filepath.Join(dir, "docs", "agent-workflow")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(legacyDir, "config.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"custom_field":"keep","timeout_seconds":90}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ApplySyncUpgrade(dir, SyncUpgradeInput{
+		Runtime: "orca",
+		RoleModels: map[string][]core.RoleModelConfig{
+			"builder": {{Model: "test-model"}},
+		},
+		RuntimeModels: map[string]string{"codex": "gpt-5"},
+		ConfigVersion: 1,
+	})
+	if err != nil {
+		t.Fatalf("ApplySyncUpgrade failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".yah.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected ApplySyncUpgrade not to create shadowing .yah.json when docs/agent-workflow/config.json exists")
+	}
+	if len(res.RootTouched) != 1 || res.RootTouched[0] != "docs/agent-workflow/config.json" {
+		t.Fatalf("RootTouched = %v, want [docs/agent-workflow/config.json]", res.RootTouched)
+	}
+	data, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	for _, want := range []string{`"custom_field": "keep"`, `"runtime": "orca"`, `"role_models"`, `"runtime_models"`, `"config_version": 1`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("expected %s in legacy config, got:\n%s", want, s)
+		}
+	}
+}

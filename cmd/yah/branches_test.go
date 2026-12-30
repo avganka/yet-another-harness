@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"yah/internal/core"
+	"yah/internal/installer"
 	"yah/internal/role"
 )
 
@@ -27,7 +28,14 @@ func TestReleaseWorktreeCLI(t *testing.T) {
 	run("config", "user.email", "test@example.com")
 	run("config", "user.name", "Test")
 	run("commit", "--allow-empty", "-m", "init")
-	if err := cmdInstall(ctx, []string{root, "--git-flow", "release", "--no-commit"}); err != nil {
+	preset, err := installer.GitFlowPreset("release", "master", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installer.ApplySyncUpgrade(root, installer.SyncUpgradeInput{RootGitPreset: preset}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdInstall(ctx, []string{root, "--yes", "--no-commit"}); err != nil {
 		t.Fatal(err)
 	}
 	run("add", ".yah.json")

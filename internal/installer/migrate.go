@@ -378,6 +378,11 @@ func findNestedRepos(root string) ([]string, int) {
 	return all, total
 }
 
+// TargetConfigHasKey reports whether the active config file in root explicitly defines want.
+func TargetConfigHasKey(root, want string) bool {
+	return targetConfigHasKey(root, want)
+}
+
 func targetConfigHasKey(root, want string) bool {
 	_, raw, _, err := firstConfig(root, ".yah.json", "docs/agent-workflow/config.json")
 	if err != nil || len(raw) == 0 {

@@ -578,7 +578,7 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 			}
 		}
 		if d != nil && d.Git != nil && d.Git.RecommendedPreset != "" && !hasBranches {
-			tasks = append(tasks, "git.branches: обнаружен пресет "+d.Git.RecommendedPreset+" — предложи схему веток (yah install --git-flow "+d.Git.RecommendedPreset+" или yah info git) вместо плоского branch_template")
+			tasks = append(tasks, "git.branches: обнаружен пресет "+d.Git.RecommendedPreset+" — настрой схему веток через интерактивный `yah install` / `yah sync` или `git.branches` в .yah.json (см. `yah info git`) вместо плоского branch_template")
 		}
 		if d == nil || d.Git == nil || d.Git.CommitPreset == "" {
 			if cfg.Git == nil || (cfg.Git.CommitPreset == "" && cfg.Git.CommitPattern == "") {

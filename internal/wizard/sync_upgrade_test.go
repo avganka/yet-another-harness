@@ -196,24 +196,6 @@ func TestRunSyncUpgradeMultiRepoAndPartialSkip(t *testing.T) {
 	}
 }
 
-func TestWriteMergedGateConfigDefaultPlanSetsConfigVersion(t *testing.T) {
-	dir := t.TempDir()
-	wrote, err := writeMergedGateConfig(&Plan{Target: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !wrote {
-		t.Fatalf("expected writeMergedGateConfig to write .yah.json even for default plan")
-	}
-	cfg, err := core.LoadGateConfig(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ConfigVersion != core.CurrentConfigVersion {
-		t.Fatalf("expected config_version=%d, got %d", core.CurrentConfigVersion, cfg.ConfigVersion)
-	}
-}
-
 func TestRunSyncUpgradeTicketEnforcement(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"embedded_docs":false}`), 0o644); err != nil {
