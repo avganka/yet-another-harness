@@ -549,6 +549,9 @@ func cmdRole(ctx context.Context, args []string) error {
 			}
 		}
 		g := hctx.Config.EffectiveGit()
+		if err := workspace.ResolveSelection(ctx, hctx.Git, root, g, &sel); err != nil {
+			return err
+		}
 		key := sel.WorkType
 		if key == "" {
 			key = g.DefaultType()
@@ -2037,6 +2040,10 @@ func parseTaskFlag(sel *core.TaskSelection, flag, value string) error {
 }
 
 func infoGit(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println("Использование: yah info git [--json]")
+		return nil
+	}
 	if len(args) > 1 || len(args) == 1 && args[0] != "--json" {
 		return errors.New("yah info git [--json]")
 	}

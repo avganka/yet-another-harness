@@ -210,14 +210,53 @@ func TestEmbeddedInstallAndSync(t *testing.T) {
 		if err := Sync(t.Context(), nil, SyncOptions{Target: dir, Stdout: &buf}); err != nil {
 			t.Fatal(err)
 		}
-		for _, rel := range []string{"AGENTS.md", ".agents/skills", "docs/agent-workflow"} {
+		for _, rel := range []string{".agents/skills", "docs/agent-workflow"} {
 			if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
 				t.Fatal(rel)
+			}
+		}
+		if source {
+			if _, err := os.Stat(filepath.Join(dir, "AGENTS.md")); !os.IsNotExist(err) {
+				t.Fatal("self-host must not create AGENTS.md")
+			}
+		} else {
+			data, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+			if err != nil || !strings.Contains(string(data), "yah doc orchestrator") || !strings.Contains(string(data), "yah doc roles") {
+				t.Fatalf("external embedded_docs must create AGENTS.md entrypoint, got %q err=%v", string(data), err)
+			}
+			// Existing AGENTS.md must not be overwritten.
+			os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("custom house rules"), 0644)
+			if err := Run(t.Context(), nil, Options{Target: dir, Stdout: &buf}); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := os.ReadFile(filepath.Join(dir, "AGENTS.md")); string(got) != "custom house rules" {
+				t.Fatalf("existing AGENTS.md overwritten: %q", string(got))
 			}
 		}
 		if !strings.Contains(buf.String(), "yah doc orchestrator") {
 			t.Fatal(buf.String())
 		}
+	}
+
+	// Fallback docs/agent-workflow/config.json with embedded_docs: true.
+	fbDir := t.TempDir()
+	os.MkdirAll(filepath.Join(fbDir, "docs/agent-workflow"), 0755)
+	os.WriteFile(filepath.Join(fbDir, "docs/agent-workflow/config.json"), []byte(`{"embedded_docs":true}`), 0644)
+	if !embeddedDocs(fbDir) {
+		t.Fatal("expected embeddedDocs to honor docs/agent-workflow/config.json fallback")
+	}
+
+	// Multi-repo Sync with embedded_docs: true must still run workspace.SyncWorkspace.
+	wsDir := initGitProject(t, t.TempDir())
+	initGitProject(t, filepath.Join(wsDir, "repos", "api"))
+	os.WriteFile(filepath.Join(wsDir, ".yah.json"), []byte(`{"embedded_docs":true}`), 0644)
+	os.WriteFile(filepath.Join(wsDir, "workspace.json"), []byte(`{"version":1,"default_branch":"main","repos":{"api":{"path":"repos/api","kind":"backend"}}}`), 0644)
+	var wsBuf bytes.Buffer
+	if err := Sync(t.Context(), core.NewExecGitRunner(), SyncOptions{Target: wsDir, NoCommit: true, Stdout: &wsBuf, Stderr: &wsBuf}); err != nil {
+		t.Fatalf("embedded workspace Sync failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "docs", "workspace-services.md")); err != nil {
+		t.Fatalf("expected docs/workspace-services.md generated during embedded workspace Sync: %v", err)
 	}
 }
 
@@ -250,5 +289,47 @@ func TestSyncPrintsCriticalThinkingHintEvenWithHooksInstalled(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "critical-thinking.md") {
 		t.Fatalf("expected Sync with installed hooks to print critical-thinking.md hint, got:\n%s", buf.String())
+	}
+}
+
+func TestPrimaryBranchForPresetAndCollisionProtection(t *testing.T) {
+	git := core.NewExecGitRunner()
+	ctx := t.Context()
+	for preset, headBranch := range map[string]string{
+		"gitflow": "develop",
+		"env":     "dev",
+		"release": "release/v1",
+	} {
+		dir := initGitProject(t, t.TempDir())
+		if _, err := git.Run(ctx, dir, "checkout", "-b", headBranch); err != nil {
+			t.Fatal(err)
+		}
+		got := PrimaryBranchForPreset(dir, preset)
+		if got != "main" {
+			t.Fatalf("preset %s on HEAD %s: got primary %q, want main", preset, headBranch, got)
+		}
+		fields, err := GitFlowPreset(preset, headBranch, false)
+		if err != nil {
+			t.Fatalf("GitFlowPreset(%s, %s) failed: %v", preset, headBranch, err)
+		}
+		if fields["default_branch"] != "main" {
+			t.Fatalf("GitFlowPreset(%s, %s) default_branch=%v, want main", preset, headBranch, fields["default_branch"])
+		}
+	}
+	// Master fallback when main does not exist.
+	dirMaster := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "master"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "Test"},
+		{"commit", "--allow-empty", "-m", "init"},
+		{"checkout", "-b", "stage"},
+	} {
+		if _, err := git.Run(ctx, dirMaster, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := PrimaryBranchForPreset(dirMaster, "env"); got != "master" {
+		t.Fatalf("expected master fallback, got %q", got)
 	}
 }

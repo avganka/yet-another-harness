@@ -329,4 +329,95 @@ func TestRemoteOnlyTargetAndUnrelatedMainCheckoutCleanup(t *testing.T) {
 			t.Fatalf("expected feature/demo ref deleted, got %q", refs)
 		}
 	})
+
+	t.Run("closed squash without tree changes does not create empty commit", func(t *testing.T) {
+		mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		h.Config.Git = &core.GitConfig{CommitArtifacts: "never", MergeStrategy: "squash"}
+		// Switch main checkout off `main` so `main` is closed.
+		if _, err := h.Git.Run(ctx, mainDir, "checkout", "-b", "experiment"); err != nil {
+			t.Fatal(err)
+		}
+		// Revert feature commit in feature worktree so tree matches `main` identically.
+		featHead, _ := h.Git.Run(ctx, wtDir, "rev-parse", "HEAD")
+		if _, err := h.Git.Run(ctx, wtDir, "revert", "--no-edit", featHead); err != nil {
+			t.Fatal(err)
+		}
+		newHead, _ := h.Git.Run(ctx, wtDir, "rev-parse", "HEAD")
+		s.End = newHead
+		s.ReposEnd = map[string]string{"repo": newHead}
+		mainBefore, _ := h.Git.Run(ctx, mainDir, "rev-parse", "refs/heads/main")
+
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res["commit"] != mainBefore {
+			t.Fatalf("expected no empty squash commit when tree unchanged: got %v, want %s", res["commit"], mainBefore)
+		}
+	})
+
+	t.Run("lagging closed local target fast-forwards via CAS; open or diverged errors clearly", func(t *testing.T) {
+		mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		h.Config.Git = &core.GitConfig{CommitArtifacts: "never"}
+		ctx := t.Context()
+		runMain := func(args ...string) string {
+			out, err := h.Git.Run(ctx, mainDir, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		localMain := runMain("rev-parse", "refs/heads/main")
+		// Advance origin/main ahead of local main, and move main checkout to `experiment` (closed).
+		runMain("checkout", "-b", "advance")
+		runMain("commit", "--allow-empty", "-m", "remote advance")
+		remoteMain := runMain("rev-parse", "HEAD")
+		runMain("update-ref", "refs/remotes/origin/main", remoteMain)
+
+		// 1. Open lagging checkout on `main` -> clear error (not "история переписана").
+		runMain("checkout", "main")
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil || !strings.Contains(err.Error(), "отстаёт") {
+			t.Fatalf("expected lagging open checkout error, got %v", err)
+		}
+
+		// 2. Closed lagging `main` -> Plan uses origin/main and records main_local; Merge CAS fast-forwards `main`.
+		runMain("checkout", "advance")
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("plan on closed lagging main failed: %v", err)
+		}
+		if plan["main"] != remoteMain || plan["main_local"] != localMain {
+			t.Fatalf("expected main=%s main_local=%s, got main=%v main_local=%v", remoteMain, localMain, plan["main"], plan["main_local"])
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatalf("merge on closed lagging main failed: %v", err)
+		}
+		commitSHA, _ := res["commit"].(string)
+		if got := runMain("rev-parse", "refs/heads/main"); got != commitSHA {
+			t.Fatalf("expected refs/heads/main advanced to %s, got %s", commitSHA, got)
+		}
+		if anc, err := h.Git.Run(ctx, mainDir, "merge-base", "--is-ancestor", remoteMain, commitSHA); err != nil {
+			t.Fatalf("expected remoteMain %s to be ancestor of %s: %v %s", remoteMain, commitSHA, err, anc)
+		}
+
+		// 3. Diverged local vs remote -> clear diverged error.
+		_ = wtDir
+		runMain("checkout", "-b", "div-remote", localMain)
+		runMain("commit", "--allow-empty", "-m", "remote diverge")
+		divRemote := runMain("rev-parse", "HEAD")
+		runMain("update-ref", "refs/remotes/origin/main", divRemote)
+		runMain("checkout", "advance")
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil || !strings.Contains(err.Error(), "разошлись") {
+			t.Fatalf("expected diverged error, got %v", err)
+		}
+	})
 }

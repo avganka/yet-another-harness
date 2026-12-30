@@ -87,7 +87,7 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		return err
 	}
 
-	if wsMode && !opts.DryRun && !embedded {
+	if wsMode && !opts.DryRun {
 		stdout := opts.Stdout
 		if stdout == nil {
 			stdout = os.Stdout
@@ -102,7 +102,11 @@ func Sync(ctx context.Context, git core.GitRunner, opts SyncOptions) error {
 		}
 		encoded, _ := json.MarshalIndent(res, "", "  ")
 		fmt.Fprintln(stdout, string(encoded))
-		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync workspace services", stderr, stderr, []string{workspace.ServicesDoc, ".agents/skills"})
+		syncPaths := []string{workspace.ServicesDoc, ".agents/skills"}
+		if embedded {
+			syncPaths = []string{workspace.ServicesDoc}
+		}
+		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync workspace services", stderr, stderr, syncPaths)
 	}
 	return nil
 }
@@ -164,18 +168,37 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	wsExisted := workspace.IsWorkspace(absTarget)
 	plan := &templatePlan{root: absTarget}
 	embedded := embeddedDocs(absTarget)
+	var touched []string
+	var hadUpdates bool
 	if embedded {
 		fmt.Fprintln(stdout, "Используются встроенные инструкции. Открой их через yah doc orchestrator или yah doc roles.")
+		if !isSelfHost(absTarget) {
+			agentsPath := filepath.Join(absTarget, "AGENTS.md")
+			if _, statErr := os.Lstat(agentsPath); os.IsNotExist(statErr) {
+				if opts.DryRun {
+					fmt.Fprintln(stdout, "Добавить — AGENTS.md (точка входа yah doc)")
+				} else {
+					entry := "# Инструкции проекта (yah)\n\nВстроенные инструкции ролей доступны через CLI:\n- Оркестратор: `yah doc orchestrator`\n- Роли и переходы: `yah doc roles`\n- Критическое мышление и совет: `yah doc critical-thinking`, `$council`\n"
+					if err := core.WriteFileAtomic(agentsPath, []byte(entry), 0o644); err != nil {
+						return err
+					}
+					touched = append(touched, "AGENTS.md")
+					fmt.Fprintln(stdout, "Добавить — AGENTS.md (точка входа yah doc)")
+				}
+			}
+		}
 	} else {
 		plan, err = planTemplates(absTarget, opts.WorkspaceMode || wsExisted)
 		if err != nil {
 			return err
 		}
 	}
-	touched, hadUpdates, err := plan.install(opts.DryRun, stdout)
+	planTouched, planUpdates, err := plan.install(opts.DryRun, stdout)
 	if err != nil {
 		return err
 	}
+	touched = append(touched, planTouched...)
+	hadUpdates = planUpdates
 	if preset != nil && !opts.DryRun {
 		if err := core.WriteFileAtomic(filepath.Join(absTarget, ".yah.json"), preset, 0644); err != nil {
 			return err
@@ -567,7 +590,7 @@ func commitManagedFiles(ctx context.Context, git core.GitRunner, target string, 
 	fmt.Fprintf(reportOut, "Автокоммит — %s (%s)\n", sha, msg)
 }
 
-func embeddedDocs(root string) bool {
+func isSelfHost(root string) bool {
 	if data, err := os.ReadFile(filepath.Join(root, "go.mod")); err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.TrimSpace(line) == "module yah" {
@@ -578,9 +601,26 @@ func embeddedDocs(root string) bool {
 			}
 		}
 	}
-	var opts struct {
-		Embedded bool `json:"embedded_docs"`
+	return false
+}
+
+func embeddedDocs(root string) bool {
+	if isSelfHost(root) {
+		return true
 	}
-	data, err := os.ReadFile(filepath.Join(root, ".yah.json"))
-	return err == nil && json.Unmarshal(data, &opts) == nil && opts.Embedded
+	var opts struct {
+		Embedded *bool `json:"embedded_docs"`
+	}
+	for _, rel := range []string{".yah.json", "docs/agent-workflow/config.json"} {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err == nil && json.Unmarshal(data, &opts) == nil {
+			if opts.Embedded != nil {
+				return *opts.Embedded
+			}
+			if rel == ".yah.json" {
+				return false
+			}
+		}
+	}
+	return false
 }

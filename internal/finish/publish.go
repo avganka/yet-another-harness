@@ -30,15 +30,45 @@ type publication struct {
 	PR core.PRConfig `json:"pr"`
 }
 
-func planTarget(ctx context.Context, h *core.Context, dir, branch string, g core.GitConfig, publicationTarget bool) (string, error) {
+func planTarget(ctx context.Context, h *core.Context, dir, branch string, g core.GitConfig, publicationTarget bool) (string, string, error) {
 	remote := g.Normalized().Remote
 	if publicationTarget && h.Config.EffectiveGit().FinishMode == "pr" {
-		return h.Git.Run(ctx, dir, "rev-parse", "--verify", "refs/remotes/"+remote+"/"+branch+"^{commit}")
+		sha, err := h.Git.Run(ctx, dir, "rev-parse", "--verify", "--end-of-options", "refs/remotes/"+remote+"/"+branch+"^{commit}")
+		return sha, "", err
 	}
-	if sha, err := h.Git.Run(ctx, dir, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}"); err == nil {
-		return sha, nil
+	local, localErr := h.Git.Run(ctx, dir, "rev-parse", "--verify", "--end-of-options", "refs/heads/"+branch+"^{commit}")
+	remoteSHA, remoteErr := h.Git.Run(ctx, dir, "rev-parse", "--verify", "--end-of-options", "refs/remotes/"+remote+"/"+branch+"^{commit}")
+	if localErr != nil {
+		if remoteErr == nil {
+			return remoteSHA, "", nil
+		}
+		return "", "", localErr
 	}
-	return h.Git.Run(ctx, dir, "rev-parse", "--verify", "refs/remotes/"+remote+"/"+branch+"^{commit}")
+	if remoteErr != nil || local == remoteSHA {
+		return local, local, nil
+	}
+	behind, err := isAncestor(ctx, h.Git, dir, local, remoteSHA)
+	if err != nil {
+		return "", "", err
+	}
+	if behind {
+		checkout, err := targetCheckout(ctx, h.Git, dir, branch)
+		if err != nil {
+			return "", "", err
+		}
+		if checkout != "" {
+			return "", "", fmt.Errorf("Локальная ветка %s (открыта в %s) отстаёт от %s/%s. Обнови её (git -C %s pull --ff-only) и повтори FLOW finish-plan.", branch, checkout, remote, branch, checkout)
+		}
+		return remoteSHA, local, nil
+	}
+	ahead, err := isAncestor(ctx, h.Git, dir, remoteSHA, local)
+	if err != nil {
+		return "", "", err
+	}
+	if ahead {
+		return local, local, nil
+	}
+	return "", "", fmt.Errorf("Локальная ветка %s и %s/%s разошлись. Синхронизируй %s перед FLOW finish-plan.", branch, remote, branch, branch)
 }
 
 func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.FlowState, p map[string]any) error {

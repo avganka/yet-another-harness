@@ -464,10 +464,11 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	}
 	if customGit {
 		primary := installer.PrimaryBranch(targetAbs)
-		branch, err := u.readLine("Основная ветка [" + primary + "]: ")
+		branchInput, err := u.readLine("Основная ветка [" + primary + "]: ")
 		if err != nil {
 			return nil, err
 		}
+		branch := branchInput
 		if branch == "" {
 			branch = primary
 		}
@@ -479,6 +480,9 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		}, 0)
 		if err != nil {
 			return nil, err
+		}
+		if branchInput == "" {
+			branch = installer.PrimaryBranchForPreset(targetAbs, preset)
 		}
 		ticket, err := u.askYesNo("Требовать ID вида PROJ-123 в ветке и коммитах?", false)
 		if err != nil {

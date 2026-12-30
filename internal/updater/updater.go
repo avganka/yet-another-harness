@@ -114,7 +114,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		LatestVersion:  release.TagName,
 	}
 
-	local := strings.Contains(opts.CurrentVersion, "-rc.") || strings.Contains(opts.CurrentVersion, "+dev.") || regexp.MustCompile(`-[0-9]+-g[0-9a-f]+(-dirty)?$`).MatchString(opts.CurrentVersion)
+	local := strings.HasSuffix(opts.CurrentVersion, "-dirty") || strings.Contains(opts.CurrentVersion, "-rc.") || strings.Contains(opts.CurrentVersion, "+dev.") || regexp.MustCompile(`-[0-9]+-g[0-9a-f]+(-dirty)?$`).MatchString(opts.CurrentVersion)
 	if local && (opts.CheckOnly || !opts.Force) && (opts.TargetVersion == "" || opts.TargetVersion == "latest") {
 		fmt.Fprintf(stdout, "Установлена локальная dev/RC сборка yah %s. Последний стабильный релиз %s. Для перехода на него выполни yah update --force.\n", opts.CurrentVersion, release.TagName)
 		return res, nil

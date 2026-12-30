@@ -271,6 +271,45 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/templates",
 			"internal/council",
 		},
+		"internal/templates": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/workspace",
+			"internal/finish",
+			"internal/ext",
+			"internal/installer",
+			"internal/wizard",
+			"internal/worktree",
+			"internal/preview",
+			"internal/guardrails",
+			"internal/dump",
+			"internal/ask",
+			"internal/slop",
+			"internal/usage",
+			"internal/updater",
+			"internal/council",
+		},
+		"internal/preview": {
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/finish",
+			"internal/ext",
+			"internal/installer",
+			"internal/wizard",
+			"internal/worktree",
+			"internal/guardrails",
+			"internal/dump",
+			"internal/ask",
+			"internal/slop",
+			"internal/usage",
+			"internal/updater",
+			"internal/templates",
+			"internal/council",
+		},
 		"internal/updater": {
 			"internal/core",
 			"internal/flow",
@@ -288,11 +327,18 @@ func TestLayerBoundaries(t *testing.T) {
 			"internal/dump",
 			"internal/ask",
 			"internal/slop",
+			"internal/templates",
 			"internal/council",
 		},
 	}
 
-	for _, f := range scanRepoFiles(t) {
+	repoFiles := scanRepoFiles(t)
+	for _, f := range repoFiles {
+		if strings.HasPrefix(f.pkg, "internal/") && f.pkg != "internal/core" {
+			if _, ok := forbidden[f.pkg]; !ok {
+				t.Errorf("package %s is missing from TestLayerBoundaries matrix", f.pkg)
+			}
+		}
 		if strings.HasPrefix(f.pkg, "internal/") {
 			for _, imp := range f.imports {
 				if strings.HasPrefix(imp, "cmd/") {

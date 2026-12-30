@@ -38,7 +38,7 @@ func checkClean(ctx context.Context, git core.GitRunner, root string, extraArgs 
 }
 
 func isAncestor(ctx context.Context, git core.GitRunner, root, older, newer string) (bool, error) {
-	_, stderr, code, _ := git.RunWithEnv(ctx, root, nil, "", "merge-base", "--is-ancestor", older, newer)
+	_, stderr, code, _ := git.RunWithEnv(ctx, root, nil, "", "merge-base", "--is-ancestor", "--end-of-options", older, newer)
 	if code == 0 {
 		return true, nil
 	}
@@ -191,7 +191,7 @@ func planSingle(ctx context.Context, hctx *core.Context, slug string, state *cor
 	if err != nil {
 		return nil, err
 	}
-	targetSHA, err := planTarget(ctx, hctx, mainPath, targetBranch, hctx.Config.EffectiveGit(), true)
+	targetSHA, targetLocalSHA, err := planTarget(ctx, hctx, mainPath, targetBranch, hctx.Config.EffectiveGit(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +249,7 @@ func planSingle(ctx context.Context, hctx *core.Context, slug string, state *cor
 	mainCommits, _ := git.Run(ctx, root, "log", "--oneline", "--no-decorate", baseFull+".."+targetSHA)
 	changes, _ := git.Run(ctx, root, "diff", "--stat", targetSHA+"..."+source)
 
-	return map[string]any{
+	res := map[string]any{
 		"branch": branch, "default_branch": targetBranch, "target_branch": targetBranch,
 		"worktree":     root,
 		"main_path":    mainPath,
@@ -261,7 +261,11 @@ func planSingle(ctx context.Context, hctx *core.Context, slug string, state *cor
 		"tree":         tree,
 		"main_commits": mainCommits,
 		"changes":      changes,
-	}, nil
+	}
+	if targetLocalSHA != targetSHA {
+		res["main_local"] = targetLocalSHA
+	}
+	return res, nil
 }
 
 func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *core.FlowState) (map[string]any, error) {
@@ -323,7 +327,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 		return nil, err
 	}
 	_, rootAffected := state.Repos[workspace.WorkspaceRepoName]
-	targetSHA, err := planTarget(ctx, hctx, mainPath, targetBranch, hctx.Config.EffectiveGit(), rootAffected)
+	targetSHA, targetLocalSHA, err := planTarget(ctx, hctx, mainPath, targetBranch, hctx.Config.EffectiveGit(), rootAffected)
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +469,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 				childErrs[idx] = err
 				return
 			}
-			rTarget, err := planTarget(ctx, hctx, repoMain, repoDefault, core.MergeGitConfig(hctx.Config.Git, local.Git), true)
+			rTarget, rTargetLocal, err := planTarget(ctx, hctx, repoMain, repoDefault, core.MergeGitConfig(hctx.Config.Git, local.Git), true)
 			if err != nil {
 				childErrs[idx] = err
 				return
@@ -508,7 +512,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 			alreadyMerged, _ := isAncestor(ctx, git, repoWT, rSource, rTarget)
 			mc, _ := git.Run(ctx, repoWT, "log", "--oneline", "--no-decorate", rBase+".."+rTarget)
 			ch, _ := git.Run(ctx, repoWT, "diff", "--stat", rTarget+"..."+rSource)
-			childPlans[idx] = map[string]any{
+			planEntry := map[string]any{
 				"branch":         rs.Branch,
 				"default_branch": repoDefault,
 				"worktree":       repoWT,
@@ -522,6 +526,10 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 				"main_commits":   mc,
 				"changes":        ch,
 			}
+			if rTargetLocal != rTarget {
+				planEntry["main_local"] = rTargetLocal
+			}
+			childPlans[idx] = planEntry
 		}(i, name)
 	}
 	wg.Wait()
@@ -554,7 +562,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 	mainCommits, _ := git.Run(ctx, root, "log", "--oneline", "--no-decorate", baseFull+".."+targetSHA)
 	changes, _ := git.Run(ctx, root, "diff", "--stat", targetSHA+"..."+source)
 
-	return map[string]any{
+	wsPlan := map[string]any{
 		"workspace":      true,
 		"branch":         branch,
 		"default_branch": targetBranch,
@@ -570,7 +578,11 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 		"main_commits":   mainCommits,
 		"changes":        changes,
 		"repos":          reposPlan,
-	}, nil
+	}
+	if targetLocalSHA != targetSHA {
+		wsPlan["main_local"] = targetLocalSHA
+	}
+	return wsPlan, nil
 }
 
 func verifyAcceptedArtifacts(root, slug string, state *core.FlowState) (map[string]string, error) {
@@ -624,32 +636,62 @@ func excludeLiteralArgs(files map[string]string) []string {
 	return out
 }
 
-func mergeSingleRepo(ctx context.Context, git core.GitRunner, repoMain, message, source, expectedTree, targetBranch, strategy, expectedTargetSHA string) (string, error) {
+func mergeSingleRepo(ctx context.Context, git core.GitRunner, repoMain, message, source, expectedTree, targetBranch, strategy, expectedTargetSHA, expectedLocalSHA string) (string, error) {
 	checkout, err := targetCheckout(ctx, git, repoMain, targetBranch)
 	if err != nil {
 		return "", err
 	}
 	if checkout == "" {
-		next := source
-		if strategy != "ff-only" {
-			args := []string{"commit-tree", expectedTree, "-p", expectedTargetSHA}
-			if strategy == "no-ff" {
-				if merged, err := isAncestor(ctx, git, repoMain, source, expectedTargetSHA); err != nil || merged {
-					return expectedTargetSHA, err
-				}
-				args = append(args, "-p", source)
+		ref := "refs/heads/" + targetBranch
+		oldRef := expectedLocalSHA
+		if cur, err := git.Run(ctx, repoMain, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"); err != nil {
+			if expectedLocalSHA != "" {
+				return "", errors.New("Целевая ветка изменилась после подтверждения.")
 			}
-			next, err = git.Run(ctx, repoMain, append(args, "-m", message)...)
+			oldRef = ""
+		} else if cur != expectedLocalSHA {
+			return "", errors.New("Целевая ветка изменилась после подтверждения.")
+		} else {
+			oldRef = cur
+		}
+
+		next := source
+		switch strategy {
+		case "ff-only":
+			if merged, err := isAncestor(ctx, git, repoMain, source, expectedTargetSHA); err != nil {
+				return "", err
+			} else if merged {
+				next = expectedTargetSHA
+			}
+		case "no-ff":
+			if merged, err := isAncestor(ctx, git, repoMain, source, expectedTargetSHA); err != nil {
+				return "", err
+			} else if merged {
+				next = expectedTargetSHA
+			} else {
+				next, err = git.Run(ctx, repoMain, "commit-tree", expectedTree, "-p", expectedTargetSHA, "-p", source, "-m", message)
+				if err != nil {
+					return "", err
+				}
+			}
+		case "squash":
+			targetTree, err := git.Run(ctx, repoMain, "rev-parse", "--verify", "--end-of-options", expectedTargetSHA+"^{tree}")
+			if err == nil && expectedTree == targetTree {
+				next = expectedTargetSHA
+			} else {
+				next, err = git.Run(ctx, repoMain, "commit-tree", expectedTree, "-p", expectedTargetSHA, "-m", message)
+				if err != nil {
+					return "", err
+				}
+			}
+		default:
+			next, err = git.Run(ctx, repoMain, "commit-tree", expectedTree, "-p", expectedTargetSHA, "-m", message)
 			if err != nil {
 				return "", err
 			}
 		}
-		ref := "refs/heads/" + targetBranch
-		oldRef := expectedTargetSHA
-		if cur, err := git.Run(ctx, repoMain, "rev-parse", "--verify", ref+"^{commit}"); err != nil {
-			oldRef = ""
-		} else if cur != expectedTargetSHA {
-			return "", errors.New("Целевая ветка изменилась после подтверждения.")
+		if oldRef != "" && next == oldRef {
+			return next, nil
 		}
 		_, err = git.Run(ctx, repoMain, "update-ref", ref, next, oldRef)
 		return next, err
@@ -834,8 +876,13 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 			hasChanges, _ := rp["has_changes"].(bool)
 
 			var commitSHA string
+			rExpected := rp["main"].(string)
+			rLocal := rExpected
+			if v, ok := rp["main_local"].(string); ok {
+				rLocal = v
+			}
 			if hasChanges {
-				c, merr := mergeSingleRepo(ctx, git, rMain, rp["merge_message"].(string), rSource, rTree, rDefault, rp["merge_strategy"].(string), rp["main"].(string))
+				c, merr := mergeSingleRepo(ctx, git, rMain, rp["merge_message"].(string), rSource, rTree, rDefault, rp["merge_strategy"].(string), rExpected, rLocal)
 				if merr != nil {
 					var done []string
 					for dn := range mergedRepos {
@@ -850,7 +897,12 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 				}
 				commitSHA = c
 			} else {
-				commitSHA, _ = rp["main"].(string)
+				commitSHA = rExpected
+				if rLocal != "" && rLocal != rExpected {
+					if checkout, cerr := targetCheckout(ctx, git, rMain, rDefault); cerr == nil && checkout == "" {
+						_, _ = git.Run(ctx, rMain, "update-ref", "refs/heads/"+rDefault, rExpected, rLocal)
+					}
+				}
 			}
 			mergedRepos[name] = map[string]any{
 				"commit":         commitSHA,
@@ -867,7 +919,12 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 		curSource, _ := current["source"].(string)
 		curTree, _ := current["tree"].(string)
 		defBranch, _ := info["default_branch"].(string)
-		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, defBranch, info["merge_strategy"].(string), current["main"].(string))
+		curMain := current["main"].(string)
+		curLocal := curMain
+		if v, ok := current["main_local"].(string); ok {
+			curLocal = v
+		}
+		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, defBranch, info["merge_strategy"].(string), curMain, curLocal)
 		if err != nil {
 			return nil, err
 		}
@@ -899,7 +956,12 @@ func Merge(ctx context.Context, hctx *core.Context, slug string, state *core.Flo
 	} else {
 		curSource, _ := current["source"].(string)
 		curTree, _ := current["tree"].(string)
-		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, info["default_branch"].(string), info["merge_strategy"].(string), current["main"].(string))
+		curMain := current["main"].(string)
+		curLocal := curMain
+		if v, ok := current["main_local"].(string); ok {
+			curLocal = v
+		}
+		commitSHA, err := mergeSingleRepo(ctx, git, mainPath, info["merge_message"].(string), curSource, curTree, info["default_branch"].(string), info["merge_strategy"].(string), curMain, curLocal)
 		if err != nil {
 			return nil, err
 		}
@@ -963,10 +1025,10 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 		return nil, errors.New("Worktree изменился после слияния.")
 	}
 	if !prOpen {
-		if anc, err := isAncestor(ctx, git, root, expectedCommit, "refs/heads/"+targetBranch); err != nil || !anc {
+		targetRef := core.ResolveTargetRef(ctx, git, root, targetBranch, hctx.Config.EffectiveGit().Normalized().Remote)
+		if anc, err := isAncestor(ctx, git, root, expectedCommit, targetRef); err != nil || !anc {
 			return nil, errors.New("Коммит слияния не найден в основной ветке.")
 		}
-
 	}
 	if err := checkClean(ctx, git, root); err != nil {
 		return nil, err

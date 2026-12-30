@@ -619,12 +619,13 @@ func RemoveMountedWorktrees(
 				return
 			}
 			// Pre-check ancestry before removing the worktree directory.
-			if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", commit, "refs/heads/"+target); err != nil {
+			targetRef := core.ResolveTargetRef(ctx, git, info.MainPath, target, "")
+			if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", "--end-of-options", commit, targetRef); err != nil {
 				outcomes[i] = removeOutcome{err: err}
 				return
 			}
 			if strategy != "squash" {
-				if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", src, commit); err != nil {
+				if _, err := git.Run(ctx, info.MainPath, "merge-base", "--is-ancestor", "--end-of-options", src, commit); err != nil {
 					outcomes[i] = removeOutcome{err: err}
 					return
 				}

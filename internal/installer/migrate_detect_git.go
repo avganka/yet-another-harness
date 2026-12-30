@@ -260,7 +260,10 @@ func detectGitPolicy(root string, isWS bool, servicePaths []string, connectors [
 		}
 	}
 	if preset != "" {
+		g.RecommendedPreset = preset
 		addSig("Рекомендуемая схема веток — yah install --git-flow " + preset)
+	} else {
+		g.RecommendedPreset = "trunk"
 	}
 	return g, signals
 }

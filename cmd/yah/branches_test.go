@@ -125,4 +125,17 @@ func TestReleaseWorktreeCLI(t *testing.T) {
 	if _, err := role.Launch(ctx, hctx, role.LaunchOptions{Role: "planner", Slug: "demo", Task: "conflict", Selection: core.TaskSelection{WorkType: "hotfix"}}); err == nil || !strings.Contains(err.Error(), "уже выбраны") {
 		t.Fatalf("expected conflicting --type on existing feature to fail, got %v", err)
 	}
+
+	// Unknown --type in cmdRole must fail in ResolveSelection before branch validation.
+	origDir, _ := os.Getwd()
+	_ = os.Chdir(root)
+	defer func() { _ = os.Chdir(origDir) }()
+	if err := cmdRole(ctx, []string{"planner", "demo", "--type", "nonexistent", "--no-worktree"}); err == nil || !strings.Contains(err.Error(), "nonexistent") {
+		t.Fatalf("expected ResolveSelection error for unknown --type, got %v", err)
+	}
+	for _, helpFlag := range []string{"-h", "--help"} {
+		if err := infoGit(ctx, []string{helpFlag}); err != nil {
+			t.Fatalf("infoGit %s failed: %v", helpFlag, err)
+		}
+	}
 }

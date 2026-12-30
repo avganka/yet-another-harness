@@ -86,7 +86,7 @@ func Migrate(opts MigrationOptions, out io.Writer) error {
 	var bundle string
 	r.ConfigOnly = opts.ConfigOnly
 	r.Workspace = opts.Workspace || workspace.IsWorkspace(r.Target)
-	if !opts.ConfigOnly {
+	if !opts.ConfigOnly && !embeddedDocs(r.Target) {
 		var err error
 		plan, err = planTemplates(r.Target, r.Workspace)
 		if err != nil {
@@ -273,12 +273,18 @@ func (r *migrationReport) inspectMissing(workspaceHint bool) {
 		info, err := os.Lstat(filepath.Join(r.Target, filepath.FromSlash(rel)))
 		return err == nil && info.Mode().IsRegular()
 	}
-	if !r.ConfigOnly && exists("AGENTS.md") {
-		if data, err := os.ReadFile(filepath.Join(r.Target, "AGENTS.md")); err == nil {
-			body := string(data)
-			if !strings.Contains(body, "docs/agent-workflow/roles.md") || !strings.Contains(body, "role-orchestrator.md") {
-				missing = append(missing, "agents_entrypoint")
+	if !r.ConfigOnly {
+		if exists("AGENTS.md") {
+			if data, err := os.ReadFile(filepath.Join(r.Target, "AGENTS.md")); err == nil {
+				body := string(data)
+				hasDocLinks := strings.Contains(body, "docs/agent-workflow/roles.md") && strings.Contains(body, "role-orchestrator.md")
+				hasYahDoc := strings.Contains(body, "yah doc") && (strings.Contains(body, "orchestrator") || strings.Contains(body, "roles"))
+				if !hasDocLinks && !hasYahDoc {
+					missing = append(missing, "agents_entrypoint")
+				}
 			}
+		} else if embeddedDocs(r.Target) {
+			missing = append(missing, "agents_entrypoint")
 		}
 	}
 	if !exists("ARCHITECTURE.md") {
@@ -505,11 +511,12 @@ func (r *migrationReport) configChange() (configEdit, error) {
 				addAuto("fs_observation", r.Detected.FSObservation)
 			}
 			if r.Detected.Git != nil {
+				detGit := gitConfigPayload(r.Detected.Git)
 				if !present["git"] {
-					addAuto("git", r.Detected.Git)
+					addAuto("git", detGit)
 				} else if existingGitKey, ok := targetKeyByLower["git"]; ok {
 					// Merge only missing sub-fields into existing target["git"], never overwriting existing values.
-					mergedRaw, addedSubKeys := mergeDetectedGit(target[existingGitKey], r.Detected.Git)
+					mergedRaw, addedSubKeys := mergeDetectedGit(target[existingGitKey], detGit)
 					if len(addedSubKeys) > 0 {
 						updatedExistingGit = mergedRaw
 						gitModifiedExisting = true
@@ -519,7 +526,7 @@ func (r *migrationReport) configChange() (configEdit, error) {
 					}
 				} else if addedGitKey, ok := addedKeyByLower["git"]; ok {
 					// Legacy config provided a partial git object; enrich its missing sub-fields with detected git.
-					mergedRaw, addedSubKeys := mergeDetectedGit(additions[addedGitKey], r.Detected.Git)
+					mergedRaw, addedSubKeys := mergeDetectedGit(additions[addedGitKey], detGit)
 					if len(addedSubKeys) > 0 {
 						additions[addedGitKey] = mergedRaw
 						for _, sk := range addedSubKeys {
@@ -574,12 +581,34 @@ func (r *migrationReport) configChange() (configEdit, error) {
 	return edit, nil
 }
 
+func gitConfigPayload(det *detectedGit) *detectedGit {
+	if det == nil {
+		return nil
+	}
+	cp := *det
+	cp.RecommendedPreset = ""
+	return &cp
+}
+
+func hasTaskBranches(existingRaw json.RawMessage) bool {
+	var gitCfg core.GitConfig
+	if json.Unmarshal(existingRaw, &gitCfg) != nil || len(gitCfg.Branches) == 0 {
+		return false
+	}
+	for _, b := range gitCfg.Branches {
+		if strings.TrimSpace(b.Into) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func mergeDetectedGit(existingRaw json.RawMessage, det *detectedGit) (json.RawMessage, []string) {
 	var cur map[string]json.RawMessage
 	if json.Unmarshal(existingRaw, &cur) != nil || cur == nil {
 		return nil, nil
 	}
-	detBytes, err := marshalJSONNoEscape(det)
+	detBytes, err := marshalJSONNoEscape(gitConfigPayload(det))
 	if err != nil {
 		return nil, nil
 	}
@@ -591,9 +620,14 @@ func mergeDetectedGit(existingRaw json.RawMessage, det *detectedGit) (json.RawMe
 	for k := range cur {
 		present[strings.ToLower(k)] = true
 	}
+	skipBranchTemplate := hasTaskBranches(existingRaw)
 	var added []string
 	for k, v := range detMap {
-		if present[strings.ToLower(k)] {
+		low := strings.ToLower(k)
+		if low == "recommended_preset" || (skipBranchTemplate && low == "branch_template") {
+			continue
+		}
+		if present[low] {
 			continue
 		}
 		cur[k] = v
@@ -717,6 +751,19 @@ func compatible(key string, raw json.RawMessage) bool {
 			}
 		}
 		return true
+	case "embedded_docs":
+		var b bool
+		return json.Unmarshal(raw, &b) == nil
+	case "council":
+		var probe map[string]json.RawMessage
+		if json.Unmarshal(raw, &probe) != nil || probe == nil {
+			return false
+		}
+		var cc core.CouncilConfig
+		if json.Unmarshal(raw, &cc) != nil {
+			return false
+		}
+		return cc.Validate() == nil
 	case "git":
 		var probe map[string]json.RawMessage
 		if json.Unmarshal(raw, &probe) != nil || probe == nil {

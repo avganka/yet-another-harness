@@ -42,10 +42,10 @@ func RefreshBase(ctx context.Context, git GitRunner, root, remote, branch, expli
 	if err != nil || local == tip {
 		return tip, nil
 	}
-	if _, err = git.Run(ctx, root, "merge-base", "--is-ancestor", local, tip); err == nil {
+	if _, err = git.Run(ctx, root, "merge-base", "--is-ancestor", "--end-of-options", local, tip); err == nil {
 		return tip, nil
 	}
-	if _, err = git.Run(ctx, root, "merge-base", "--is-ancestor", tip, local); err == nil {
+	if _, err = git.Run(ctx, root, "merge-base", "--is-ancestor", "--end-of-options", tip, local); err == nil {
 		return local, nil
 	}
 	return "", fmt.Errorf("ветки %s и %s/%s разошлись, синхронизируй их или задай --base", branch, remote, branch)
@@ -121,15 +121,37 @@ func ValidateFeatureBranchTarget(branch, target, defaultBranch string) error {
 	return nil
 }
 
+// ResolveTargetRef returns the local branch ref if present, otherwise the remote tracking ref.
+func ResolveTargetRef(ctx context.Context, git GitRunner, repoMain, branch, remote string) string {
+	localRef := "refs/heads/" + branch
+	if _, err := git.Run(ctx, repoMain, "rev-parse", "--verify", "--end-of-options", localRef+"^{commit}"); err == nil {
+		return localRef
+	}
+	if remote == "" {
+		if cfg, err := LoadGateConfig(repoMain); err == nil {
+			remote = cfg.EffectiveGit().Normalized().Remote
+		}
+		if remote == "" {
+			remote = "origin"
+		}
+	}
+	remoteRef := "refs/remotes/" + remote + "/" + branch
+	if _, err := git.Run(ctx, repoMain, "rev-parse", "--verify", "--end-of-options", remoteRef+"^{commit}"); err == nil {
+		return remoteRef
+	}
+	return localRef
+}
+
 // VerifyAndDeleteMergedRef verifies commit ancestry against targetBranch and atomically removes branch at expectedSourceSHA.
 func VerifyAndDeleteMergedRef(ctx context.Context, git GitRunner, repoMain, branch, targetBranch, expectedSourceSHA, mergedCommitSHA, mergeStrategy string) error {
-	if _, err := git.Run(ctx, repoMain, "merge-base", "--is-ancestor", mergedCommitSHA, "refs/heads/"+targetBranch); err != nil {
+	targetRef := ResolveTargetRef(ctx, git, repoMain, targetBranch, "")
+	if _, err := git.Run(ctx, repoMain, "merge-base", "--is-ancestor", "--end-of-options", mergedCommitSHA, targetRef); err != nil {
 		return err
 	}
 	if mergeStrategy == "squash" {
 		return nil
 	}
-	if _, err := git.Run(ctx, repoMain, "merge-base", "--is-ancestor", expectedSourceSHA, mergedCommitSHA); err != nil {
+	if _, err := git.Run(ctx, repoMain, "merge-base", "--is-ancestor", "--end-of-options", expectedSourceSHA, mergedCommitSHA); err != nil {
 		return err
 	}
 	_, err := git.Run(ctx, repoMain, "update-ref", "-d", "refs/heads/"+branch, expectedSourceSHA)
