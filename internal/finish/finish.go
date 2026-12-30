@@ -1009,8 +1009,9 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 	if anc, err := isAncestor(ctx, git, root, mergedSource, expectedCommit); err != nil || (!anc && mergeStrategy != "squash") {
 		return nil, errors.New("Worktree изменился после слияния.")
 	}
+	remote := hctx.Config.EffectiveGit().Normalized().Remote
 	if !prOpen {
-		targetRef := core.ResolveTargetRef(ctx, git, root, targetBranch, hctx.Config.EffectiveGit().Normalized().Remote)
+		targetRef := core.ResolveTargetRef(ctx, git, root, targetBranch, remote)
 		if anc, err := isAncestor(ctx, git, root, expectedCommit, targetRef); err != nil || !anc {
 			return nil, errors.New("Коммит слияния не найден в основной ветке.")
 		}
@@ -1107,7 +1108,7 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 		return nil, err
 	}
 	if removeRef {
-		if err := core.VerifyAndDeleteMergedRef(ctx, git, mainPath, mergedBranch, targetBranch, mergedSource, expectedCommit, mergeStrategy); err != nil {
+		if err := core.VerifyAndDeleteMergedRefForRemote(ctx, git, mainPath, mergedBranch, targetBranch, remote, mergedSource, expectedCommit, mergeStrategy); err != nil {
 			return nil, err
 		}
 	}
@@ -1116,11 +1117,43 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 	return res, nil
 }
 
+func featureArtifactDirSafe(root, slug string) bool {
+	if !core.ValidSlug(slug) {
+		return false
+	}
+	cleanRoot := filepath.Clean(root)
+	for _, seg := range []string{
+		"docs",
+		filepath.Join("docs", "features"),
+		filepath.Join("docs", "features", slug),
+	} {
+		info, err := os.Lstat(filepath.Join(cleanRoot, seg))
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+func pathWithinRoot(root, target string) bool {
+	cleanRoot := filepath.Clean(root)
+	cleanTarget := filepath.Clean(target)
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func findUntrackedFeatureArtifacts(ctx context.Context, git core.GitRunner, root, slug string) []string {
+	if !featureArtifactDirSafe(root, slug) {
+		return nil
+	}
+	cleanRoot := filepath.Clean(root)
 	var out []string
 	for _, name := range []string{"analysis", "spec", "implementation", "review", "summary"} {
 		rel := filepath.ToSlash(filepath.Join("docs", "features", slug, name+".md"))
-		full := filepath.Join(root, filepath.FromSlash(rel))
+		full := filepath.Join(cleanRoot, filepath.FromSlash(rel))
+		if !pathWithinRoot(cleanRoot, full) {
+			continue
+		}
 		info, err := os.Lstat(full)
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 			continue
@@ -1151,8 +1184,26 @@ func removeUntrackedFeatureArtifacts(root, slug string, rels []string) error {
 	if len(rels) == 0 {
 		return nil
 	}
+	if !featureArtifactDirSafe(root, slug) {
+		return fmt.Errorf("Небезопасный каталог артефактов для %q.", slug)
+	}
+	cleanRoot := filepath.Clean(root)
 	for _, rel := range rels {
-		if err := os.Remove(filepath.Join(root, filepath.FromSlash(rel))); err != nil && !os.IsNotExist(err) {
+		full := filepath.Join(cleanRoot, filepath.FromSlash(rel))
+		if !pathWithinRoot(cleanRoot, full) {
+			return fmt.Errorf("Небезопасный путь артефакта %q.", rel)
+		}
+		info, err := os.Lstat(full)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("Артефакт %q не является обычным файлом.", rel)
+		}
+		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
@@ -1161,7 +1212,7 @@ func removeUntrackedFeatureArtifacts(root, slug string, rels []string) error {
 		filepath.Join("docs", "features"),
 		"docs",
 	} {
-		_ = os.Remove(filepath.Join(root, dirRel))
+		_ = os.Remove(filepath.Join(cleanRoot, dirRel))
 	}
 	return nil
 }

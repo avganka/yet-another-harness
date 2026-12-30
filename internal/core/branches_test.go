@@ -63,6 +63,10 @@ func TestMergedBranches(t *testing.T) {
 	run("merge", "--no-ff", "release/v0.3.0", "-m", "merge v0.3.0")
 	run("tag", "v0.3.0")
 
+	// Create a fast-forward merged release/v0.3.1 at master with matching tag v0.3.1 (brSHA == dstSHA).
+	run("branch", "release/v0.3.1", "master")
+	run("tag", "v0.3.1", "master")
+
 	// Create a fresh release/v0.4.0 at master (0 commits, no v0.4.0 tag).
 	run("branch", "release/v0.4.0", "master")
 
@@ -83,6 +87,9 @@ func TestMergedBranches(t *testing.T) {
 	}
 	if !slices.Equal(merged["release"]["release/v0.3.0"], []string{"master"}) {
 		t.Fatalf("expected release/v0.3.0 merged into master, got %+v", merged)
+	}
+	if !slices.Equal(merged["release"]["release/v0.3.1"], []string{"master"}) {
+		t.Fatalf("expected ff-merged release/v0.3.1 with tag v0.3.1 merged into master, got %+v", merged)
 	}
 	if len(merged["release"]["release/v0.4.0"]) != 0 {
 		t.Fatalf("fresh release/v0.4.0 must not be marked merged: %+v", merged)

@@ -242,7 +242,7 @@ func (g GitConfig) MergedBranches(ctx context.Context, git GitRunner, root strin
 }
 
 func branchHasMatchingTag(ctx context.Context, git GitRunner, root, sha, branch, tagPattern string) bool {
-	out, err := git.Run(ctx, root, "tag", "--points-at", sha, "--list", tagPattern)
+	out, err := git.Run(ctx, root, "tag", "--points-at", sha, "--list", "--", tagPattern)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return false
 	}

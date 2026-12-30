@@ -579,6 +579,30 @@ func TestCleanupUntrackedFeatureArtifactsWhenCommitArtifactsFalse(t *testing.T) 
 	}
 	_ = os.Remove(stray)
 
+	// A symlinked docs/features/<slug> pointing outside the worktree must be rejected and never modified.
+	demoDir := filepath.Join(wtDir, "docs", "features", "demo")
+	backupDir := filepath.Join(wtDir, "docs", "features", "demo.bak")
+	if err := os.Rename(demoDir, backupDir); err != nil {
+		t.Fatal(err)
+	}
+	extDir := t.TempDir()
+	extSpec := filepath.Join(extDir, "spec.md")
+	if err := os.WriteFile(extSpec, []byte("external\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(extDir, demoDir); err == nil {
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+			t.Fatal("expected Cleanup to reject symlinked docs/features/demo directory")
+		}
+		if _, err := os.Stat(extSpec); err != nil {
+			t.Fatalf("expected external spec.md to remain untouched, got %v", err)
+		}
+		_ = os.Remove(demoDir)
+	}
+	if err := os.Rename(backupDir, demoDir); err != nil {
+		t.Fatal(err)
+	}
+
 	// With only the 5 known untracked artifacts remaining, Cleanup must succeed and remove them.
 	if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
 		t.Fatalf("Cleanup with 5 untracked artifacts failed: %v", err)
