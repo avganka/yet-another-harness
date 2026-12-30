@@ -731,7 +731,7 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 				}
 			}
 		}
-		if d != nil && d.Git != nil && d.Git.RecommendedPreset != "" && d.Git.RecommendedPreset != "trunk" && !hasBranches {
+		if d != nil && d.Git != nil && d.Git.RecommendedPreset != "" && !hasBranches {
 			tasks = append(tasks, "git.branches: обнаружен пресет "+d.Git.RecommendedPreset+" — предложи схему веток (yah install --git-flow "+d.Git.RecommendedPreset+" или yah info git) вместо плоского branch_template")
 		}
 		if d == nil || d.Git == nil || d.Git.CommitPreset == "" {

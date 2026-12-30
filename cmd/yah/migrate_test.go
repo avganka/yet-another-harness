@@ -443,3 +443,22 @@ func TestSimplifiedCLISurfaceAndNonInteractiveInstall(t *testing.T) {
 		t.Fatalf("info summary failed: %v", err)
 	}
 }
+
+func TestCmdSyncFlags(t *testing.T) {
+	ctx := context.Background()
+	if err := cmdSync(ctx, []string{"--help"}); err != nil {
+		t.Fatalf("sync --help failed: %v", err)
+	}
+	dir := t.TempDir()
+	if err := cmdInstall(ctx, []string{dir, "--no-commit", "--yes"}); err != nil {
+		t.Fatalf("install failed: %v", err)
+	}
+	for _, flags := range [][]string{
+		{dir, "-y", "--dry-run"},
+		{dir, "--yes", "--no-commit"},
+	} {
+		if err := cmdSync(ctx, flags); err != nil {
+			t.Fatalf("cmdSync %v failed: %v", flags, err)
+		}
+	}
+}

@@ -881,6 +881,7 @@ func writeMergedGateConfig(plan *Plan) (bool, error) {
 	if len(plan.RuntimeModels) > 0 {
 		raw["runtime_models"] = plan.RuntimeModels
 	}
+	raw["config_version"] = core.CurrentConfigVersion
 
 	encoded, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
