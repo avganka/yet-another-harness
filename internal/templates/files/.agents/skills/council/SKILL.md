@@ -39,7 +39,7 @@ description: "Независимый кросс-модельный консил�
    ```
 
 3. Переопределение участников при необходимости:
-   - По умолчанию `yah council` берёт `council.members` из `.yah.json`, а если секция не задана — автодетектит до 3 разных установленных CLI (`claude`, `codex`, `agy`, `opencode`) с линзами `critic`, `minimalist`, `architect`.
+   - По умолчанию `yah council` берёт `council.members` из конфига (проверить без чтения всего файла: `yah info config council.members`), а если секция не задана — автодетектит до 3 разных установленных CLI (`claude`, `codex`, `agy`, `opencode`) с линзами `critic`, `minimalist`, `architect`.
    - Можно задать явно: `yah council --members claude@critic,codex@minimalist,agy@architect ...`
    - По умолчанию вывод идёт в stdout (не мусорит в worktree и не триггерит `EditGuard`). При необходимости сохранения файла используй `--out <path>`.
 

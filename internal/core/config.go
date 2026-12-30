@@ -300,9 +300,11 @@ type GateConfig struct {
 	EmbeddedDocs      bool                         `json:"embedded_docs,omitempty"`
 	Packs             []string                     `json:"packs,omitempty"` // e.g. ["backend"], ["backend","frontend"], ["auto"], or [] to disable auto-detection
 	RoutineChecks     []string                     `json:"routine_checks,omitempty"`
-	TimeoutSeconds    int                          `json:"timeout_seconds,omitempty"`
-	PreviewCommand    string                       `json:"preview_command,omitempty"`
-	FreshBuilderOnFix string                       `json:"fresh_builder_on_fix,omitempty"` // "auto" | "always" | "never"
+	TimeoutSeconds      int                          `json:"timeout_seconds,omitempty"`
+	PreviewCommand      string                       `json:"preview_command,omitempty"`
+	PreviewURL          string                       `json:"preview_url,omitempty"`
+	PreviewReadyTimeout int                          `json:"preview_ready_timeout,omitempty"`
+	FreshBuilderOnFix   string                       `json:"fresh_builder_on_fix,omitempty"` // "auto" | "always" | "never"
 	FSObservation     string                       `json:"fs_observation,omitempty"`       // "workspace" | "always" | "off"
 	Runtime           string                       `json:"runtime,omitempty"`              // "auto" | "orca" | "opencode" | "codex" | "claude" | "manual"
 	RuntimeModels     map[string]string            `json:"runtime_models,omitempty"`       // optional per-role model override for CLI runtimes
@@ -830,10 +832,12 @@ func ValidRole(role string) bool {
 // DefaultGateConfig returns the default harness configuration.
 func DefaultGateConfig() GateConfig {
 	return GateConfig{
-		TimeoutSeconds:    120,
-		FreshBuilderOnFix: "auto",
-		FSObservation:     "workspace",
-		Runtime:           "auto",
+		TimeoutSeconds:      120,
+		PreviewURL:          "http://127.0.0.1:{port}",
+		PreviewReadyTimeout: 30,
+		FreshBuilderOnFix:   "auto",
+		FSObservation:       "workspace",
+		Runtime:             "auto",
 	}
 }
 
@@ -882,6 +886,12 @@ func LoadGateConfig(root string) (GateConfig, error) {
 		}
 		if cfg.TimeoutSeconds <= 0 {
 			cfg.TimeoutSeconds = 120
+		}
+		if strings.TrimSpace(cfg.PreviewURL) == "" {
+			cfg.PreviewURL = "http://127.0.0.1:{port}"
+		}
+		if cfg.PreviewReadyTimeout <= 0 {
+			cfg.PreviewReadyTimeout = 30
 		}
 		cfg.FreshBuilderOnFix = normalizePolicy(cfg.FreshBuilderOnFix, "auto", "auto", "always", "never")
 		cfg.FSObservation = normalizePolicy(cfg.FSObservation, "workspace", "workspace", "always", "off")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1938,7 +1939,7 @@ func cmdInfo(ctx context.Context, args []string) error {
   runtime [--runtime auto|orca|opencode|codex|claude|manual]   Активный рантайм и Capabilities
   models [--runtime auto|orca|opencode|codex|claude]           Доступные модели на машине
   git [--json]                                                 Роли и активные ветки
-  config                                                       Полная схема .yah.json и значения по умолчанию`
+  config [--schema] [--json] [ключ...]                         Выборочное чтение .yah.json или схемы`
 	if len(args) > 0 {
 		switch args[0] {
 		case "runtime":
@@ -1948,17 +1949,7 @@ func cmdInfo(ctx context.Context, args []string) error {
 		case "git":
 			return infoGit(ctx, args[1:])
 		case "config":
-			if hasHelpFlag(args[1:]) {
-				fmt.Println("Использование: yah info config — полная схема .yah.json и значения по умолчанию")
-				return nil
-			}
-			if len(args) > 1 {
-				return fmt.Errorf("Неизвестный параметр info config: %s", args[1])
-			}
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetEscapeHTML(false)
-			enc.SetIndent("", "  ")
-			return enc.Encode(core.ConfigSchema())
+			return cmdInfoConfig(ctx, args[1:])
 		}
 	}
 	if hasHelpFlag(args) {
@@ -1996,6 +1987,143 @@ func resolveInfoRoot(ctx context.Context) (string, core.GateConfig) {
 	}
 	cfg, _ := core.LoadGateConfig(root)
 	return root, cfg
+}
+
+func cmdInfoConfig(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println(`Использование: yah info config [--schema] [--json] [ключ...]
+
+Без аргументов и флагов выводит полную JSON-схему .yah.json с отступами.
+С ключами выводит только запрошенные эффективные значения конфигурации:
+  yah info config <ключ...> [--json]
+  yah info config --schema [ключ...]`)
+		return nil
+	}
+	var schemaMode, jsonMode bool
+	var keys []string
+	for _, arg := range args {
+		switch arg {
+		case "--schema":
+			schemaMode = true
+		case "--json":
+			jsonMode = true
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("Неизвестный параметр info config: %s", arg)
+			}
+			keys = append(keys, arg)
+		}
+	}
+
+	if schemaMode {
+		res, err := core.QueryConfigSchema(keys...)
+		if err != nil {
+			return err
+		}
+		return encodeCompactJSON(os.Stdout, res)
+	}
+
+	if len(keys) == 0 {
+		if jsonMode {
+			return errors.New("Для --json укажите хотя бы один ключ или --schema")
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(core.ConfigSchema())
+	}
+
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		root, _ = os.Getwd()
+	}
+	cfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return err
+	}
+
+	type configItem struct {
+		key string
+		val any
+		set bool
+	}
+	items := make([]configItem, 0, len(keys))
+	for _, k := range keys {
+		val, set, err := core.QueryConfig(cfg, k)
+		if err != nil {
+			return err
+		}
+		items = append(items, configItem{key: k, val: val, set: set})
+	}
+
+	if jsonMode {
+		out := make(map[string]any, len(items))
+		for _, it := range items {
+			out[it.key] = it.val
+		}
+		return encodeCompactJSON(os.Stdout, out)
+	}
+
+	if len(items) == 1 {
+		it := items[0]
+		if !it.set {
+			return nil
+		}
+		if isConfigScalar(it.val) {
+			_, err := fmt.Fprintln(os.Stdout, it.val)
+			return err
+		}
+		return encodeCompactJSON(os.Stdout, it.val)
+	}
+
+	for _, it := range items {
+		if !it.set {
+			fmt.Fprintf(os.Stdout, "%s=\n", it.key)
+			continue
+		}
+		formatted, err := formatMultiConfigVal(it.val)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stdout, "%s=%s\n", it.key, formatted)
+	}
+	return nil
+}
+
+func isConfigScalar(v any) bool {
+	switch v.(type) {
+	case string, bool, int, int64, float64:
+		return true
+	default:
+		return false
+	}
+}
+
+func formatMultiConfigVal(v any) (string, error) {
+	if s, ok := v.(string); ok {
+		if !strings.ContainsAny(s, "\r\n") {
+			return s, nil
+		}
+		return marshalCompactJSONString(s)
+	}
+	if isConfigScalar(v) {
+		return fmt.Sprint(v), nil
+	}
+	return marshalCompactJSONString(v)
+}
+
+func encodeCompactJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func marshalCompactJSONString(v any) (string, error) {
+	var buf bytes.Buffer
+	if err := encodeCompactJSON(&buf, v); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 func resolveInfoRuntimeContext(ctx context.Context, args []string) (root, runtimeFlag string, cfg core.GateConfig, err error) {

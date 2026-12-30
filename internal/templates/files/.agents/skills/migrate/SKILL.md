@@ -44,7 +44,7 @@ description: "Перенос старого Python/Orca workflow или собс
 
 ### Справочник допустимых значений `.yah.json` (`yah info config`)
 
-Всегда сверяй точные имена enum-значений (дефисы, а не подчёркивания; актуальная JSON-схема доступна через `yah info config`):
+Всегда сверяй точные имена enum-значений (дефисы, а не подчёркивания; нужную секцию или поле схемы можно получить компактно через `yah info config --schema [ключ...]`, полную схему — через `yah info config`):
 - `runtime`: `"auto"` | `"orca"` | `"opencode"` | `"codex"` | `"claude"` | `"manual"`
 - `packs`: `["auto"]` | `[]` | список из `"android"`, `"backend"`, `"devops"`, `"frontend"`, `"ios"` и/или имён своих паков в `docs/agent-workflow/packs/<name>.md`
 - `fresh_builder_on_fix`: `"auto"` | `"always"` | `"never"`
