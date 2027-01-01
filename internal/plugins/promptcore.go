@@ -68,7 +68,8 @@ func (p *PromptCorePlugin) addStaticInstructions(_ context.Context, hctx *core.C
 		return nil
 	}
 	var b strings.Builder
-	b.WriteString("Ты уже в целевом чате. Не запускай повторно скиллы ролей Orca. Учитывай правила проекта. Перед работой заново сверь актуальность файлов.\n")
+	b.WriteString(fmt.Sprintf("<!-- yah:worker role=%s -->\n", ev.Role))
+	b.WriteString("Ты уже в целевом чате. Не запускай повторно скиллы ролей Orca. Игнорируй оркестраторскую секцию AGENTS.md (роль Оркестратора, `yah doc orchestrator` и запреты на правку кода на основной ветке); следуй инструкциям своей роли ниже и проектным правилам вне блока `<!-- yah:start -->`..`<!-- yah:end -->`. Перед работой заново сверь актуальность файлов.\n")
 	if ev.Role == "planner" {
 		b.WriteString("Координируй роли через команды FLOW / ASK / CONFIRM из динамического блока ниже.\n")
 	} else if ev.Role != "researcher" {

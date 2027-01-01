@@ -79,6 +79,9 @@ func TestPromptCacheStaticPrefixIdenticalAcrossFeatures(t *testing.T) {
 		if strings.Contains(static1, "csv-export") || strings.Contains(static1, "dark-mode") {
 			t.Fatalf("%s static prefix must not leak feature slug", roleName)
 		}
+		if !strings.Contains(static1, "<!-- yah:worker role="+roleName+" -->") {
+			t.Fatalf("%s static prefix missing worker marker <!-- yah:worker role=%s -->", roleName, roleName)
+		}
 		if !strings.Contains(static1, "# UI Design Skill") {
 			t.Fatalf("%s static prefix should include ui-design/SKILL.md for frontend repo", roleName)
 		}
@@ -411,5 +414,57 @@ func TestFreshContextRecoveryPointer(t *testing.T) {
 	}
 	if !strings.Contains(noGitD, "docs/features/demo/spec.md") {
 		t.Fatalf("expected feature artifacts even without Git:\n%s", noGitD)
+	}
+}
+
+func TestWorkspaceContextDownwardDiscoveryRuleCompactAndFull(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+	base := t.TempDir()
+	wsDir, _ := initRepo(t, filepath.Join(base, "ws"), map[string]string{
+		"README.md": "ws\n",
+	})
+	seedWorkflowDocs(t, wsDir)
+	apiDir, _ := initRepo(t, filepath.Join(base, "api"), map[string]string{
+		"AGENTS.md": "# Local API rules\n",
+	})
+	if err := os.WriteFile(filepath.Join(wsDir, "workspace.json"), []byte(`{"version":1,"repos_dir":"repos","repos":{"api":{"path":"repos/api","main_path":"`+filepath.ToSlash(apiDir)+`","default_branch":"main"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mode := range []string{"compact", "full"} {
+		cfg := `{
+  "workspace": {"prompt_mode": "` + mode + `"}
+}`
+		if err := os.WriteFile(filepath.Join(wsDir, ".yah.json"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Ensure prompt_mode is read from workspace.json too:
+		wsJSON := `{"version":1,"repos_dir":"repos","prompt_mode":"` + mode + `","repos":{"api":{"path":"repos/api","main_path":"` + filepath.ToSlash(apiDir) + `","default_branch":"main"}}}`
+		if err := os.WriteFile(filepath.Join(wsDir, "workspace.json"), []byte(wsJSON), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hctx := core.NewContext(wsDir, git, nil, core.NewSingleRepoScope(wsDir, "main"), nil, core.DefaultGateConfig())
+		if err := hctx.Register(NewPromptCorePlugin(nil), NewWorkspaceContextPlugin()); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []string{"planner", "researcher", "builder", "reviewer"} {
+			ev := &core.PromptEvent{
+				Role:   r,
+				Slug:   "demo",
+				Branch: "feature/demo",
+				Root:   wsDir,
+				State:  &core.FlowState{Repos: map[string]core.RepoState{"api": {Base: "abc", Branch: "feature/demo", DefaultBranch: "main"}}},
+				Task:   "Task",
+			}
+			static, dyn, _, err := role.AssemblePrompt(ctx, hctx, ev, false)
+			if err != nil {
+				t.Fatalf("mode=%s role=%s: %v", mode, r, err)
+			}
+			combined := static + "\n" + dyn
+			if !strings.Contains(combined, "downward-discovery") || !strings.Contains(combined, "read-only") {
+				t.Fatalf("mode=%s role=%s missing downward-discovery priority rule:\n%s", mode, r, combined)
+			}
+		}
 	}
 }

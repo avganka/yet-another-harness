@@ -51,6 +51,8 @@ type BaseLayerResult struct {
 	RootTouched      []string
 	HadUpdates       bool
 	AgentsResult     agentsSyncResult
+	ManagedHints     []string
+	ManagedWarnings  []string
 }
 
 // ApplyBaseLayer applies templates (or embedded AGENTS.md), updates the managed AGENTS.md block,
@@ -108,16 +110,26 @@ func ApplyBaseLayer(ctx context.Context, git core.GitRunner, opts BaseLayerOptio
 		res.HadUpdates = planUpdates
 	}
 
-	agRes, err := SyncAgentsManagedBlock(absTarget, opts.DryRun)
-	if err != nil {
-		return res, err
-	}
-	res.AgentsResult = agRes
-	if agRes.Touched {
-		if !slices.Contains(res.RootTouched, "AGENTS.md") {
-			res.RootTouched = append(res.RootTouched, "AGENTS.md")
+	for _, managedFile := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
+		mRes, err := syncManagedInstructionFile(absTarget, managedFile, opts.DryRun)
+		if err != nil {
+			return res, err
 		}
-		fmt.Fprintln(stdout, "Обновить — AGENTS.md (управляемый блок)")
+		if managedFile == "AGENTS.md" {
+			res.AgentsResult = mRes
+		}
+		if mRes.Hint != "" {
+			res.ManagedHints = append(res.ManagedHints, mRes.Hint)
+		}
+		if mRes.Warning != "" {
+			res.ManagedWarnings = append(res.ManagedWarnings, mRes.Warning)
+		}
+		if mRes.Touched {
+			if !slices.Contains(res.RootTouched, managedFile) {
+				res.RootTouched = append(res.RootTouched, managedFile)
+			}
+			fmt.Fprintf(stdout, "Обновить — %s (управляемый блок)\n", managedFile)
+		}
 	}
 
 	if opts.InitWorkspace {
@@ -284,15 +296,21 @@ func SyncWithReport(ctx context.Context, git core.GitRunner, opts SyncOptions) (
 		DryRun:           opts.DryRun,
 		Yes:              opts.Yes,
 	}
-	if baseRes.AgentsResult.Hint != "" {
-		rep.Hints = append(rep.Hints, baseRes.AgentsResult.Hint)
-	}
-	if baseRes.AgentsResult.Warning != "" {
-		rep.Warnings = append(rep.Warnings, baseRes.AgentsResult.Warning)
-	}
+	rep.Hints = append(rep.Hints, baseRes.ManagedHints...)
+	rep.Warnings = append(rep.Warnings, baseRes.ManagedWarnings...)
 	if !isSelfHost(absTarget) {
-		if cbStatus, cbErr := InspectClaudeBridge(absTarget); cbErr == nil && cbStatus == ClaudeBridgeShadowing {
+		if cbStatus, cbErr := InspectClaudeBridge(absTarget); cbErr == nil && cbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(absTarget, "CLAUDE.md") {
 			rep.Warnings = append(rep.Warnings, "Предупреждение: CLAUDE.md в корне проекта не содержит @AGENTS.md и затеняет инструкции YAH для Claude Code — добавь @AGENTS.md или подключи мост через `yah install`.")
+		}
+		if gbStatus, gbErr := InspectGeminiBridge(absTarget); gbErr == nil && gbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(absTarget, "GEMINI.md") {
+			rep.Warnings = append(rep.Warnings, "Предупреждение: GEMINI.md в корне проекта не содержит @AGENTS.md и затеняет инструкции YAH для Gemini — добавь @AGENTS.md или оберни управляемый блок маркерами <!-- yah:start --> / <!-- yah:end -->.")
+		}
+	}
+	if wsMode && !isSelfHost(absTarget) {
+		if cfg, cerr := workspace.LoadConfig(ctx, git, absTarget); cerr == nil {
+			if idx, ierr := workspace.LoadOrBuildIndex(ctx, git, absTarget, cfg); ierr == nil {
+				rep.Warnings = append(rep.Warnings, formatNestedInstructionWarnings(workspace.AuditWorkspaceInstructions(absTarget, cfg, idx))...)
+			}
 		}
 	}
 
@@ -418,11 +436,11 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	}
 
 	if !opts.DryRun && !opts.SkipHints {
-		if baseRes.AgentsResult.Warning != "" {
-			fmt.Fprintln(stdout, baseRes.AgentsResult.Warning)
+		for _, w := range baseRes.ManagedWarnings {
+			fmt.Fprintln(stdout, w)
 		}
-		if baseRes.AgentsResult.Hint != "" {
-			fmt.Fprintln(stdout, "Подсказка:", baseRes.AgentsResult.Hint)
+		for _, h := range baseRes.ManagedHints {
+			fmt.Fprintln(stdout, "Подсказка:", h)
 		}
 		PrintOptionalHints(ctx, git, absTarget, wsMode, wsExisted, stdout)
 	}
@@ -715,8 +733,11 @@ func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, 
 			hints = append(hints, fmt.Sprintf("Найдены локальные файлы (%s), но отсутствует .worktreeinclude — создай его через `yah install` (пункт 2 → .worktreeinclude), чтобы они копировались в worktree.", strings.Join(wtHints, ", ")))
 		}
 	}
-	if cbStatus, err := InspectClaudeBridge(target); err == nil && cbStatus == ClaudeBridgeShadowing {
+	if cbStatus, err := InspectClaudeBridge(target); err == nil && cbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(target, "CLAUDE.md") {
 		hints = append(hints, "CLAUDE.md не содержит @AGENTS.md и затеняет AGENTS.md для Claude Code — добавь @AGENTS.md или подключи мост через `yah install` (пункт 2 → Мост CLAUDE.md → @AGENTS.md).")
+	}
+	if gbStatus, err := InspectGeminiBridge(target); err == nil && gbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(target, "GEMINI.md") {
+		hints = append(hints, "GEMINI.md не содержит @AGENTS.md и затеняет AGENTS.md для Gemini — добавь @AGENTS.md или оберни управляемый блок маркерами <!-- yah:start --> / <!-- yah:end -->.")
 	}
 	hints = append(hints, extraHints...)
 	if len(hints) > 0 {

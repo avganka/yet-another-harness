@@ -431,3 +431,88 @@ func TestServiceTaskTargets(t *testing.T) {
 		t.Fatal("expected mismatched --target web=main for into=release to fail")
 	}
 }
+
+func TestAuditWorkspaceNestedInstructions(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+	base := t.TempDir()
+	ws := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{
+		"README.md": "workspace\n",
+	})
+	if _, _, _, err := InitWorkspaceFile(ws, false); err != nil {
+		t.Fatal(err)
+	}
+
+	apiAgents := "<!-- yah:start -->\n# Orchestrator\n<!-- yah:end -->\n"
+	apiDir := createGitRepo(t, filepath.Join(base, "api"), "main", map[string]string{
+		"AGENTS.md": apiAgents,
+	})
+
+	webClaude := "# Web UI Standards\nUse strict TypeScript.\n"
+	webDir := createGitRepo(t, filepath.Join(base, "web"), "main", map[string]string{
+		"CLAUDE.md": webClaude,
+	})
+
+	if _, err := AddRepo(ctx, git, ws, apiDir, AddRepoOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddRepo(ctx, git, ws, webDir, AddRepoOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-service workspace subdir with orchestrator conflict, plus ignored service dirs.
+	toolsDir := filepath.Join(ws, "tools", "helper")
+	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolsDir, "GEMINI.md"), []byte("Follow role-orchestrator.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, ignored := range []string{"docs/sub", "node_modules/pkg", ".hidden/sub"} {
+		p := filepath.Join(ws, filepath.FromSlash(ignored))
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "AGENTS.md"), []byte("yah doc orchestrator\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	syncRes, err := SyncWorkspace(ctx, git, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(ctx, git, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := LoadOrBuildIndex(ctx, git, ws, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx.Version != 3 {
+		t.Fatalf("expected indexVersion=3, got %d", idx.Version)
+	}
+	if len(idx.Repos["api"].InstructionFiles) != 1 || !idx.Repos["api"].InstructionFiles[0].Conflict {
+		t.Fatalf("expected conflict instruction finding for api, got %+v", idx.Repos["api"].InstructionFiles)
+	}
+	if len(idx.Repos["web"].InstructionFiles) != 1 || idx.Repos["web"].InstructionFiles[0].Conflict {
+		t.Fatalf("expected non-conflict local instruction finding for web, got %+v", idx.Repos["web"].InstructionFiles)
+	}
+
+	findings, ok := syncRes["nested_instructions"].([]NestedInstructionFinding)
+	if !ok || len(findings) != 3 {
+		t.Fatalf("expected 3 nested instruction findings (api, web, tools/helper/GEMINI.md), got %#v", syncRes["nested_instructions"])
+	}
+	if conflicts, _ := syncRes["instruction_conflicts"].(int); conflicts != 2 {
+		t.Fatalf("expected 2 instruction conflicts, got %#v", syncRes["instruction_conflicts"])
+	}
+
+	// Service files must not be modified.
+	if got, _ := os.ReadFile(filepath.Join(apiDir, "AGENTS.md")); string(got) != apiAgents {
+		t.Fatalf("api AGENTS.md was modified")
+	}
+	if got, _ := os.ReadFile(filepath.Join(webDir, "CLAUDE.md")); string(got) != webClaude {
+		t.Fatalf("web CLAUDE.md was modified")
+	}
+}
