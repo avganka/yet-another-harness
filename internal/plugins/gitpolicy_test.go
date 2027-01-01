@@ -304,3 +304,238 @@ func (m *mockScope) IsWorkspace() bool { return m.isWS }
 func (m *mockScope) Targets(_ *core.FlowState, _ map[string]string, _, _ string) []core.RepoTarget {
 	return nil
 }
+
+func TestGitlinkBlockedWithoutGitPolicyAndAllowedWithGitmodules(t *testing.T) {
+	ctx := context.Background()
+	dir, git, base := initPolicyRepo(t, "feature/gitlink")
+
+	// Create nested git repo and commit as gitlink (160000) without .gitmodules.
+	sub := filepath.Join(dir, "vendor-sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, sub, "init"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, sub, "config", "user.email", "t@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, sub, "config", "user.name", "T"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "f.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, sub, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, sub, "commit", "-m", "sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", "vendor-sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "accidental gitlink"); err != nil {
+		t.Fatal(err)
+	}
+	badEnd, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hctx := core.NewContext(dir, git, nil, core.NewSingleRepoScope(dir, "main"), nil, core.GateConfig{})
+	if err := plugins.NewGitPolicyPlugin().Apply(hctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", BaseSHA: base, EndSHA: badEnd,
+		State: &core.FlowState{Stage: "building"},
+	}); err == nil || !strings.Contains(err.Error(), "vendor-sub") {
+		t.Fatalf("expected GitPolicyPlugin to block accidental gitlink even without git section, got: %v", err)
+	}
+	if err := plugins.CheckGitPolicy(ctx, git, dir, base, badEnd); err == nil || !strings.Contains(err.Error(), "vendor-sub") {
+		t.Fatalf("expected CheckGitPolicy to block accidental gitlink even without git section, got: %v", err)
+	}
+
+	// Declare vendor-sub in .gitmodules -> allowed.
+	if err := os.WriteFile(filepath.Join(dir, ".gitmodules"), []byte("[submodule \"vendor-sub\"]\n\tpath = vendor-sub\n\turl = https://example.com/v.git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", ".gitmodules"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "declare submodule"); err != nil {
+		t.Fatal(err)
+	}
+	goodEnd, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", BaseSHA: base, EndSHA: goodEnd,
+		State: &core.FlowState{Stage: "building"},
+	}); err != nil {
+		t.Fatalf("expected declared submodule to pass ValidateDone, got: %v", err)
+	}
+	if err := plugins.CheckGitPolicy(ctx, git, dir, base, goodEnd); err != nil {
+		t.Fatalf("expected declared submodule to pass CheckGitPolicy, got: %v", err)
+	}
+
+	// Deleting gitlink (badEnd -> deletedEnd) is also allowed.
+	if _, err := git.Run(ctx, dir, "rm", "--cached", "vendor-sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "remove gitlink"); err != nil {
+		t.Fatal(err)
+	}
+	deletedEnd, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plugins.CheckGitPolicy(ctx, git, dir, badEnd, deletedEnd); err != nil {
+		t.Fatalf("expected gitlink deletion to pass CheckGitPolicy, got: %v", err)
+	}
+}
+
+func TestBaseOverlapWarningAndOptOut(t *testing.T) {
+	ctx := context.Background()
+	dir, git, base := initPolicyRepo(t, "feature/overlap")
+
+	// Add 6 overlapping files + docs/features/demo/spec.md on feature branch.
+	commitOnCurrent := func(files map[string]string, msg string) string {
+		for rel, body := range files {
+			full := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := git.Run(ctx, dir, "add", "."); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, dir, "commit", "-m", msg); err != nil {
+			t.Fatal(err)
+		}
+		sha, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha
+	}
+
+	// Switch to develop (initPolicyRepo creates develop as initial branch) and make a new commit
+	// touching only docs/features/demo/spec.md first? No, let's check: initPolicyRepo created develop,
+	// then checked out feature/overlap. Let's touch 6 files + docs/features/demo/spec.md on feature/overlap.
+	featFiles := map[string]string{
+		"a.go":                         "package a\n",
+		"b.go":                         "package b\n",
+		"c.go":                         "package c\n",
+		"d.go":                         "package d\n",
+		"e.go":                         "package e\n",
+		"f.go":                         "package f\n",
+		"docs/features/demo/spec.md":   "feature spec\n",
+	}
+	featEnd := commitOnCurrent(featFiles, "feature changes")
+
+	// Before develop has any new commits: no overlap warning.
+	hctx := core.NewContext(dir, git, nil, core.NewSingleRepoScope(dir, "develop"), nil, core.GateConfig{})
+	if err := plugins.NewGitPolicyPlugin().Apply(hctx); err != nil {
+		t.Fatal(err)
+	}
+	stateClean := &core.FlowState{Stage: "building", TargetBranch: "develop", Rev: base, End: featEnd}
+	evClean := &core.TransitionEvent{
+		Slug: "demo", Action: "done", FromStage: "building", NextStage: "ready",
+		BaseSHA: base, EndSHA: featEnd, State: stateClean,
+	}
+	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, evClean); err != nil {
+		t.Fatal(err)
+	}
+	if len(evClean.Warnings) != 0 || len(stateClean.BaseOverlapWarnings) != 0 {
+		t.Fatalf("expected no overlap warnings when develop has no new commits, got warnings=%v state=%v", evClean.Warnings, stateClean.BaseOverlapWarnings)
+	}
+
+	// Advance develop with overlapping commits on the same 6 files + docs/features/demo/spec.md.
+	if _, err := git.Run(ctx, dir, "checkout", "develop"); err != nil {
+		t.Fatal(err)
+	}
+	commitOnCurrent(featFiles, "develop changes")
+	if _, err := git.Run(ctx, dir, "checkout", "feature/overlap"); err != nil {
+		t.Fatal(err)
+	}
+
+	// OnValidateDone(22) warns without blocking, caps at 5 files + "... и ещё 1", excludes docs/features/demo/**.
+	stateWarn := &core.FlowState{Stage: "building", TargetBranch: "develop", Rev: base, End: featEnd}
+	evWarn := &core.TransitionEvent{
+		Slug: "demo", Action: "done", FromStage: "building", NextStage: "ready",
+		BaseSHA: base, EndSHA: featEnd, State: stateWarn,
+	}
+	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, evWarn); err != nil {
+		t.Fatalf("overlap check must not block ValidateDone: %v", err)
+	}
+	if len(evWarn.Warnings) == 0 || len(stateWarn.BaseOverlapWarnings) == 0 {
+		t.Fatal("expected overlap warning on ValidateDone")
+	}
+	joined := strings.Join(stateWarn.BaseOverlapWarnings, "\n")
+	if strings.Contains(joined, "docs/features/demo/spec.md") {
+		t.Fatalf("expected docs/features/demo/** to be excluded from overlap, got: %s", joined)
+	}
+	if !strings.Contains(joined, "… и ещё 1") {
+		t.Fatalf("expected 6 overlapping files to be capped at 5 + '… и ещё 1', got: %s", joined)
+	}
+
+	// PromptDynamic injects git-base-overlap for builder and reviewer without changing PromptStatic.
+	for _, role := range []string{"builder", "reviewer"} {
+		peClean := &core.PromptEvent{Role: role, Slug: "demo", Root: dir, Branch: "feature/overlap", State: stateClean}
+		peWarn := &core.PromptEvent{Role: role, Slug: "demo", Root: dir, Branch: "feature/overlap", State: stateWarn}
+		_ = hctx.Hooks.EmitPromptStatic(ctx, hctx, peClean)
+		_ = hctx.Hooks.EmitPromptStatic(ctx, hctx, peWarn)
+		if len(peClean.StaticSections) != len(peWarn.StaticSections) {
+			t.Fatalf("PromptStatic changed for %s", role)
+		}
+		_ = hctx.Hooks.EmitPromptDynamic(ctx, hctx, peWarn)
+		found := false
+		for _, s := range peWarn.DynamicSections {
+			if s.ID == "git-base-overlap" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected git-base-overlap in PromptDynamic for %s", role)
+		}
+	}
+
+	// OnPrepareDispatch(15) for fix/approve/recheck also checks overlap.
+	for _, act := range []string{"fix", "approve", "recheck"} {
+		st := &core.FlowState{Stage: "ready", TargetBranch: "develop", Rev: base, End: featEnd}
+		evDisp := &core.TransitionEvent{Slug: "demo", Action: act, Role: "reviewer", State: st}
+		if err := hctx.Hooks.EmitPrepareDispatch(ctx, hctx, evDisp); err != nil {
+			t.Fatal(err)
+		}
+		if len(evDisp.Warnings) == 0 || len(st.BaseOverlapWarnings) == 0 {
+			t.Fatalf("expected overlap warning on PrepareDispatch action=%s", act)
+		}
+	}
+
+	// Opt-out via git.warn_base_overlap: false.
+	f := false
+	cfgNoWarn := core.GateConfig{Git: &core.GitConfig{WarnBaseOverlap: &f}}
+	hNoWarn := core.NewContext(dir, git, nil, core.NewSingleRepoScope(dir, "develop"), nil, cfgNoWarn)
+	_ = plugins.NewGitPolicyPlugin().Apply(hNoWarn)
+	stOptOut := &core.FlowState{Stage: "building", TargetBranch: "develop", Rev: base, End: featEnd}
+	evOptOut := &core.TransitionEvent{Slug: "demo", Action: "done", FromStage: "building", BaseSHA: base, EndSHA: featEnd, State: stOptOut}
+	_ = hNoWarn.Hooks.EmitValidateDone(ctx, hNoWarn, evOptOut)
+	if len(evOptOut.Warnings) != 0 || len(stOptOut.BaseOverlapWarnings) != 0 {
+		t.Fatalf("expected git.warn_base_overlap=false to suppress warnings, got %v", evOptOut.Warnings)
+	}
+
+	// Opt-out via YAH_NO_OVERLAP_WARN=1.
+	t.Setenv("YAH_NO_OVERLAP_WARN", "1")
+	stEnvOut := &core.FlowState{Stage: "building", TargetBranch: "develop", Rev: base, End: featEnd}
+	evEnvOut := &core.TransitionEvent{Slug: "demo", Action: "done", FromStage: "building", BaseSHA: base, EndSHA: featEnd, State: stEnvOut}
+	_ = hctx.Hooks.EmitValidateDone(ctx, hctx, evEnvOut)
+	if len(evEnvOut.Warnings) != 0 || len(stEnvOut.BaseOverlapWarnings) != 0 {
+		t.Fatalf("expected YAH_NO_OVERLAP_WARN=1 to suppress warnings, got %v", evEnvOut.Warnings)
+	}
+}

@@ -906,6 +906,7 @@ func handleDispatch(
 		state.ManualEdits = nil
 		state.RepeatedRejection = false
 		state.DiffIntegrityFlags = nil
+		state.BaseOverlapWarnings = nil
 		state.YahConfigChanged = false
 		state.RoutineChecksPassedEnd = ""
 		state.RoutineChecksConfigured = false

@@ -45,6 +45,7 @@ type GitConfig struct {
 	PushPolicy             string    `json:"push_policy,omitempty"`              // "deny" (default) | "feature-only" | "allow"
 	Remote                 string    `json:"remote,omitempty"`                   // default "origin"
 	FetchBeforeBranch      *bool     `json:"fetch_before_branch,omitempty"`      // run git fetch before creating worktree
+	WarnBaseOverlap        *bool     `json:"warn_base_overlap,omitempty"`        // warn when target branch has overlapping edits (default true)
 	FinishMode             string    `json:"finish_mode,omitempty"`              // "local-merge" (default) | "pr" | "manual"
 	MergeStrategy          string    `json:"merge_strategy,omitempty"`           // "no-ff" (default) | "ff-only" | "squash"
 	MergeMessageTemplate   string    `json:"merge_message_template,omitempty"`   // default "Merge {slug} into {default_branch}"
@@ -583,7 +584,8 @@ func MergeGitConfig(base, override *GitConfig) GitConfig {
 	return merged.Normalized()
 }
 
-func (g GitConfig) FetchEnabled() bool { return g.FetchBeforeBranch == nil || *g.FetchBeforeBranch }
+func (g GitConfig) FetchEnabled() bool           { return g.FetchBeforeBranch == nil || *g.FetchBeforeBranch }
+func (g GitConfig) WarnBaseOverlapEnabled() bool { return g.WarnBaseOverlap == nil || *g.WarnBaseOverlap }
 
 // Validate validates GitConfig enum values, remote name, and regex patterns.
 func (g GitConfig) Validate() error {
@@ -904,6 +906,11 @@ func ConfigSchema() map[string]any {
 				"fetch_before_branch": map[string]any{
 					"type":    "bool",
 					"default": true,
+				},
+				"warn_base_overlap": map[string]any{
+					"type":        "bool",
+					"default":     true,
+					"description": "Предупреждать о пересечении изменённых файлов с новыми коммитами в базовой/целевой ветке (локально, без git fetch).",
 				},
 				"branches": map[string]any{"type": "map[string]object", "description": "Ключ = --type. branch по умолчанию равен ключу. Задача: into, branch с {slug} и необязательным {ticket}, default, backport[], branch_pattern. Проект: имя или glob (* ?), from, merge_to[], tags. protected по умолчанию true для проекта, false для задачи. push: allow или deny."},
 				"branch_template": map[string]any{

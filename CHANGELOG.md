@@ -7,6 +7,14 @@
 
 ### Добавлено
 
+- **Anti-gaming / Config Loosening Guard (`internal/plugins/diffintegrity.go`, `cmd/yah/main.go`):**
+  - В `DiffIntegrityPlugin` на `OnValidateDone(15)` (до `ProjectGatesPlugin(30)`) добавлена блокирующая проверка несанкционированных изменений policy-секций YAH-конфигов (`.yah.json`, `docs/agent-workflow/config.json`: `routine_checks`, `timeout_seconds`, `hooks`, `git`, `auto`, удаление или невалидный JSON), git-хуков (`.husky/**`, `.githooks/**`, `.pre-commit-config.*`, `lefthook*`) и конфигов линтеров/форматтеров/тайпчекеров/тестов в single-repo и multi-repo.
+  - Внутри `FLOW` разрешение задаётся только через опциональное поле `- Разрешённые изменения конфигов — <пути/глобы>` в согласованной `spec.md` (с поддержкой `repo:pattern` и игнорированием `*`/`**`), без обхода через env или git-trailer.
+  - В standalone `yah gates check` подключён `plugins.CheckConfigGuard` с поддержкой `YAH_ALLOW_CONFIG_CHANGE=1` и git-trailer `Yah-Allow-Config: <причина>`.
+- **Git-гигиена (`internal/guardrails/guardrails.go`, `internal/plugins/gitpolicy.go`, `internal/core`, `internal/flow`):**
+  - В `pre-commit` хуке добавлены отказ на частично проиндексированных файлах (`YAH_ALLOW_PARTIAL_STAGE=1`) и запрет случайных `gitlink` (`160000`), не объявленных в `.gitmodules` (`YAH_ALLOW_GITLINK=1`); проверка `gitlink` также добавлена в `GitPolicyPlugin` (`OnValidateDone(22)`) и `plugins.CheckGitPolicy` (работает и без секции `"git"` в `.yah.json`).
+  - Добавлено локальное (без `git fetch`) неблокирующее предупреждение о пересечении изменённых файлов с новыми коммитами в базовой/целевой ветке (`FlowState.BaseOverlapWarnings`, `ev.Warnings`, секция `git-base-overlap` в `PromptDynamic` для `builder` и `reviewer`, настройка `git.warn_base_overlap` по умолчанию `true` и opt-out `YAH_NO_OVERLAP_WARN=1`).
+
 - **Детектор code/test slop на `go/ast` с динамическим base-commit ratchet и защита от нулевых прогонов тестов (`non-zero tests ran`):**
   - В `internal/slop` добавлен детерминированный `go/ast`-сканер (`ScanGoFiles`, `BuiltinCodeCategories`) для 5 категорий (`mock-only-tests`, `skipped-tests`, `duplicate-test-bodies`, `identical-functions`, `forwarding-functions`) в консервативном low-FP профиле (0 внешних зависимостей) и динамический ratchet `CheckCodeRatchet` через `core.GitRunner` с чтением `.yah/slop.json` из базового коммита и блокировкой отключения уже включённых правил.
   - В CLI добавлен режим `yah gates slop --code [--base <ref>] [--rules <path> | --no-project-rules] [paths...]` и поддержка 5 code-категорий в `yah gates slop learn --disable/--enable`.

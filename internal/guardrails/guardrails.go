@@ -171,6 +171,63 @@ if [[ "${YAH_ALLOW_REVIEW_COMMIT:-0}" != "1" ]]; then
         fi
     fi
 fi
+
+if [[ "${YAH_ALLOW_PARTIAL_STAGE:-0}" != "1" ]]; then
+    partial_files=()
+    while IFS= read -r -d '' entry; do
+        [[ ${#entry} -ge 4 ]] || continue
+        x="${entry:0:1}"
+        y="${entry:1:1}"
+        p="${entry:3}"
+        if [[ "$x" =~ [MARC] && "$y" =~ [MD] ]]; then
+            partial_files+=("$p")
+        fi
+        if [[ "$x" == "R" || "$x" == "C" ]]; then
+            IFS= read -r -d '' _ || true
+        fi
+    done < <(git status --porcelain -uno -z 2>/dev/null || true)
+    if [[ ${#partial_files[@]} -gt 0 ]]; then
+        echo "yah guardrail: обнаружены частично проиндексированные файлы (одновременные staged и unstaged правки):" >&2
+        for pf in "${partial_files[@]}"; do
+            echo "  - $pf" >&2
+        done
+        echo "Зафиксируй изменения целиком (git add / git commit -a) или задай YAH_ALLOW_PARTIAL_STAGE=1." >&2
+        exit 1
+    fi
+fi
+
+if [[ "${YAH_ALLOW_GITLINK:-0}" != "1" ]]; then
+    bad_gitlinks=()
+    sub_paths=$'\n'
+    if [[ -f "$top_dir/.gitmodules" ]]; then
+        while IFS= read -r -d '' cfg_entry; do
+            sub_p="${cfg_entry#*$'\n'}"
+            sub_p="${sub_p#./}"
+            sub_p="${sub_p%%/}"
+            [[ -n "$sub_p" ]] && sub_paths+="$sub_p"$'\n'
+        done < <(git config -f "$top_dir/.gitmodules" --get-regexp -z '^submodule\..*\.path$' 2>/dev/null || true)
+    fi
+    while IFS= read -r -d '' meta; do
+        IFS= read -r -d '' gpath || break
+        [[ "$meta" == :* ]] || continue
+        read -r _oldm newm _olds _news gst <<< "${meta#:}"
+        if [[ "$newm" == "160000" && "$gst" != D* ]]; then
+            norm_p="${gpath#./}"
+            norm_p="${norm_p%%/}"
+            if [[ "$sub_paths" != *$'\n'"$norm_p"$'\n'* ]]; then
+                bad_gitlinks+=("$gpath")
+            fi
+        fi
+    done < <(git diff --cached --raw --no-renames -z 2>/dev/null || true)
+    if [[ ${#bad_gitlinks[@]} -gt 0 ]]; then
+        echo "yah guardrail: обнаружен случайный gitlink (mode 160000), не объявленный в .gitmodules:" >&2
+        for gl in "${bad_gitlinks[@]}"; do
+            echo "  - $gl" >&2
+        done
+        echo "Удали вложенный .git или объяви субмодуль в .gitmodules; для обхода задай YAH_ALLOW_GITLINK=1." >&2
+        exit 1
+    fi
+fi
 `, ManagedHookMarker, strings.Join(checks, " || "))
 }
 

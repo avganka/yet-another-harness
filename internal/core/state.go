@@ -75,6 +75,7 @@ type FlowState struct {
 	DismissedReviewIssues   []DismissedIssue     `json:"dismissed_review_issues,omitempty"`
 	RepeatedRejection       bool                 `json:"repeated_rejection,omitempty"`
 	DiffIntegrityFlags      []string             `json:"diff_integrity_flags,omitempty"`
+	BaseOverlapWarnings     []string             `json:"base_overlap_warnings,omitempty"`
 	YahConfigChanged        bool                 `json:"yah_config_changed,omitempty"`
 	RoutineChecksPassedEnd  string               `json:"routine_checks_passed_end,omitempty"`
 	RoutineChecksConfigured bool                 `json:"routine_checks_configured,omitempty"`
