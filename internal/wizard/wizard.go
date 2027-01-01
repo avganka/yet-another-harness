@@ -54,7 +54,6 @@ type Plan struct {
 	SetRoutineChecks    bool
 	RoutineChecksExplicit bool
 	TimeoutSeconds      int
-	EmbeddedDocs        *bool
 	Council               *core.CouncilConfig
 	CouncilCLIs           []string
 	WorktreeIncludeExists bool
@@ -280,7 +279,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	wsExisted := workspace.IsWorkspace(targetAbs)
 	wsMode := opts.WorkspaceMode || wsExisted
 	selfHost := installer.IsSelfHost(targetAbs)
-	installed := wsExisted || installer.HasInstalledHarness(targetAbs) || installer.EmbeddedDocsEnabled(targetAbs)
+	installed := wsExisted || installer.HasInstalledHarness(targetAbs)
 
 	rtInfos, activeRT, _ := inspectFn(ctx, targetAbs)
 	initialRuntime := existingCfg.Runtime
@@ -312,12 +311,6 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 			routineChecks = det.Checks
 			timeoutSeconds = det.TimeoutSeconds
 		}
-	}
-
-	var embPtr *bool
-	if installer.EmbeddedDocsEnabled(targetAbs) {
-		v := true
-		embPtr = &v
 	}
 
 	gitLabel := describeExistingGit(targetAbs, existingCfg)
@@ -353,7 +346,6 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		RoutineChecks:         routineChecks,
 		RoutineChecksExplicit: routineExplicit,
 		TimeoutSeconds:        timeoutSeconds,
-		EmbeddedDocs:          embPtr,
 		Council:               existingCfg.Council,
 		CouncilCLIs:           councilCLIs,
 		WorktreeIncludeExists: wtExists,
@@ -411,9 +403,6 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	}
 	for _, h := range applyRes.Hints {
 		fmt.Fprintln(u.out, "Подсказка:", h)
-	}
-	if applyRes.EmbeddedCleanupCmd != "" {
-		fmt.Fprintf(u.out, "\nВключён embedded_docs: true. Чтобы удалить немодифицированные копии инструкций, выполни:\n  %s\n", applyRes.EmbeddedCleanupCmd)
 	}
 	for _, r := range applyRes.ServiceGitReminders {
 		fmt.Fprintln(u.out, r)
@@ -648,16 +637,6 @@ func describeRoutineChecks(plan *Plan) string {
 	return "не найдены"
 }
 
-func describeEmbedded(plan *Plan) string {
-	if plan.SelfHost {
-		return "репозиторий YAH (шаблоны не копируются)"
-	}
-	if plan.EmbeddedDocs != nil && *plan.EmbeddedDocs {
-		return "встроенные в бинарник (yah doc)"
-	}
-	return "копии в проекте (docs/agent-workflow/, .agents/skills/)"
-}
-
 func describeCouncil(plan *Plan) string {
 	if plan.Council != nil {
 		if len(plan.Council.Members) == 0 {
@@ -745,9 +724,6 @@ func printAutodetectCard(u *ui, plan *Plan) {
 	fmt.Fprintf(u.out, "  • Рантайм:        %s\n", describeRuntime(plan))
 	fmt.Fprintf(u.out, "  • Git-хуки:       %s\n", describeHooks(plan))
 	fmt.Fprintf(u.out, "  • Проверки:       %s\n", describeRoutineChecks(plan))
-	if !plan.SelfHost {
-		fmt.Fprintf(u.out, "  • Инструкции:     %s\n", describeEmbedded(plan))
-	}
 	fmt.Fprintf(u.out, "  • Совет моделей:  %s\n", describeCouncil(plan))
 	if !plan.SelfHost && (plan.WorktreeIncludeExists || len(plan.WorktreeIncludeHints) > 0 || len(plan.CreateWorktreeInclude) > 0) {
 		fmt.Fprintf(u.out, "  • .worktreeinclude: %s\n", describeWorktreeInclude(plan))
@@ -781,9 +757,6 @@ func configureOptionalMenu(
 	items := []optionalMenuItem{
 		{id: "mode", label: "Режим проекта", state: modeState},
 		{id: "runtime", label: "Рантайм и модели ролей", state: describeRuntime(plan)},
-	}
-	if !plan.SelfHost {
-		items = append(items, optionalMenuItem{id: "embedded", label: "Встроенные инструкции (embedded_docs)", state: describeEmbedded(plan)})
 	}
 	items = append(items, optionalMenuItem{id: "gitflow", label: "Схема веток (GitFlow)", state: plan.GitPresetLabel})
 	if !plan.WorkspaceMode {
@@ -926,16 +899,6 @@ func configureOptionalMenu(
 						return err
 					}
 				}
-			}
-
-		case "embedded":
-			var tmp installer.SyncUpgradeInput
-			var dummy []installer.SyncStep
-			if _, _, err := askEmbeddedDocsStep(u, &tmp, &dummy, installer.SyncStep{ID: installer.StepIDEmbeddedDocs}, false); err != nil {
-				return err
-			}
-			if tmp.EmbeddedDocs != nil {
-				plan.EmbeddedDocs = tmp.EmbeddedDocs
 			}
 
 		case "gitflow":
@@ -1184,7 +1147,6 @@ func pickModelsForRuntime(
 }
 
 type applyPlanResult struct {
-	EmbeddedCleanupCmd  string
 	ServiceGitReminders []string
 	Hints               []string
 	Warnings            []string
@@ -1202,7 +1164,6 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 		RootGitPreset:         plan.Git,
 		ServiceGitOverrides:   plan.ServiceGitOverrides,
 		Council:               plan.Council,
-		EmbeddedDocs:          plan.EmbeddedDocs,
 		RoutineChecks:         plan.RoutineChecks,
 		SetRoutineChecks:      plan.SetRoutineChecks,
 		TimeoutSeconds:        plan.TimeoutSeconds,
@@ -1259,7 +1220,7 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 	}
 	if len(plan.RegisterServices) > 0 {
 		rootTouched = append(rootTouched, workspace.ConfigName, workspace.ServicesDoc)
-		if !installer.EmbeddedDocsEnabled(plan.Target) {
+		if !plan.SelfHost {
 			rootTouched = append(rootTouched, ".agents/skills")
 		}
 	}
@@ -1279,9 +1240,6 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 	}
 	if baseRes.AgentsResult.Warning != "" && baseRes.AgentsResult.Warning != upRes.AgentsResult.Warning {
 		res.Warnings = append(res.Warnings, baseRes.AgentsResult.Warning)
-	}
-	if plan.EmbeddedDocs != nil && *plan.EmbeddedDocs {
-		res.EmbeddedCleanupCmd = installer.EmbeddedCleanupCommand(plan.Target, workspace.IsGitRepo(ctx, git, plan.Target))
 	}
 	for _, svcPath := range upRes.ServiceTouched {
 		res.ServiceGitReminders = append(res.ServiceGitReminders,

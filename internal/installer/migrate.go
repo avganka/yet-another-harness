@@ -87,7 +87,10 @@ func Migrate(opts MigrationOptions, out io.Writer) error {
 	var bundle string
 	r.ConfigOnly = opts.ConfigOnly
 	r.Workspace = opts.Workspace || workspace.IsWorkspace(r.Target)
-	if !opts.ConfigOnly && !embeddedDocs(r.Target) {
+	if hasLegacyEmbeddedDocsTrue(r.Target) {
+		r.Warnings = append(r.Warnings, `Предупреждение: режим "embedded_docs": true удалён — используются стандартные локальные шаблоны (docs/agent-workflow/, .agents/skills/). Ключ "embedded_docs" в конфиге игнорируется; удалите его вручную при необходимости.`)
+	}
+	if !opts.ConfigOnly && !isSelfHost(r.Target) {
 		var err error
 		plan, err = planTemplates(r.Target, r.Workspace)
 		if err != nil {
@@ -280,12 +283,12 @@ func (r *migrationReport) inspectMissing(workspaceHint bool) {
 			if data, err := os.ReadFile(filepath.Join(r.Target, "AGENTS.md")); err == nil {
 				body := string(data)
 				hasDocLinks := strings.Contains(body, "docs/agent-workflow/roles.md") && strings.Contains(body, "role-orchestrator.md")
-				hasYahDoc := strings.Contains(body, "yah doc") && (strings.Contains(body, "orchestrator") || strings.Contains(body, "roles"))
+				hasYahDoc := isSelfHost(r.Target) && strings.Contains(body, "yah doc") && (strings.Contains(body, "orchestrator") || strings.Contains(body, "roles"))
 				if !hasDocLinks && !hasYahDoc {
 					missing = append(missing, "agents_entrypoint")
 				}
 			}
-		} else if embeddedDocs(r.Target) {
+		} else if isSelfHost(r.Target) {
 			missing = append(missing, "agents_entrypoint")
 		}
 	}
@@ -907,9 +910,6 @@ func compatible(key string, raw json.RawMessage) bool {
 	case "config_version":
 		var ver int
 		return json.Unmarshal(raw, &ver) == nil && ver >= 0
-	case "embedded_docs":
-		var b bool
-		return json.Unmarshal(raw, &b) == nil
 	case "council":
 		var probe map[string]json.RawMessage
 		if json.Unmarshal(raw, &probe) != nil || probe == nil {

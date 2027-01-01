@@ -1,6 +1,5 @@
 {
   "config_version": 1,
-  "embedded_docs": true,
   "packs": [],
   "routine_checks": ["go vet ./...", "go test ./..."],
   "role_models": {

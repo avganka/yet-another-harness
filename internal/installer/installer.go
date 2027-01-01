@@ -74,7 +74,7 @@ func ApplyBaseLayer(ctx context.Context, git core.GitRunner, opts BaseLayerOptio
 
 	wsExisted := workspace.IsWorkspace(absTarget)
 	wsMode := opts.WorkspaceMode || wsExisted
-	embedded := embeddedDocs(absTarget)
+	selfHost := isSelfHost(absTarget)
 
 	res := BaseLayerResult{
 		Target:           absTarget,
@@ -82,23 +82,8 @@ func ApplyBaseLayer(ctx context.Context, git core.GitRunner, opts BaseLayerOptio
 		WorkspaceExisted: wsExisted,
 	}
 
-	if embedded {
-		fmt.Fprintln(stdout, "Используются встроенные инструкции. Открой их через yah doc orchestrator или yah doc roles.")
-		if !isSelfHost(absTarget) {
-			agentsPath := filepath.Join(absTarget, "AGENTS.md")
-			if _, statErr := os.Lstat(agentsPath); os.IsNotExist(statErr) {
-				if opts.DryRun {
-					fmt.Fprintln(stdout, "Добавить — AGENTS.md (точка входа yah doc)")
-				} else {
-					entry := EmbeddedAgentsEntry()
-					if err := core.WriteFileAtomic(agentsPath, []byte(entry), 0o644); err != nil {
-						return res, err
-					}
-					res.RootTouched = append(res.RootTouched, "AGENTS.md")
-					fmt.Fprintln(stdout, "Добавить — AGENTS.md (точка входа yah doc)")
-				}
-			}
-		}
+	if selfHost {
+		fmt.Fprintln(stdout, "Режим self-host (исходники YAH): шаблоны не копируются, инструкции читаются через yah doc.")
 	} else {
 		plan, err := planTemplates(absTarget, wsMode)
 		if err != nil {
@@ -162,7 +147,7 @@ func ApplyBaseLayer(ctx context.Context, git core.GitRunner, opts BaseLayerOptio
 		encoded, _ := json.MarshalIndent(syncRes, "", "  ")
 		fmt.Fprintln(stdout, string(encoded))
 		res.RootTouched = append(res.RootTouched, workspace.ServicesDoc)
-		if !embedded {
+		if !selfHost {
 			res.RootTouched = append(res.RootTouched, ".agents/skills")
 		}
 	}
@@ -284,19 +269,18 @@ func SyncWithReport(ctx context.Context, git core.GitRunner, opts SyncOptions) (
 	}
 
 	wsMode := workspace.IsWorkspace(absTarget)
-	embedded := embeddedDocs(absTarget)
-	if !wsMode && !hasInstalledHarness(absTarget) && !embedded {
+	if !wsMode && !hasInstalledHarness(absTarget) && !isSelfHost(absTarget) {
 		return SyncReport{}, fmt.Errorf("Харнесс не установлен в %s. Для первичной установки запусти: yah install.", absTarget)
 	}
 
 	withHooks := workspace.IsGitRepo(ctx, git, absTarget) && guardrails.HasManagedHooks(ctx, git, absTarget)
 
-	// Layers 1 & 2: templates (or embedded AGENTS.md), managed AGENTS.md block, workspace sync, and hooks.
+	// Layers 1 & 2: templates, managed AGENTS.md block, workspace sync, and hooks.
 	baseRes, err := ApplyBaseLayer(ctx, git, BaseLayerOptions{
 		Target:        absTarget,
 		DryRun:        opts.DryRun,
-		WorkspaceMode: wsMode && !embedded,
-		InitWorkspace: wsMode && !embedded,
+		WorkspaceMode: wsMode,
+		InitWorkspace: wsMode,
 		SyncWorkspace: wsMode,
 		WithHooks:     withHooks,
 		Stdout:        stdout,
@@ -315,6 +299,9 @@ func SyncWithReport(ctx context.Context, git core.GitRunner, opts SyncOptions) (
 	}
 	rep.Hints = append(rep.Hints, baseRes.ManagedHints...)
 	rep.Warnings = append(rep.Warnings, baseRes.ManagedWarnings...)
+	if hasLegacyEmbeddedDocsTrue(absTarget) {
+		rep.Warnings = append(rep.Warnings, `Предупреждение: режим "embedded_docs": true удалён — используются стандартные локальные шаблоны (docs/agent-workflow/, .agents/skills/) и управляемый блок AGENTS.md. Ключ "embedded_docs" в конфиге игнорируется; удалите его вручную при необходимости.`)
+	}
 	if !isSelfHost(absTarget) {
 		if cbStatus, cbErr := InspectClaudeBridge(absTarget); cbErr == nil && cbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(absTarget, "CLAUDE.md") {
 			rep.Warnings = append(rep.Warnings, "Предупреждение: CLAUDE.md в корне проекта не содержит @AGENTS.md и затеняет инструкции YAH для Claude Code — добавь @AGENTS.md или подключи мост через `yah install`.")
@@ -380,11 +367,6 @@ func HasInstalledHarness(absTarget string) bool {
 // IsSelfHost reports whether absTarget is the YAH repository itself.
 func IsSelfHost(absTarget string) bool {
 	return isSelfHost(absTarget)
-}
-
-// EmbeddedDocsEnabled reports whether embedded_docs is active in absTarget.
-func EmbeddedDocsEnabled(absTarget string) bool {
-	return embeddedDocs(absTarget)
 }
 
 func hasInstalledHarness(absTarget string) bool {
@@ -674,7 +656,6 @@ func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, 
 	if out == nil {
 		out = os.Stdout
 	}
-	embedded := embeddedDocs(target)
 	isGit := workspace.IsGitRepo(ctx, git, target)
 	hooksInstalled := isGit && guardrails.HasManagedHooks(ctx, git, target)
 	coreHooksPath := ""
@@ -699,11 +680,7 @@ func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, 
 	}
 	if _, err := os.Stat(filepath.Join(target, "ARCHITECTURE.md")); os.IsNotExist(err) {
 		hints = append(hints, "Профиль проекта (экономит контекст): запусти $project-init в чате агента для создания ARCHITECTURE.md (≤60 строк) и настройки .yah.json")
-		if embedded {
-			hints = append(hints, "Или вручную: yah doc ARCHITECTURE-TEMPLATE > ARCHITECTURE.md и заполни ≤60 строк")
-		} else {
-			hints = append(hints, "Или вручную: cp docs/agent-workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
-		}
+		hints = append(hints, "Или вручную: cp docs/agent-workflow/ARCHITECTURE-TEMPLATE.md ARCHITECTURE.md и заполни ≤60 строк")
 	}
 	_, mainErr := os.Stat(filepath.Join(target, ".yah.json"))
 	_, fallbackErr := os.Stat(filepath.Join(target, "docs", "agent-workflow", "config.json"))
@@ -732,18 +709,16 @@ func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, 
 			hints = append(hints, fmt.Sprintf("Найдены кандидаты проектных hooks (%s) — подключи нужные через $migrate / $project-init (см. docs/plugins-and-hooks.md)", strings.Join(sources, ", ")))
 		}
 	}
-	if !embedded {
-		if data, err := os.ReadFile(filepath.Join(target, "AGENTS.md")); err == nil {
-			text := string(data)
-			if !strings.Contains(text, "ARCHITECTURE.md") {
-				hints = append(hints, "В AGENTS.md можно добавить строку: «Если в корне есть ARCHITECTURE.md, прочитай его перед разведкой репозитория.»")
-			}
-			if !strings.Contains(text, "role-orchestrator.md") {
-				hints = append(hints, "Для защиты main от прямых правок добавь в AGENTS.md правило Оркестратора: «На основной ветке без роли фичи не правь код — работай как Оркестратор по docs/agent-workflow/role-orchestrator.md.»")
-			}
-			if !strings.Contains(text, "critical-thinking.md") {
-				hints = append(hints, "Для защиты от поддакивания добавь в AGENTS.md ссылку на docs/agent-workflow/critical-thinking.md (и `$council` в список служебных скиллов на main).")
-			}
+	if data, err := os.ReadFile(filepath.Join(target, "AGENTS.md")); err == nil {
+		text := string(data)
+		if !strings.Contains(text, "ARCHITECTURE.md") {
+			hints = append(hints, "В AGENTS.md можно добавить строку: «Если в корне есть ARCHITECTURE.md, прочитай его перед разведкой репозитория.»")
+		}
+		if !strings.Contains(text, "role-orchestrator.md") {
+			hints = append(hints, "Для защиты main от прямых правок добавь в AGENTS.md правило Оркестратора: «На основной ветке без роли фичи не правь код — работай как Оркестратор по docs/agent-workflow/role-orchestrator.md.»")
+		}
+		if !strings.Contains(text, "critical-thinking.md") {
+			hints = append(hints, "Для защиты от поддакивания добавь в AGENTS.md ссылку на docs/agent-workflow/critical-thinking.md (и `$council` в список служебных скиллов на main).")
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(target, ".worktreeinclude")); os.IsNotExist(err) {
@@ -891,23 +866,20 @@ func isSelfHost(root string) bool {
 	return false
 }
 
-func embeddedDocs(root string) bool {
+func hasLegacyEmbeddedDocsTrue(root string) bool {
 	if isSelfHost(root) {
-		return true
+		return false
 	}
-	var opts struct {
-		Embedded *bool `json:"embedded_docs"`
+	rel := ActiveConfigRelPath(root)
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return false
 	}
-	for _, rel := range []string{".yah.json", "docs/agent-workflow/config.json"} {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err == nil && json.Unmarshal(data, &opts) == nil {
-			if opts.Embedded != nil {
-				return *opts.Embedded
-			}
-			if rel == ".yah.json" {
-				return false
-			}
-		}
+	var probe struct {
+		EmbeddedDocs bool `json:"embedded_docs"`
 	}
-	return false
+	if json.Unmarshal(data, &probe) != nil {
+		return false
+	}
+	return probe.EmbeddedDocs
 }

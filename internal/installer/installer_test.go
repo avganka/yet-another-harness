@@ -201,70 +201,81 @@ func TestSyncMatchesProjectMode(t *testing.T) {
 	}
 }
 
-func TestEmbeddedInstallAndSync(t *testing.T) {
-	for _, source := range []bool{false, true} {
-		dir := t.TempDir()
-		if source {
-			os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module yah\n"), 0644)
-			os.MkdirAll(filepath.Join(dir, "internal/templates/files"), 0755)
-			os.WriteFile(filepath.Join(dir, "internal/templates/files/AGENTS.md"), []byte("source"), 0644)
-		} else {
-			os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"embedded_docs":true}`), 0644)
-		}
-		var buf bytes.Buffer
-		if err := Run(t.Context(), nil, Options{Target: dir, Stdout: &buf}); err != nil {
-			t.Fatal(err)
-		}
-		if err := Sync(t.Context(), nil, SyncOptions{Target: dir, Stdout: &buf}); err != nil {
-			t.Fatal(err)
-		}
-		for _, rel := range []string{".agents/skills", "docs/agent-workflow"} {
-			if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
-				t.Fatal(rel)
-			}
-		}
-		if source {
-			if _, err := os.Stat(filepath.Join(dir, "AGENTS.md")); !os.IsNotExist(err) {
-				t.Fatal("self-host must not create AGENTS.md")
-			}
-		} else {
-			data, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
-			if err != nil || !strings.Contains(string(data), "yah doc orchestrator") || !strings.Contains(string(data), "yah doc roles") {
-				t.Fatalf("external embedded_docs must create AGENTS.md entrypoint, got %q err=%v", string(data), err)
-			}
-			// Existing AGENTS.md must not be overwritten.
-			os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("custom house rules"), 0644)
-			if err := Run(t.Context(), nil, Options{Target: dir, Stdout: &buf}); err != nil {
-				t.Fatal(err)
-			}
-			if got, _ := os.ReadFile(filepath.Join(dir, "AGENTS.md")); string(got) != "custom house rules" {
-				t.Fatalf("existing AGENTS.md overwritten: %q", string(got))
-			}
-		}
-		if !strings.Contains(buf.String(), "yah doc orchestrator") {
-			t.Fatal(buf.String())
+func TestSelfHostAndLegacyEmbeddedDocsSync(t *testing.T) {
+	// 1. Self-host (YAH repo) skips templates, AGENTS.md, and config_version bump.
+	srcDir := t.TempDir()
+	os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module yah\n"), 0o644)
+	os.MkdirAll(filepath.Join(srcDir, "internal/templates/files"), 0o755)
+	os.WriteFile(filepath.Join(srcDir, "internal/templates/files/AGENTS.md"), []byte("source"), 0o644)
+	os.WriteFile(filepath.Join(srcDir, ".yah.json"), []byte(`{"routine_checks":["go test ./..."]}`), 0o644)
+
+	var buf bytes.Buffer
+	if err := Run(t.Context(), nil, Options{Target: srcDir, Stdout: &buf}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Sync(t.Context(), nil, SyncOptions{Target: srcDir, Stdout: &buf}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".agents/skills", "docs/agent-workflow", "AGENTS.md"} {
+		if _, err := os.Stat(filepath.Join(srcDir, rel)); !os.IsNotExist(err) {
+			t.Fatalf("self-host must not create %s", rel)
 		}
 	}
+	if cfg, err := core.LoadGateConfig(srcDir); err != nil || cfg.ConfigVersion != 0 {
+		t.Fatalf("self-host must not bump config_version, got %+v err=%v", cfg, err)
+	}
 
-	// Fallback docs/agent-workflow/config.json with embedded_docs: true.
+	// 2. External project with legacy "embedded_docs": true installs templates, updates AGENTS.md managed block,
+	//    emits warning, and preserves "embedded_docs" in config without silent deletion.
+	extDir := initGitProject(t, t.TempDir())
+	os.WriteFile(filepath.Join(extDir, ".yah.json"), []byte(`{"embedded_docs":true}`), 0o644)
+	os.WriteFile(filepath.Join(extDir, "AGENTS.md"), []byte("<!-- yah:start -->\nold yah doc block\n<!-- yah:end -->\n\n# House Rules\n"), 0o644)
+	buf.Reset()
+	rep, err := SyncWithReport(t.Context(), core.NewExecGitRunner(), SyncOptions{Target: extDir, NoCommit: true, Stdout: &buf, Stderr: &buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".agents/skills", "docs/agent-workflow"} {
+		if _, err := os.Stat(filepath.Join(extDir, rel)); err != nil {
+			t.Fatalf("expected standard template %s installed for legacy embedded_docs project: %v", rel, err)
+		}
+	}
+	agentsData, err := os.ReadFile(filepath.Join(extDir, "AGENTS.md"))
+	if err != nil || !strings.Contains(string(agentsData), "docs/agent-workflow/role-orchestrator.md") || !strings.Contains(string(agentsData), "# House Rules") {
+		t.Fatalf("expected AGENTS.md managed block updated to standard template preserving house rules, got:\n%s", string(agentsData))
+	}
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), "embedded_docs") {
+		t.Fatalf("expected warning about removed embedded_docs mode, got: %v", rep.Warnings)
+	}
+	rawCfg, _ := os.ReadFile(filepath.Join(extDir, ".yah.json"))
+	if !strings.Contains(string(rawCfg), `"embedded_docs":true`) {
+		t.Fatalf("expected embedded_docs key not silently removed from .yah.json, got:\n%s", string(rawCfg))
+	}
+
+	// 3. Fallback docs/agent-workflow/config.json with embedded_docs: true also triggers warning and templates.
 	fbDir := t.TempDir()
-	os.MkdirAll(filepath.Join(fbDir, "docs/agent-workflow"), 0755)
-	os.WriteFile(filepath.Join(fbDir, "docs/agent-workflow/config.json"), []byte(`{"embedded_docs":true}`), 0644)
-	if !embeddedDocs(fbDir) {
-		t.Fatal("expected embeddedDocs to honor docs/agent-workflow/config.json fallback")
+	os.MkdirAll(filepath.Join(fbDir, "docs/agent-workflow"), 0o755)
+	os.WriteFile(filepath.Join(fbDir, "docs/agent-workflow/config.json"), []byte(`{"embedded_docs":true}`), 0o644)
+	buf.Reset()
+	fbRep, err := SyncWithReport(t.Context(), nil, SyncOptions{Target: fbDir, NoCommit: true, Stdout: &buf, Stderr: &buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(fbRep.Warnings, "\n"), "embedded_docs") {
+		t.Fatalf("expected warning for fallback config with embedded_docs: true, got: %v", fbRep.Warnings)
 	}
 
-	// Multi-repo Sync with embedded_docs: true must still run workspace.SyncWorkspace.
+	// 4. Multi-repo Sync with legacy embedded_docs: true still runs workspace.SyncWorkspace.
 	wsDir := initGitProject(t, t.TempDir())
 	initGitProject(t, filepath.Join(wsDir, "repos", "api"))
-	os.WriteFile(filepath.Join(wsDir, ".yah.json"), []byte(`{"embedded_docs":true}`), 0644)
-	os.WriteFile(filepath.Join(wsDir, "workspace.json"), []byte(`{"version":1,"default_branch":"main","repos":{"api":{"path":"repos/api","kind":"backend"}}}`), 0644)
+	os.WriteFile(filepath.Join(wsDir, ".yah.json"), []byte(`{"embedded_docs":true}`), 0o644)
+	os.WriteFile(filepath.Join(wsDir, "workspace.json"), []byte(`{"version":1,"default_branch":"main","repos":{"api":{"path":"repos/api","kind":"backend"}}}`), 0o644)
 	var wsBuf bytes.Buffer
 	if err := Sync(t.Context(), core.NewExecGitRunner(), SyncOptions{Target: wsDir, NoCommit: true, Stdout: &wsBuf, Stderr: &wsBuf}); err != nil {
-		t.Fatalf("embedded workspace Sync failed: %v", err)
+		t.Fatalf("workspace Sync failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(wsDir, "docs", "workspace-services.md")); err != nil {
-		t.Fatalf("expected docs/workspace-services.md generated during embedded workspace Sync: %v", err)
+		t.Fatalf("expected docs/workspace-services.md generated during workspace Sync: %v", err)
 	}
 }
 
@@ -447,20 +458,6 @@ func TestPrintOptionalHintsProjectInitEmbeddedAndHookCandidates(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Опциональные настройки") {
 		t.Fatalf("expected no hints when SkipHints=true, got:\n%s", out.String())
-	}
-
-	// embedded_docs=true external project gets $project-init + yah doc ARCHITECTURE-TEMPLATE hint.
-	embDir := initGitProject(t, t.TempDir())
-	if err := os.WriteFile(filepath.Join(embDir, ".yah.json"), []byte(`{"embedded_docs":true}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out.Reset()
-	if err := Run(ctx, git, Options{Target: embDir, NoCommit: true, Stdout: &out, Stderr: &out}); err != nil {
-		t.Fatalf("Run embedded failed: %v", err)
-	}
-	embOut := out.String()
-	if !strings.Contains(embOut, "$project-init") || !strings.Contains(embOut, "yah doc ARCHITECTURE-TEMPLATE > ARCHITECTURE.md") {
-		t.Fatalf("expected embedded hints with $project-init and yah doc ARCHITECTURE-TEMPLATE, got:\n%s", embOut)
 	}
 }
 

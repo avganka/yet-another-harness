@@ -119,6 +119,7 @@ func TestQueryConfigInvalidKeys(t *testing.T) {
 		"auto.unknown",
 		"git.branches.release.unknown",
 		"council.unknown",
+		"embedded_docs",
 	}
 	for _, key := range badKeys {
 		if _, _, err := QueryConfig(cfg, key); err == nil {
@@ -167,9 +168,42 @@ func TestQueryConfigSchema(t *testing.T) {
 	}
 
 	// Errors: unknown key & descending below leaf descriptor
-	for _, bad := range []string{"", "git.", "foo.bar", "packs.foo", "git.sync_strategy.bar"} {
+	for _, bad := range []string{"", "git.", "foo.bar", "packs.foo", "git.sync_strategy.bar", "embedded_docs"} {
 		if _, err := QueryConfigSchema(bad); err == nil {
 			t.Errorf("QueryConfigSchema(%q) expected error, got nil", bad)
 		}
 	}
+}
+
+func TestLoadGateConfigIgnoresLegacyEmbeddedDocs(t *testing.T) {
+	t.Run("yah_json_true", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"embedded_docs":true,"timeout_seconds":90,"runtime":"codex"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadGateConfig(dir)
+		if err != nil {
+			t.Fatalf("LoadGateConfig(.yah.json): %v", err)
+		}
+		if cfg.TimeoutSeconds != 90 || cfg.Runtime != "codex" {
+			t.Fatalf("expected remaining fields preserved, got timeout=%d runtime=%q", cfg.TimeoutSeconds, cfg.Runtime)
+		}
+	})
+
+	t.Run("workflow_config_false", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "docs/agent-workflow"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docs/agent-workflow/config.json"), []byte(`{"embedded_docs":false,"timeout_seconds":45}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadGateConfig(dir)
+		if err != nil {
+			t.Fatalf("LoadGateConfig(docs/agent-workflow/config.json): %v", err)
+		}
+		if cfg.TimeoutSeconds != 45 {
+			t.Fatalf("expected timeout_seconds=45, got %d", cfg.TimeoutSeconds)
+		}
+	})
 }

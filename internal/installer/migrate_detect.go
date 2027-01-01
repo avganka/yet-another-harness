@@ -640,16 +640,12 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 			if !strings.Contains(body, "critical-thinking") && !strings.Contains(body, "$council") {
 				tasks = append(tasks, "AGENTS.md (critical-thinking / $council): добавь ссылку на critical-thinking.md (или yah doc critical-thinking) и упоминание $council для сложных решений и ревью")
 			}
-		} else if embeddedDocs(r.Target) {
+		} else if isSelfHost(r.Target) {
 			tasks = append(tasks, "AGENTS.md (critical-thinking / $council): при создании точки входа добавь ссылки на yah doc critical-thinking и $council")
 		}
 
 		if !fileExists(filepath.Join(r.Target, ".yah", "slop.json")) {
 			tasks = append(tasks, ".yah/slop.json: проверь правила анти-слопа через yah gates slop rules и при необходимости зафиксируй проектные правила через yah gates slop learn")
-		}
-
-		if !targetConfigHasKey(r.Target, "embedded_docs") && !slices.Contains(r.AddFields, "embedded_docs") && !embeddedDocs(r.Target) {
-			tasks = append(tasks, "embedded_docs: при желании не хранить копии docs/agent-workflow/ и .agents/skills/ в репозитории можно включить \"embedded_docs\": true в .yah.json и читать инструкции через yah doc <name>")
 		}
 	}
 

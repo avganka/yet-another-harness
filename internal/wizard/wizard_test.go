@@ -174,19 +174,18 @@ func TestWizardOrcaRequiresRoleModelsBeforeApply(t *testing.T) {
 	}
 }
 
-func TestWizardSelectiveOptionsEmbeddedMultiRepoGitFlowCouncilHooks(t *testing.T) {
-	// 1. Clean project with embedded_docs: true via option 2 -> must NOT copy docs/agent-workflow/ or .agents/skills/!
-	cleanDir := initRepo(t, filepath.Join(t.TempDir(), "emb-clean"), map[string]string{
-		"go.mod": "module emb\ngo 1.24\n",
+func TestWizardSelectiveOptionsMultiRepoGitFlowCouncilHooks(t *testing.T) {
+	// 1. Clean project with selective options via option 2 -> copies templates and applies configured options.
+	cleanDir := initRepo(t, filepath.Join(t.TempDir(), "clean-opt"), map[string]string{
+		"go.mod": "module opttest\ngo 1.24\n",
 	})
-	// Action 2 (options) -> select 3 (embedded_docs), 4 (gitflow), 5 (checks), 6 (council), 7 (hooks): "3,4,5,6,7"
-	// embedded_docs: 2 (true)
+	// Action 2 (options) -> select 3 (gitflow), 4 (checks), 5 (council), 6 (hooks): "3,4,5,6"
 	// gitflow: 2 (release), ticket: y, wantPolicies: y, sync: 1 (merge), finish: 1 (local-merge), push: 2 (feature-only)
 	// checks: make check
 	// council: 1 (yes)
 	// hooks: n (disable)
 	// Then back on card: 1 (apply)
-	input := strings.NewReader("2\n3,4,5,6,7\n2\n2\ny\ny\n1\n1\n2\nmake check\n1\nn\n1\n")
+	input := strings.NewReader("2\n3,4,5,6\n2\ny\ny\n1\n1\n2\nmake check\n1\nn\n1\n")
 	var out, errOut bytes.Buffer
 	plan, err := Run(context.Background(), Options{
 		Target:   cleanDir,
@@ -213,11 +212,11 @@ func TestWizardSelectiveOptionsEmbeddedMultiRepoGitFlowCouncilHooks(t *testing.T
 	if _, err := os.Stat(filepath.Join(cleanDir, "AGENTS.md")); err != nil {
 		t.Fatalf("expected AGENTS.md to be created: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(cleanDir, "docs", "agent-workflow", "role-orchestrator.md")); !os.IsNotExist(err) {
-		t.Fatalf("embedded_docs=true on clean project must not copy docs/agent-workflow templates")
+	if _, err := os.Stat(filepath.Join(cleanDir, "docs", "agent-workflow", "role-orchestrator.md")); err != nil {
+		t.Fatalf("expected docs/agent-workflow templates copied: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(cleanDir, ".agents", "skills", "planner", "SKILL.md")); !os.IsNotExist(err) {
-		t.Fatalf("embedded_docs=true on clean project must not copy .agents/skills templates")
+	if _, err := os.Stat(filepath.Join(cleanDir, ".agents", "skills", "planner", "SKILL.md")); err != nil {
+		t.Fatalf("expected .agents/skills templates copied: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(cleanDir, ".git", "hooks", "pre-commit")); !os.IsNotExist(err) {
 		t.Fatalf("disabled hooks must not be installed")
@@ -226,9 +225,6 @@ func TestWizardSelectiveOptionsEmbeddedMultiRepoGitFlowCouncilHooks(t *testing.T
 	cfg, err := core.LoadGateConfig(cleanDir)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !cfg.EmbeddedDocs {
-		t.Fatalf("expected embedded_docs=true in .yah.json")
 	}
 	if cfg.EffectiveGit().PushPolicy != "feature-only" || !cfg.EffectiveGit().RequireTicketInBranch {
 		t.Fatalf("unexpected git config: %+v", cfg.Git)
@@ -276,55 +272,6 @@ func TestWizardSelectiveOptionsEmbeddedMultiRepoGitFlowCouncilHooks(t *testing.T
 	}
 }
 
-func TestWizardRerunUpdateAndSwitchToEmbeddedCleanup(t *testing.T) {
-	dir := initRepo(t, filepath.Join(t.TempDir(), "existing"), map[string]string{
-		"README.md": "hello\n",
-	})
-	ctx := context.Background()
-
-	// Initial install with templates on disk.
-	var out, errOut bytes.Buffer
-	_, err := Run(ctx, Options{
-		Target:   dir,
-		In:       strings.NewReader("1\n"),
-		Out:      &out,
-		Err:      &errOut,
-		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
-		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
-			return []agentrt.RuntimeInfo{{Name: "manual", Available: true}}, "manual", nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Re-run and switch to embedded_docs: true via option 2 -> 3 (embedded_docs) -> 2 (true) -> 1 (apply).
-	out.Reset()
-	_, err = Run(ctx, Options{
-		Target:   dir,
-		In:       strings.NewReader("2\n3\n2\n1\n"),
-		Out:      &out,
-		Err:      &errOut,
-		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
-		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
-			return []agentrt.RuntimeInfo{{Name: "manual", Available: true}}, "manual", nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("re-run switch to embedded failed: %v", err)
-	}
-	outStr := out.String()
-	commitIdx := strings.Index(outStr, "Автокоммит —")
-	cleanupIdx := strings.Index(outStr, "git rm --")
-	if commitIdx < 0 || cleanupIdx < 0 || commitIdx >= cleanupIdx {
-		t.Fatalf("expected EmbeddedCleanupCommand strictly after commit, got:\n%s", outStr)
-	}
-	agentsData, _ := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
-	if !strings.Contains(string(agentsData), "yah doc orchestrator") {
-		t.Fatalf("expected AGENTS.md managed block updated to embedded entry, got:\n%s", string(agentsData))
-	}
-}
-
 func TestWizardReviewEdgeCases(t *testing.T) {
 	ctx := context.Background()
 
@@ -365,11 +312,11 @@ func TestWizardReviewEdgeCases(t *testing.T) {
 	dir2 := initRepo(t, filepath.Join(t.TempDir(), "edge2"), map[string]string{
 		"go.mod": "module edge2\ngo 1.24\n",
 	})
-	// Option 2 -> 1,4 (mode + gitflow) -> 2 (multi) -> n (no services) -> 5 (skip gitflow) -> 1 (apply)
+	// Option 2 -> 1,3 (mode + gitflow) -> 2 (multi) -> n (no services) -> 5 (skip gitflow) -> 1 (apply)
 	out.Reset()
 	_, err = Run(ctx, Options{
 		Target:   dir2,
-		In:       strings.NewReader("2\n1,4\n2\nn\n5\n1\n"),
+		In:       strings.NewReader("2\n1,3\n2\nn\n5\n1\n"),
 		Out:      &out,
 		Err:      &errOut,
 		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
@@ -451,7 +398,7 @@ func TestWizardOptInWorktreeIncludeAndClaudeBridge(t *testing.T) {
 		t.Fatalf("1-Enter install must not create .claude/settings.json")
 	}
 
-	// 2. Selective options (items 7 and 8 when council is hidden) create .worktreeinclude,
+	// 2. Selective options (items 6 and 7 when council is hidden) create .worktreeinclude,
 	// prepend @AGENTS.md to shadowing CLAUDE.md, and include both in the single autocommit.
 	dir2 := initRepo(t, filepath.Join(t.TempDir(), "optin"), map[string]string{
 		"go.mod":    "module optin\ngo 1.24\n",
@@ -463,8 +410,8 @@ func TestWizardOptInWorktreeIncludeAndClaudeBridge(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir2, ".npmrc"), []byte("registry=https://example.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Action 2 (options) -> 7,8 -> worktreeinclude: y, Enter (accept autodetect) -> claudebridge: y -> Action 1 (apply)
-	in2 := strings.NewReader("2\n7,8\ny\n\ny\n1\n")
+	// Action 2 (options) -> 6,7 -> worktreeinclude: y, Enter (accept autodetect) -> claudebridge: y -> Action 1 (apply)
+	in2 := strings.NewReader("2\n6,7\ny\n\ny\n1\n")
 	var out2, err2 bytes.Buffer
 	plan2, err := Run(ctx, Options{
 		Target:   dir2,
@@ -503,8 +450,8 @@ func TestWizardOptInWorktreeIncludeAndClaudeBridge(t *testing.T) {
 		"go.mod":          "module preserve\ngo 1.24\n",
 		".worktreeinclude": "# keep existing\n.env\n",
 	})
-	// Action 2 -> 7,8 -> worktreeinclude (already exists, no prompt) -> claudebridge (absent -> y) -> Action 1 (apply)
-	in3 := strings.NewReader("2\n7,8\ny\n1\n")
+	// Action 2 -> 6,7 -> worktreeinclude (already exists, no prompt) -> claudebridge (absent -> y) -> Action 1 (apply)
+	in3 := strings.NewReader("2\n6,7\ny\n1\n")
 	var out3, err3 bytes.Buffer
 	if _, err := Run(ctx, Options{
 		Target:   dir3,
@@ -527,11 +474,11 @@ func TestWizardOptInWorktreeIncludeAndClaudeBridge(t *testing.T) {
 		t.Fatalf("expected minimal CLAUDE.md, got %q err=%v", string(claude3), err)
 	}
 
-	// 4. Opt-in item 9 (claudehook) creates .claude/settings.json with SessionStart compact hook.
+	// 4. Opt-in item 8 (claudehook) creates .claude/settings.json with SessionStart compact hook.
 	dir4 := initRepo(t, filepath.Join(t.TempDir(), "claudehook"), map[string]string{
 		"go.mod": "module claudehook\ngo 1.24\n",
 	})
-	in4 := strings.NewReader("2\n9\ny\n1\n")
+	in4 := strings.NewReader("2\n8\ny\n1\n")
 	var out4, err4 bytes.Buffer
 	plan4, err := Run(ctx, Options{
 		Target:   dir4,

@@ -60,7 +60,7 @@ yah sync [путь-к-проекту]   # автоопределяет multi-rep
 
 Схему веток (`trunk`, `release`, `gitflow` или `env`) можно выбрать в интерактивном `yah install` / `yah sync` или задать в `.yah.json` (`git.branches`). Проверить [схему веток](docs/gitflow.md) можно командой `yah info git`.
 
-В исходниках YAH и проектах с `"embedded_docs": true` инструкции доступны из бинарника через `yah doc orchestrator`, `yah doc roles` и `yah doc planner`. Установка и синхронизация пропускают копирование шаблонов.
+В исходниках YAH (режим self-host) инструкции доступны из бинарника через `yah doc orchestrator`, `yah doc roles` и `yah doc planner`. Установка и синхронизация пропускают копирование шаблонов.
 
 В остальных проектах установщик и `yah sync` добавляют/обновляют `.agents/skills/` и `.md`-инструкции в `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`, и автоматически коммитят только управляемые файлы харнесса (`--no-commit` отключает автокоммит).
 

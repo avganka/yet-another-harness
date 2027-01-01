@@ -119,7 +119,6 @@ func TestSyncLayer4WorkspaceMigrationAndAudit(t *testing.T) {
 	_ = legacyDir
 
 	rootYah := `{
-  "embedded_docs": true,
   "packs": [],
   "custom_flag": false,
   "big_id": 12345678901234567890,
@@ -250,7 +249,7 @@ func TestSyncConfigVersionAndSummaryOrder(t *testing.T) {
 	}
 
 	// Configure all applicable steps manually -> 0 pending steps -> sync bumps config_version to CurrentConfigVersion.
-	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"embedded_docs":false,"routine_checks":["go vet ./...","go test ./..."],"council":{"members":[{"cli":"manual"}]},"git":{"branches":{"main":{"tags":"v*"},"feature":{"branch":"feature/{slug}","into":"main","default":true}}}}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"routine_checks":["go vet ./...","go test ./..."],"council":{"members":[{"cli":"manual"}]},"git":{"branches":{"main":{"tags":"v*"},"feature":{"branch":"feature/{slug}","into":"main","default":true}}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	buf.Reset()
@@ -280,7 +279,7 @@ func TestSyncConfigVersionAndSummaryOrder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "ARCHITECTURE.md"), []byte("# Arch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"embedded_docs":false,"routine_checks":["go test -race ./..."],"council":{"members":[{"cli":"manual"}]},"git":{"branches":{"main":{"tags":"v*"},"feature":{"branch":"feature/{slug}","into":"main","default":true}}}}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"routine_checks":["go test -race ./..."],"council":{"members":[{"cli":"manual"}]},"git":{"branches":{"main":{"tags":"v*"},"feature":{"branch":"feature/{slug}","into":"main","default":true}}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	buf.Reset()
@@ -299,30 +298,6 @@ func TestSyncConfigVersionAndSummaryOrder(t *testing.T) {
 	autoIdx := strings.Index(outStr, "Delivery Autopilot")
 	if commitIdx < 0 || hintsIdx < 0 || autoIdx < 0 || !(commitIdx < hintsIdx && hintsIdx < autoIdx) {
 		t.Fatalf("expected auto-commit before hints header and Delivery Autopilot, got:\n%s", outStr)
-	}
-}
-
-func TestEmbeddedCleanupCommandRejectsUnsafePaths(t *testing.T) {
-	dir := t.TempDir()
-	safeRel := "docs/agent-workflow/ADR-FORMAT.md"
-	safeAbs := filepath.Join(dir, filepath.FromSlash(safeRel))
-	if err := os.MkdirAll(filepath.Dir(safeAbs), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	safeData := []byte("safe\n")
-	if err := os.WriteFile(safeAbs, safeData, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	manifest := core.BytesDigest(safeData) + " " + safeRel + "\n" +
-		core.BytesDigest(safeData) + " /etc/passwd\n" +
-		core.BytesDigest(safeData) + " ../outside.txt\n" +
-		core.BytesDigest(safeData) + " \\windows\\path\n"
-	if err := os.WriteFile(filepath.Join(dir, "docs", "agent-workflow", "installed-files.txt"), []byte(manifest), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cmd := EmbeddedCleanupCommand(dir, true)
-	if cmd != "git rm -- docs/agent-workflow/ADR-FORMAT.md" {
-		t.Fatalf("expected only safe relative path in cleanup command, got: %q", cmd)
 	}
 }
 

@@ -16,7 +16,7 @@ description: "Инженерная безопасность бэкенда: API,
 
 ## 2. Ленивое чтение референсов (по триггеру)
 
-Не читай все референсы заранее — открой только нужный для текущей задачи (с диска `.agents/skills/backend-safety/references/<ref>.md` или через `yah doc backend-safety/<ref>` при `embedded_docs: true`):
+Не читай все референсы заранее — открой только нужный для текущей задачи (с диска `.agents/skills/backend-safety/references/<ref>.md` или через `yah doc backend-safety/<ref>`):
 
 | Когда открывать | Референс | Fallback CLI |
 |---|---|---|
