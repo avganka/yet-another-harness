@@ -340,6 +340,28 @@ var layerForbiddenMatrix = map[string][]string{
 			"internal/templates",
 			"internal/council",
 		},
+		"internal/testutil": {
+			"internal/core",
+			"internal/flow",
+			"internal/plugins",
+			"internal/role",
+			"internal/agentrt",
+			"internal/finish",
+			"internal/ext",
+			"internal/installer",
+			"internal/wizard",
+			"internal/workspace",
+			"internal/worktree",
+			"internal/preview",
+			"internal/guardrails",
+			"internal/dump",
+			"internal/ask",
+			"internal/slop",
+			"internal/usage",
+			"internal/updater",
+			"internal/templates",
+			"internal/council",
+		},
 	}
 
 func TestLayerBoundaries(t *testing.T) {
@@ -362,6 +384,11 @@ func checkLayerBoundaries(repoFiles []packageFile) []string {
 				if strings.HasPrefix(imp, "cmd/") {
 					errs = append(errs, fmt.Sprintf("%s must not import cmd package %q", f.relPath, imp))
 				}
+			}
+		}
+		for _, imp := range f.imports {
+			if imp == "internal/testutil" || strings.HasPrefix(imp, "internal/testutil/") {
+				errs = append(errs, fmt.Sprintf("%s (%s) must not import test-only package %q", f.relPath, f.pkg, imp))
 			}
 		}
 		denied, ok := layerForbiddenMatrix[f.pkg]
@@ -666,4 +693,199 @@ func ok() { _ = os.Getenv("A") }
 	if errs := checkEnvAccessPolicy([]packageFile{legacyRatchetDown}, base); len(errs) == 0 {
 		t.Fatal("canary failed: unratcheted decrease below legacy_env_counts was not caught")
 	}
+
+	// 5. Production code importing internal/testutil must fail.
+	prodTestutilViol := parseSyntheticFile(t, "internal/flow", "internal/flow/testutil_bad.go", `package flow
+import _ "yah/internal/testutil"
+`)
+	if errs := checkLayerBoundaries([]packageFile{prodTestutilViol}); len(errs) == 0 {
+		t.Fatal("canary failed: internal/flow importing internal/testutil was not caught")
+	}
+	cmdTestutilViol := parseSyntheticFile(t, "cmd/yah", "cmd/yah/testutil_bad.go", `package main
+import _ "yah/internal/testutil"
+`)
+	if errs := checkLayerBoundaries([]packageFile{cmdTestutilViol}); len(errs) == 0 {
+		t.Fatal("canary failed: cmd/yah importing internal/testutil was not caught")
+	}
+
+	// 6. Test package without TestMain calling testutil.RunWithIsolatedHome must fail.
+	noTestMain := parseSyntheticFile(t, "internal/fake", "internal/fake/fake_test.go", `package fake
+import "testing"
+func TestSomething(t *testing.T) {}
+`)
+	if errs := checkTestPackagesIsolateHome(map[string][]*ast.File{"internal/fake": {noTestMain.astFile}}); len(errs) == 0 {
+		t.Fatal("canary failed: test package without TestMain was not caught")
+	}
+	badTestMain := parseSyntheticFile(t, "internal/fake", "internal/fake/main_test.go", `package fake
+import (
+	"os"
+	"testing"
+)
+func TestMain(m *testing.M) { os.Exit(m.Run()) }
+`)
+	if errs := checkTestPackagesIsolateHome(map[string][]*ast.File{"internal/fake": {badTestMain.astFile}}); len(errs) == 0 {
+		t.Fatal("canary failed: TestMain without testutil.RunWithIsolatedHome was not caught")
+	}
+}
+
+func TestAllTestPackagesIsolateHome(t *testing.T) {
+	testDirs := scanTestPackages(t)
+	for _, errMsg := range checkTestPackagesIsolateHome(testDirs) {
+		t.Error(errMsg)
+	}
+}
+
+func scanTestPackages(t *testing.T) map[string][]*ast.File {
+	t.Helper()
+	dirs := make(map[string][]*ast.File)
+	scan := func(rootDir, pkgPrefix string) {
+		root, err := filepath.Abs(rootDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fset := token.NewFileSet()
+		err = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				if d.Name() == "files" || d.Name() == "testdata" || strings.HasPrefix(d.Name(), ".") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			dir := filepath.ToSlash(filepath.Dir(rel))
+			pkg := pkgPrefix
+			if dir != "." {
+				pkg = pkgPrefix + "/" + dir
+			}
+			parsed, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				return err
+			}
+			dirs[pkg] = append(dirs[pkg], parsed)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("scan %s test files: %v", pkgPrefix, err)
+		}
+	}
+	scan(".", "internal")
+	scan("../cmd", "cmd")
+	if len(dirs) == 0 {
+		t.Fatal("expected non-empty test package list")
+	}
+	return dirs
+}
+
+func checkTestPackagesIsolateHome(testDirs map[string][]*ast.File) []string {
+	var pkgs []string
+	for pkg := range testDirs {
+		pkgs = append(pkgs, pkg)
+	}
+	sort.Strings(pkgs)
+
+	var errs []string
+	for _, pkg := range pkgs {
+		if pkg == "internal/testutil" {
+			continue
+		}
+		ok := false
+		for _, f := range testDirs[pkg] {
+			if fileHasIsolatedTestMain(f) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			errs = append(errs, fmt.Sprintf("%s: test package must define func TestMain(m *testing.M) calling yah/internal/testutil.RunWithIsolatedHome", pkg))
+		}
+	}
+	return errs
+}
+
+func fileHasIsolatedTestMain(astFile *ast.File) bool {
+	if astFile == nil {
+		return false
+	}
+	testutilIdents := make(map[string]bool)
+	dotImport := false
+	for _, imp := range astFile.Imports {
+		unquoted, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || unquoted != modulePrefix+"internal/testutil" {
+			continue
+		}
+		if imp.Name == nil {
+			testutilIdents["testutil"] = true
+		} else if imp.Name.Name == "." {
+			dotImport = true
+		} else if imp.Name.Name != "_" {
+			testutilIdents[imp.Name.Name] = true
+		}
+	}
+	if len(testutilIdents) == 0 && !dotImport {
+		return false
+	}
+	for _, decl := range astFile.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "TestMain" || fn.Body == nil {
+			continue
+		}
+		if !isTestMainSignature(fn.Type) {
+			continue
+		}
+		found := false
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch callee := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				ident, ok := callee.X.(*ast.Ident)
+				if ok && testutilIdents[ident.Name] && callee.Sel.Name == "RunWithIsolatedHome" {
+					found = true
+					return false
+				}
+			case *ast.Ident:
+				if dotImport && callee.Name == "RunWithIsolatedHome" {
+					found = true
+					return false
+				}
+			}
+			return true
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+func isTestMainSignature(ft *ast.FuncType) bool {
+	if ft == nil || ft.Params == nil || len(ft.Params.List) != 1 || ft.Results != nil {
+		return false
+	}
+	param := ft.Params.List[0]
+	if len(param.Names) > 1 {
+		return false
+	}
+	star, ok := param.Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	ident, ok := sel.X.(*ast.Ident)
+	return ok && ident.Name == "testing" && sel.Sel.Name == "M"
 }

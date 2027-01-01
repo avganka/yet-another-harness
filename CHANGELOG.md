@@ -7,6 +7,14 @@
 
 ### Добавлено
 
+- **Context-aware фильтр секретных путей (`internal/core/secretpath.go`, `internal/plugins/secrets.go`, `internal/worktree/include.go`):**
+  - Добавлена функция `core.IsSecretPath` для нормализованного классификатора секретных путей: сохранены прежние правила (`.env*`, SSH-ключи, `*.pem`/`*.key`/`*.p12`/`*.pfx`, `credentials.json`), добавлены `.tfstate*`, `kubeconfig*`, `.kube/config*`, `.docker/config.json`, `.aws/credentials`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.vault-token`, `*.keystore`/`*.jks`/`*.kdbx`/`*.htpasswd`, а также контекстный разбор `secrets` (файлы внутри каталогов `secrets/` / `.secrets/` и не-исходные конфиги/данные вроде `secrets.yaml` блокируются, а исходники и документация вроде `src/secrets.go` и шаблоны `.example`/`.sample`/`.template`/`.dist` пропускаются).
+  - `plugins.CheckSecrets` переведён на `core.IsSecretPath` и `--diff-filter=ACMR` (удаление ранее закоммиченных секретов больше не блокируется).
+  - `worktree.IncludedPaths` и `worktree.CopyIncludedFiles` фильтруют секретные пути, попавшие через glob-маски или каталоги, пропуская только точные литеральные относительные пути из `.worktreeinclude` (без подмены по `basename`).
+- **Авто-изоляция `$HOME` / `~/.yah` в тестах (`internal/testutil`, `main_test.go`, `internal/architecture_test.go`):**
+  - Добавлен test-only пакет `internal/testutil` (`RunWithIsolatedHome`, `IsolateHome`) без внутренних и внешних зависимостей и без вызовов `os.Getenv`/`os.LookupEnv`, изолирующий `HOME`, `USERPROFILE`, `YAH_HOME`, `XDG_*` и `GIT_CONFIG_GLOBAL` во временном каталоге.
+  - Во все 23 тестовых пакета (`cmd/...`, `internal`, `internal/...`) добавлен `TestMain` с вызовом `testutil.RunWithIsolatedHome`.
+  - В `internal/architecture_test.go` добавлены `internal/testutil` в `layerForbiddenMatrix`, запрет продакшн-импорта `internal/testutil`, AST-проверка `TestAllTestPackagesIsolateHome` и негативные canary-фикстуры в `TestArchitectureCanaries`.
 - **Стандартизированный агентный вывод гейтов и machine-wide lock + контроль `loadavg` (`internal/plugins`, `cmd/yah`):**
   - В `internal/plugins/gate_verdict.go` добавлены `ExtractFailureSummary`, `FormatGateVerdict`, `GateFailureError` и `EnsureResultFail`: снятие ANSI-последовательностей, выделение значимых строк ошибок (с fallback на хвост непустых строк), дедупликация с сохранением порядка первого появления, лимит до 20 строк и суффикс `…and N more`, а также машиночитаемый вердикт `RESULT: PASS` / `RESULT: FAIL (<failed>)`.
   - `CheckProjectGateWithCount` и `ProjectGatesPlugin.runRoutineChecks` (single-repo и multi-repo) выполняют все непустые команды `routine_checks` без раннего прерывания на первой упавшей, агрегируют ошибки в единый блок `Failures:` с сохранением подстроки `"0 тест"` при нулевых прогонах; `yah gates check` выводит `RESULT: PASS` на stdout при успехе и `RESULT: FAIL (<шаг>)` при ошибке любого шага.
