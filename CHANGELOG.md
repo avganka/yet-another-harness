@@ -7,6 +7,15 @@
 
 ### Добавлено
 
+- **Context-aware фильтр секретных путей (`internal/core/secretpath.go`, `internal/plugins/secrets.go`, `internal/worktree/include.go`):**
+  - Добавлена функция `core.IsSecretPath` для нормализованного классификатора секретных путей: сохранены прежние правила (`.env*`, SSH-ключи, `*.pem`/`*.key`/`*.p12`/`*.pfx`, `credentials.json`), добавлены `.tfstate*`, `kubeconfig*`, `.kube/config*`, `.docker/config.json`, `.aws/credentials`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.vault-token`, `*.keystore`/`*.jks`/`*.kdbx`/`*.htpasswd`, а также контекстный разбор `secrets` (файлы внутри каталогов `secrets/` / `.secrets/` и не-исходные конфиги/данные вроде `secrets.yaml` блокируются, а исходники и документация вроде `src/secrets.go` и шаблоны `.example`/`.sample`/`.template`/`.dist` пропускаются).
+  - `plugins.CheckSecrets` переведён на `core.IsSecretPath` и `--diff-filter=ACMR` (удаление ранее закоммиченных секретов больше не блокируется).
+  - `worktree.IncludedPaths` и `worktree.CopyIncludedFiles` фильтруют секретные пути, попавшие через glob-маски или каталоги, пропуская только точные литеральные относительные пути из `.worktreeinclude` (без подмены по `basename`).
+- **Авто-изоляция `$HOME` / `~/.yah` в тестах (`internal/testutil`, `main_test.go`, `internal/architecture_test.go`):**
+  - Добавлен test-only пакет `internal/testutil` (`RunWithIsolatedHome`, `IsolateHome`) без внутренних и внешних зависимостей и без вызовов `os.Getenv`/`os.LookupEnv`, изолирующий `HOME`, `USERPROFILE`, `YAH_HOME`, `XDG_*` и `GIT_CONFIG_GLOBAL` во временном каталоге.
+  - Во все 23 тестовых пакета (`cmd/...`, `internal`, `internal/...`) добавлен `TestMain` с вызовом `testutil.RunWithIsolatedHome`.
+  - В `internal/architecture_test.go` добавлены `internal/testutil` в `layerForbiddenMatrix`, запрет продакшн-импорта `internal/testutil`, AST-проверка `TestAllTestPackagesIsolateHome` и негативные canary-фикстуры в `TestArchitectureCanaries`.
+
 - **Улучшения телеметрии токенов, длительности задач и профиль `planner_quick` (`internal/usage`, `internal/core`, `internal/plugins`, `internal/role`, `internal/agentrt`, `internal/flow`):**
   - В `detectRoleFromText` добавлено распознавание статических маркеров `<!-- yah:worker role=<role> -->` и `<!-- yah:role=<role> -->`; в `parseAntigravityTranscript` добавлен fallback на чтение первого `USER_INPUT` из соседнего `transcript_full.jsonl` при обрезке или неопределённой роли/slug (с поддержкой строк >64 КБ), защита от кросс-загрязнения между фичами по чужому slug, классификация сабагентов (`SYSTEM_MESSAGE` без `USER_INPUT`) в роль `subagent` и исключение посторонних/оркестраторских чатов без маркера роли YAH.
   - В `scanOpenCode` добавлен подсчёт `turns` из таблицы `session_message` (`type = 'assistant'`) с безопасным fallback на `0`, если таблица отсутствует.

@@ -97,6 +97,37 @@ func TestSecretsGateCases(t *testing.T) {
 	if err := CheckSecrets(ctx, git, dir, end2, end3); err == nil || !strings.Contains(err.Error(), ".env.local") {
 		t.Fatalf("expected forbidden .env.local failure, got %v", err)
 	}
+
+	// Deleting a previously committed secret file must NOT be blocked.
+	if _, err := git.Run(ctx, dir, "rm", ".env.local"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "remove secret"); err != nil {
+		t.Fatal(err)
+	}
+	end4, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSecrets(ctx, git, dir, end3, end4); err != nil {
+		t.Fatalf("expected deleting .env.local to pass, got %v", err)
+	}
+
+	// Source file named secrets.go must pass.
+	end5 := commitFile(t, dir, "src/secrets.go", "package src\n", "src-secrets")
+	if err := CheckSecrets(ctx, git, dir, end4, end5); err != nil {
+		t.Fatalf("expected src/secrets.go to pass, got %v", err)
+	}
+
+	// Context-aware and #20 secret paths must fail.
+	prev := end5
+	for _, secretRel := range []string{"secrets.yaml", "secrets/main.go", "terraform.tfstate", ".kube/config"} {
+		next := commitFile(t, dir, secretRel, "placeholder=1\n", "add "+secretRel)
+		if err := CheckSecrets(ctx, git, dir, prev, next); err == nil || !strings.Contains(err.Error(), secretRel) {
+			t.Fatalf("expected %s to fail CheckSecrets, got %v", secretRel, err)
+		}
+		prev = next
+	}
 }
 
 func TestWriteZonesBuilderAndReviewer(t *testing.T) {

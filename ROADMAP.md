@@ -153,13 +153,13 @@
 * **Точки интеграции:** `internal/core/state.go`, `internal/role/launch.go`, `internal/plugins/`.
 * **Сложность:** низкая–средняя.
 
-### [ ] 20. Расширенный context-aware фильтр секретных путей
+### [x] 20. Расширенный context-aware фильтр секретных путей
 * **Боль:** базовый список секретных имён файлов пропускает инфраструктурные и пакетные секреты (`.tfstate*`, `kubeconfig*`, токены реестров и хранилища ключей), а наивный фильтр по подстроке `secrets` ложно блокирует обычные исходники вроде `src/secrets.go`.
 * **Решение:** расширить фильтр в `internal/plugins/secrets.go` и `internal/worktree/include.go` (модель `vibe-wt/src/secret_filter.rs`): добавить `.tfstate*`, `kubeconfig*`, `.kube/config*`, `.docker/config.json`, `.aws/credentials`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.vault-token`, `.keystore`, `.jks`, `.kdbx`, `.htpasswd` и учитывать контекст пути, чтобы обычные исходники (`src/secrets.go`) не блокировались, а `secrets.yaml` или `secrets/main.go` блокировались.
 * **Точки интеграции:** `internal/plugins/secrets.go`, `internal/worktree/include.go`.
 * **Сложность:** низкая.
 
-### [ ] 21. Авто-изоляция `$HOME` / `~/.yah` в тестах
+### [x] 21. Авто-изоляция `$HOME` / `~/.yah` в тестах
 * **Боль:** юнит- и интеграционные тесты без принудительной подмены `$HOME` могут случайно прочитать или перезаписать реальный `~/.yah/env.local` или shell rc-файлы разработчика.
 * **Решение:** добавить централизованную изоляцию `$HOME` / `~/.yah` через `TestMain` и хелпер в `internal/testutil` (модель `vibe-test-support` + `user-home-tripwire.sh`), гарантирующую временный домашний каталог на время тестовых прогонов.
 * **Точки интеграции:** `internal/testutil` (новый пакет), `TestMain` в тестовых пакетах.
