@@ -163,6 +163,8 @@ func QuotaUsage(agent, model string, limits map[string]any, nowMs int64) (bool, 
 	if nowMs <= 0 {
 		nowMs = time.Now().UnixMilli()
 	}
+	agent = core.NormalizeAgentID(agent)
+	model, _ = core.NormalizeModelEffort(agent, model, "")
 	var entry map[string]any
 	if agent == "opencode" {
 		prefix, _, _ := strings.Cut(model, "/")
@@ -261,15 +263,22 @@ func QuotaUsage(agent, model string, limits map[string]any, nowMs int64) (bool, 
 
 // ResolveChatModel determines the model used by an existing Orca chat.
 func ResolveChatModel(chat map[string]any, sessions map[string][]string, _ string) string {
+	chatAgent := core.NormalizeAgentID(stringField(chat["agent"]))
 	if m, _ := chat["model"].(string); m != "" {
-		return m
+		norm, _ := core.NormalizeModelEffort(chatAgent, m, "")
+		return norm
 	}
 	sid, _ := chat["orcaSessionId"].(string)
-	chatAgent, _ := chat["agent"].(string)
-	if saved, ok := sessions[sid]; ok && len(saved) >= 2 && saved[0] == chatAgent && saved[1] != "" {
-		return saved[1]
+	if saved, ok := sessions[sid]; ok && len(saved) >= 2 && core.NormalizeAgentID(saved[0]) == chatAgent && saved[1] != "" {
+		norm, _ := core.NormalizeModelEffort(chatAgent, saved[1], "")
+		return norm
 	}
 	return ""
+}
+
+func stringField(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 // CandidatesForRole returns the user-configured (agent, model, effort) priority list
@@ -279,16 +288,18 @@ func CandidatesForRole(role string, cfg core.GateConfig) []ModelCandidate {
 	seen := map[ModelPair]bool{}
 	if cfg.RoleModels != nil {
 		for _, custom := range cfg.RoleModels[role] {
-			if custom.Agent == "" || custom.Model == "" {
+			agent := core.NormalizeAgentID(custom.Agent)
+			model, effort := core.NormalizeModelEffort(agent, custom.Model, custom.Effort)
+			if agent == "" || model == "" {
 				continue
 			}
-			pair := ModelPair{Agent: custom.Agent, Model: custom.Model}
+			pair := ModelPair{Agent: agent, Model: model}
 			if !seen[pair] {
 				seen[pair] = true
 				out = append(out, ModelCandidate{
-					Agent:  custom.Agent,
-					Model:  custom.Model,
-					Effort: custom.Effort,
+					Agent:  agent,
+					Model:  model,
+					Effort: effort,
 				})
 			}
 		}

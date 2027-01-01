@@ -37,19 +37,27 @@ yah info models --runtime orca
 
 ### Для CLI-рантаймов (`codex`, `claude`, `opencode`) — секция `runtime_models`
 
-Опциональное переопределение модели по ролям (если роль не указана, используется настройка по умолчанию самого CLI):
+Опциональное переопределение модели (и опционального уровня усилий `effort`) по ролям — поддерживаются как компактная строка `"<model>"`, так и объект `{"model": "...", "effort": "..."}` (если роль не указана, используется настройка по умолчанию самого CLI):
 
 ```json
 {
   "runtime": "codex",
   "runtime_models": {
-    "planner": "<model-id>",
+    "planner": { "model": "<model-id>", "effort": "high" },
     "builder": "<model-id>",
     "reviewer": "<model-id>",
     "researcher": "<model-id>"
   }
 }
 ```
+
+## Единые идентификаторы (`runtime`, `agent`, `agy`, `Gemini`)
+
+- `runtime` — среда исполнения workflow `yah` (`auto`, `orca`, `opencode`, `codex`, `claude`, `manual`). `antigravity` не является отдельным `runtime`.
+- `agent` — канонический идентификатор агентного бэкенда в `role_models` и `council.members` (`antigravity`, `claude`, `codex`, `opencode`, `manual`).
+- `agy` — имя CLI-бинарника (и env `YAH_AGY_BIN`) для агента `antigravity`; в конфиге и `--members` принимается только как legacy-алиас совместимости.
+- `Gemini` — семейство моделей (Google), доступное, в частности, через агент `antigravity` (наряду с `claude-*` в Antigravity и `google/gemini-*` в OpenCode).
+- `model` и `effort` всегда задаются раздельно; преобразование в формат конкретного CLI (`--effort` для `codex`/`claude`/`agy`, `#variant` для `opencode`) выполняется на границе запуска.
 
 ## Выбор перед запуском (Orca)
 
