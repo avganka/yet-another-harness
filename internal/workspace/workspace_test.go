@@ -95,7 +95,7 @@ func TestWorkspaceRegisterSyncWorktreesScopeAndUnregister(t *testing.T) {
 	if _, _, created, err := InitWorkspaceFile(wsDir, false); err != nil || !created {
 		t.Fatalf("InitWorkspaceFile: created=%v err=%v", created, err)
 	}
-	if added, err := EnsureGitignore(wsDir); err != nil || len(added) != 2 {
+	if added, err := EnsureGitignore(wsDir); err != nil || len(added) != 3 {
 		t.Fatalf("EnsureGitignore: added=%v err=%v", added, err)
 	}
 
@@ -335,6 +335,8 @@ func TestMigrateSingleRepoToWorkspace(t *testing.T) {
 		"docs/agent-workflow/role-builder.md": managedContent,
 		"docs/agent-workflow/custom-local.md": "custom user note\n",
 		"docs/features/feat-1/spec.md":        "# Spec\n",
+		".yah/research/topic-1.md":           "# Topic 1\n",
+		".yah/slop.json":                     `{"rules":[]}` + "\n",
 		"ARCHITECTURE.md":                     "# Billing\nHandles invoices\n",
 		".agents/skills/billing-cli/SKILL.md": "# Custom skill\n",
 	})
@@ -363,6 +365,15 @@ func TestMigrateSingleRepoToWorkspace(t *testing.T) {
 	}
 	if isFile(filepath.Join(srcDir, "docs/features/feat-1/spec.md")) {
 		t.Fatalf("feature artifact should be removed from source when keep_artifacts=false")
+	}
+	if !isFile(filepath.Join(wsDir, ".yah/research/topic-1.md")) {
+		t.Fatalf(".yah/research artifact should be moved to workspace")
+	}
+	if isFile(filepath.Join(srcDir, ".yah/research/topic-1.md")) {
+		t.Fatalf(".yah/research artifact should be removed from source when keep_artifacts=false")
+	}
+	if !isFile(filepath.Join(srcDir, ".yah/slop.json")) {
+		t.Fatalf(".yah/slop.json must remain untouched in source")
 	}
 	if skills := ListServiceSkills(wsDir, "billing"); len(skills) != 1 || skills[0] != "billing--billing-cli" {
 		t.Fatalf("expected custom skill synced, got %v", skills)

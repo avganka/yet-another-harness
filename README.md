@@ -76,7 +76,7 @@ yah migrate
 
 ### Оркестратор на основной ветке (`main`)
 
-При обычном диалоге в `main` без указания роли включается режим **Оркестратора** ([AGENTS.md](internal/templates/files/AGENTS.md), [role-orchestrator.md](internal/templates/files/docs/agent-workflow/role-orchestrator.md)): агент ведёт быстрые обсуждения и читает код без правок в `main`, определяет подходящие доменные паки (`--pack`), а перед запуском задачи открывает одно окно выбора режима (`Planner`, `Planner --quick`, `Researcher`). Глубокие исследования и спайки выносятся в `Researcher`, который всегда фиксирует проверенный отчёт в `docs/research/<slug>.md`.
+При обычном диалоге в `main` без указания роли включается режим **Оркестратора** ([AGENTS.md](internal/templates/files/AGENTS.md), [role-orchestrator.md](internal/templates/files/docs/agent-workflow/role-orchestrator.md)): агент ведёт быстрые обсуждения и читает код без правок в `main`, определяет подходящие доменные паки (`--pack`), а перед запуском задачи открывает одно окно выбора режима (`Planner`, `Planner --quick`, `Researcher`). Глубокие исследования и спайки выносятся в `Researcher`, который всегда фиксирует проверенный отчёт в `.yah/research/<slug>.md`.
 
 ### Жизненный цикл одной фичи
 

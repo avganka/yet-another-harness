@@ -286,3 +286,195 @@ func TestModelKeyAndPlannerQuickFallback(t *testing.T) {
 		t.Fatalf("expected fallback to planner effort=high, got %+v", fbCands)
 	}
 }
+
+type fakeResearchRuntime struct {
+	core.Runtime
+	wtPath string
+}
+
+func (f *fakeResearchRuntime) Name() string { return "fake" }
+func (f *fakeResearchRuntime) ShowWorktree(_ context.Context, root string) (core.WorktreeInfo, error) {
+	return core.WorktreeInfo{ID: "wt-main", Path: root, Branch: "main"}, nil
+}
+func (f *fakeResearchRuntime) PrepareWorktree(_ context.Context, req core.WorktreeRequest) (core.WorktreeInfo, error) {
+	return core.WorktreeInfo{ID: "wt-res", Path: f.wtPath, Branch: req.Branch}, nil
+}
+func (f *fakeResearchRuntime) DispatchRole(_ context.Context, _ *core.Context, _ core.DispatchRequest, buildPrompt func(bool) (string, error)) (core.DispatchResult, error) {
+	if _, err := buildPrompt(false); err != nil {
+		return core.DispatchResult{}, err
+	}
+	return core.DispatchResult{SessionID: "res-1", Delivery: "sent"}, nil
+}
+
+func initRoleGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := git.Run(ctx, dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "init"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLaunchResearcherNoWorktreeEnsuresExcludeAndKeepsStatusClean(t *testing.T) {
+	dir := t.TempDir()
+	initRoleGitRepo(t, dir)
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+
+	// Remove .git/info to verify directory creation as well.
+	commonDir, err := core.GitCommonDir(ctx, git, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.RemoveAll(filepath.Join(commonDir, "info"))
+
+	// Create a linked worktree to verify exclude works across worktrees.
+	wtDir := filepath.Join(t.TempDir(), "wt")
+	if _, err := git.Run(ctx, dir, "worktree", "add", "-b", "feature/other", wtDir); err != nil {
+		t.Fatal(err)
+	}
+
+	h := core.NewContext(wtDir, git, nil, core.NewSingleRepoScope(wtDir, "main"), core.NewFileStateStore(git), core.DefaultGateConfig())
+	h.Runtime = &fakeResearchRuntime{}
+	h.Stdout = io.Discard
+
+	if _, err := Launch(ctx, h, LaunchOptions{
+		Role:       "researcher",
+		Slug:       "spike-x",
+		NoWorktree: true,
+		Task:       "investigate",
+	}); err != nil {
+		t.Fatalf("Launch researcher --no-worktree failed: %v", err)
+	}
+
+	excludePath := filepath.Join(commonDir, "info", "exclude")
+	exclBytes, err := os.ReadFile(excludePath)
+	if err != nil {
+		t.Fatalf("expected info/exclude to exist: %v", err)
+	}
+	if !strings.Contains(string(exclBytes), core.ResearchGitignoreEntry) {
+		t.Fatalf("expected %q in info/exclude, got:\n%s", core.ResearchGitignoreEntry, string(exclBytes))
+	}
+
+	// Second launch is idempotent (no duplicate line).
+	if _, err := Launch(ctx, h, LaunchOptions{
+		Role:       "researcher",
+		Slug:       "spike-x",
+		NoWorktree: true,
+		Task:       "investigate again",
+	}); err != nil {
+		t.Fatalf("second Launch failed: %v", err)
+	}
+	exclBytes2, _ := os.ReadFile(excludePath)
+	if strings.Count(string(exclBytes2), core.ResearchGitignoreEntry) != 1 {
+		t.Fatalf("expected single %q entry, got:\n%s", core.ResearchGitignoreEntry, string(exclBytes2))
+	}
+
+	// Creating .yah/research/spike-x.md keeps git status clean in both main and linked worktree.
+	for _, root := range []string{dir, wtDir} {
+		report := filepath.Join(root, core.ResearchDirRel, "spike-x.md")
+		if err := os.MkdirAll(filepath.Dir(report), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(report, []byte("# Findings\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		status, err := core.StatusPaths(ctx, git, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(status) != 0 {
+			t.Fatalf("expected clean git status in %s, got %v", root, status)
+		}
+	}
+}
+
+func TestLoadResearchContextPriorityAndFallback(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+
+	mainDir := t.TempDir()
+	initRoleGitRepo(t, mainDir)
+	wtDir := filepath.Join(t.TempDir(), "feat-wt")
+	if _, err := git.Run(ctx, mainDir, "worktree", "add", "-b", "feature/demo", wtDir); err != nil {
+		t.Fatal(err)
+	}
+	resWtDir := filepath.Join(t.TempDir(), "res-wt")
+	if err := os.MkdirAll(resWtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. rt == nil && orca == nil and no report -> clear error, no panic.
+	if _, err := LoadResearchContext(ctx, git, nil, nil, wtDir, "missing"); err == nil {
+		t.Fatal("expected error when report is missing and rt/orca are nil")
+	}
+
+	// 2. Worktree fallback when rt is provided (prefers .yah/research over docs/research).
+	resWtLegacy := filepath.Join(resWtDir, core.LegacyResearchDirRel, "topic.md")
+	_ = os.MkdirAll(filepath.Dir(resWtLegacy), 0o755)
+	_ = os.WriteFile(resWtLegacy, []byte("from-wt-legacy"), 0o644)
+	rt := &fakeResearchRuntime{wtPath: resWtDir}
+	got, err := LoadResearchContext(ctx, git, nil, rt, wtDir, "topic")
+	if err != nil || !strings.Contains(got, "from-wt-legacy") {
+		t.Fatalf("expected wt legacy fallback, got err=%v text=%q", err, got)
+	}
+	resWtNew := filepath.Join(resWtDir, core.ResearchDirRel, "topic.md")
+	_ = os.MkdirAll(filepath.Dir(resWtNew), 0o755)
+	_ = os.WriteFile(resWtNew, []byte("from-wt-new"), 0o644)
+	got, err = LoadResearchContext(ctx, git, nil, rt, wtDir, "topic")
+	if err != nil || !strings.Contains(got, "from-wt-new") {
+		t.Fatalf("expected wt new priority, got err=%v text=%q", err, got)
+	}
+
+	// 3. MainCheckout legacy > worktree fallback.
+	mainLegacy := filepath.Join(mainDir, core.LegacyResearchDirRel, "topic.md")
+	_ = os.MkdirAll(filepath.Dir(mainLegacy), 0o755)
+	_ = os.WriteFile(mainLegacy, []byte("from-main-legacy"), 0o644)
+	got, err = LoadResearchContext(ctx, git, nil, nil, wtDir, "topic")
+	if err != nil || !strings.Contains(got, "from-main-legacy") {
+		t.Fatalf("expected main legacy, got err=%v text=%q", err, got)
+	}
+
+	// 4. Local legacy > MainCheckout legacy.
+	localLegacy := filepath.Join(wtDir, core.LegacyResearchDirRel, "topic.md")
+	_ = os.MkdirAll(filepath.Dir(localLegacy), 0o755)
+	_ = os.WriteFile(localLegacy, []byte("from-local-legacy"), 0o644)
+	got, err = LoadResearchContext(ctx, git, nil, nil, wtDir, "topic")
+	if err != nil || !strings.Contains(got, "from-local-legacy") {
+		t.Fatalf("expected local legacy, got err=%v text=%q", err, got)
+	}
+
+	// 5. MainCheckout .yah/research > local legacy (and empty .yah/research is skipped).
+	localNew := filepath.Join(wtDir, core.ResearchDirRel, "topic.md")
+	_ = os.MkdirAll(filepath.Dir(localNew), 0o755)
+	_ = os.WriteFile(localNew, []byte("   \n"), 0o644)
+	mainNew := filepath.Join(mainDir, core.ResearchDirRel, "topic.md")
+	_ = os.MkdirAll(filepath.Dir(mainNew), 0o755)
+	_ = os.WriteFile(mainNew, []byte("from-main-new"), 0o644)
+	got, err = LoadResearchContext(ctx, git, nil, nil, wtDir, "topic")
+	if err != nil || !strings.Contains(got, "from-main-new") {
+		t.Fatalf("expected main new over local legacy (skipping empty local new), got err=%v text=%q", err, got)
+	}
+
+	// 6. Local .yah/research > MainCheckout .yah/research.
+	_ = os.WriteFile(localNew, []byte("from-local-new"), 0o644)
+	got, err = LoadResearchContext(ctx, git, nil, nil, wtDir, "topic")
+	if err != nil || !strings.Contains(got, "from-local-new") {
+		t.Fatalf("expected local new highest priority, got err=%v text=%q", err, got)
+	}
+}

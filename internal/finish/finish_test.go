@@ -900,4 +900,33 @@ func TestSummaryOptionalAndArtifactHashVerification(t *testing.T) {
 			t.Fatalf("expected legacy Cleanup without files map to succeed, got %v", err)
 		}
 	})
+
+	t.Run("Plan local-merge is not blocked by ignored .yah/research report in target checkout", func(t *testing.T) {
+		mainDir, _, _, _, s, h := setupAcceptedFeature(t)
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+
+		commonDir, err := core.GitCommonDir(ctx, h.Git, mainDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := core.EnsureIgnoreLines(filepath.Join(commonDir, "info", "exclude"), core.ResearchGitignoreEntry); err != nil {
+			t.Fatal(err)
+		}
+		researchReport := filepath.Join(mainDir, core.ResearchDirRel, "spike-on-main.md")
+		if err := os.MkdirAll(filepath.Dir(researchReport), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(researchReport, []byte("# Research\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("expected finish.Plan to ignore .yah/research report in target checkout, got: %v", err)
+		}
+		if _, err := finish.Fingerprint(plan); err != nil {
+			t.Fatalf("expected valid finish plan fingerprint, got: %v", err)
+		}
+	})
 }

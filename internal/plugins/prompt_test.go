@@ -468,3 +468,33 @@ func TestWorkspaceContextDownwardDiscoveryRuleCompactAndFull(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptCoreResearcherDynamicHint(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	seedWorkflowDocs(t, dir)
+	hctx := core.NewContext(dir, nil, nil, core.NewSingleRepoScope(dir, "main"), nil, core.DefaultGateConfig())
+	if err := hctx.Register(NewPromptCorePlugin(nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	ev1 := &core.PromptEvent{Role: "researcher", Slug: "alpha", Branch: "main", Root: dir, Task: "t1"}
+	st1, dyn1, _, err := role.AssemblePrompt(ctx, hctx, ev1, false)
+	if err != nil {
+		t.Fatalf("AssemblePrompt alpha: %v", err)
+	}
+	ev2 := &core.PromptEvent{Role: "researcher", Slug: "beta", Branch: "main", Root: dir, Task: "t2"}
+	st2, dyn2, _, err := role.AssemblePrompt(ctx, hctx, ev2, false)
+	if err != nil {
+		t.Fatalf("AssemblePrompt beta: %v", err)
+	}
+	if st1 != st2 {
+		t.Fatal("expected PromptStatic to stay identical across researcher slugs")
+	}
+	if !strings.Contains(dyn1, ".yah/research/alpha.md") || strings.Contains(dyn1, "docs/features/alpha/") {
+		t.Fatalf("unexpected dynamic hint for researcher alpha:\n%s", dyn1)
+	}
+	if !strings.Contains(dyn2, ".yah/research/beta.md") || strings.Contains(dyn2, "docs/features/beta/") {
+		t.Fatalf("unexpected dynamic hint for researcher beta:\n%s", dyn2)
+	}
+}

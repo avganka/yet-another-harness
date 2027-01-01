@@ -135,7 +135,11 @@ func (p *PromptCorePlugin) addDynamicRoutingAndTask(_ context.Context, hctx *cor
 		bin = "yah"
 	}
 	var meta strings.Builder
-	meta.WriteString(fmt.Sprintf("Текущий slug фичи: `%s` (везде в инструкциях подставляй `%s` вместо `<slug>`, папка артефактов `docs/features/%s/`).", ev.Slug, ev.Slug, ev.Slug))
+	if ev.Role == "researcher" {
+		meta.WriteString(fmt.Sprintf("Текущий slug исследования: `%s` (везде в инструкциях подставляй `%s` вместо `<slug>`, файл отчёта `%s/%s.md`).", ev.Slug, ev.Slug, core.ResearchDirRel, ev.Slug))
+	} else {
+		meta.WriteString(fmt.Sprintf("Текущий slug фичи: `%s` (везде в инструкциях подставляй `%s` вместо `<slug>`, папка артефактов `docs/features/%s/`).", ev.Slug, ev.Slug, ev.Slug))
+	}
 	if hctx != nil && hctx.Runtime != nil && hctx.Runtime.Name() != "orca" {
 		meta.WriteString(fmt.Sprintf("\nАктивный рантайм: `%s` (автономный режим без Orca: worktree через `git worktree`, синхронный запуск ролей или ручной handoff).", hctx.Runtime.Name()))
 	}

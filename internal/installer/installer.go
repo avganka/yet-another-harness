@@ -126,16 +126,60 @@ func ApplyBaseLayer(ctx context.Context, git core.GitRunner, opts BaseLayerOptio
 			} else {
 				fmt.Fprintln(stdout, "Добавить — workspace.json (пустой контейнер multi-repo)")
 			}
-			fmt.Fprintln(stdout, "Обновить — .gitignore (repos/, workspace.local.json)")
+			if !selfHost {
+				missing, err := core.MissingIgnoreLines(
+					filepath.Join(absTarget, ".gitignore"),
+					workspace.DefaultReposDir+"/",
+					workspace.LocalConfigName,
+					core.ResearchGitignoreEntry,
+				)
+				if err != nil {
+					return res, err
+				}
+				if len(missing) > 0 {
+					fmt.Fprintf(stdout, "Обновить — .gitignore (%s)\n", strings.Join(missing, ", "))
+				}
+			}
 		} else {
-			if _, _, _, err := workspace.InitWorkspaceFile(absTarget, false); err != nil {
+			_, _, created, err := workspace.InitWorkspaceFile(absTarget, false)
+			if err != nil {
 				return res, err
 			}
-			if _, err := workspace.EnsureGitignore(absTarget); err != nil {
-				return res, err
+			if created {
+				res.RootTouched = append(res.RootTouched, workspace.ConfigName)
 			}
-			res.RootTouched = append(res.RootTouched, workspace.ConfigName, ".gitignore")
+			if !selfHost {
+				added, err := workspace.EnsureGitignore(absTarget)
+				if err != nil {
+					return res, err
+				}
+				if len(added) > 0 && !slices.Contains(res.RootTouched, ".gitignore") {
+					res.RootTouched = append(res.RootTouched, ".gitignore")
+				}
+			}
 			fmt.Fprintln(stdout, "Готов — workspace.json и .gitignore (multi-repo контейнер)")
+		}
+	} else if !selfHost {
+		gitignorePath := filepath.Join(absTarget, ".gitignore")
+		if opts.DryRun {
+			missing, err := core.MissingIgnoreLines(gitignorePath, core.ResearchGitignoreEntry)
+			if err != nil {
+				return res, err
+			}
+			if len(missing) > 0 {
+				fmt.Fprintf(stdout, "Обновить — .gitignore (%s)\n", strings.Join(missing, ", "))
+			}
+		} else {
+			added, err := core.EnsureIgnoreLines(gitignorePath, core.ResearchGitignoreEntry)
+			if err != nil {
+				return res, err
+			}
+			if len(added) > 0 {
+				if !slices.Contains(res.RootTouched, ".gitignore") {
+					res.RootTouched = append(res.RootTouched, ".gitignore")
+				}
+				fmt.Fprintf(stdout, "Обновить — .gitignore (%s)\n", strings.Join(added, ", "))
+			}
 		}
 	}
 
