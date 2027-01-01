@@ -324,3 +324,24 @@ func TestConfigVersionValidationAndSchema(t *testing.T) {
 		t.Fatalf("expected config_version in ConfigSchema fields")
 	}
 }
+
+func TestWarnBaseOverlapConfigMergeAndSchema(t *testing.T) {
+	if !(GitConfig{}).WarnBaseOverlapEnabled() {
+		t.Fatal("expected WarnBaseOverlapEnabled() to default to true")
+	}
+	f := false
+	tr := true
+	baseFalse := &GitConfig{WarnBaseOverlap: &f}
+	if merged := MergeGitConfig(baseFalse, nil); merged.WarnBaseOverlapEnabled() {
+		t.Fatal("expected explicit false in base to survive nil override")
+	}
+	if merged := MergeGitConfig(baseFalse, &GitConfig{DefaultBranch: "develop"}); merged.WarnBaseOverlapEnabled() {
+		t.Fatal("expected explicit false in base to survive override without warn_base_overlap")
+	}
+	if merged := MergeGitConfig(&GitConfig{WarnBaseOverlap: &tr}, baseFalse); merged.WarnBaseOverlapEnabled() {
+		t.Fatal("expected explicit false in override to override true in base")
+	}
+	if _, err := QueryConfigSchema("git.warn_base_overlap"); err != nil {
+		t.Fatalf("QueryConfigSchema(git.warn_base_overlap): %v", err)
+	}
+}

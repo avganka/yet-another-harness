@@ -86,13 +86,13 @@
 * **Точки интеграции:** `internal/architecture_test.go`, `internal/guardrails/guardrails_test.go`, `internal/slop/slop_test.go`, `internal/core/config.go`.
 * **Сложность:** низкая.
 
-### [ ] 12. Anti-gaming / Config Loosening Guard
+### [x] 12. Anti-gaming / Config Loosening Guard
 * **Боль:** в автономном или обычном прогоне `Builder` может «починить» падающий гейт или тест ослаблением `.yah.json`, git-хуков или конфигов линтеров/тестов проекта вместо исправления кода.
 * **Решение:** проверять в `DiffIntegrityPlugin` / `WriteZonesPlugin` изменения `.yah.json` (`gates`, `write_zones`, `git`), git-хуков и конфигов линтеров/тестов проекта: блокировать ослабление правил без явного аппрува человека (например, git-trailer или подтверждение; паттерн `lint-config-guard.ts`).
 * **Точки интеграции:** `internal/plugins/diffintegrity.go`, `internal/plugins/writezones.go`.
 * **Сложность:** низкая–средняя.
 
-### [ ] 13. Git-гигиена в `guardrails` и `GitPolicyPlugin`
+### [x] 13. Git-гигиена в `guardrails` и `GitPolicyPlugin`
 * **Боль:** при работе агента и человека в параллельных worktree в коммит могут попасть частично проиндексированные файлы, случайные вложенные репозитории (`gitlink` `160000`) или конфликтующие правки в те же файлы, которые уже менялись в базовой ветке.
 * **Решение:**
   * отказ `pre-commit` при наличии частично проиндексированных файлов (`refuse-partially-staged.sh`);

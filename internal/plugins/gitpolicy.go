@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -23,6 +24,7 @@ func (p *GitPolicyPlugin) Name() string    { return "gitpolicy" }
 func (p *GitPolicyPlugin) Apply(ctx *core.Context) error {
 	ctx.Hooks.OnPromptStatic(15, p.addStaticPolicy)
 	ctx.Hooks.OnPromptDynamic(35, p.addDynamicPolicy)
+	ctx.Hooks.OnPromptDynamic(36, p.addOverlapWarning)
 	ctx.Hooks.OnBeforeTransition(15, p.validateBeforeTransition)
 	ctx.Hooks.OnPrepareDispatch(15, p.checkServices)
 	ctx.Hooks.OnValidateDone(22, p.validateDone)
@@ -314,6 +316,14 @@ func (p *GitPolicyPlugin) validateDone(ctx context.Context, hctx *core.Context, 
 				errs[idx] = err
 				return
 			}
+			label := ""
+			if hctx.Scope.IsWorkspace() {
+				label = target.Name
+			}
+			if err := CheckGitlinks(ctx, hctx.Git, target.Path, label, target.BaseSHA, target.EndSHA); err != nil {
+				errs[idx] = err
+				return
+			}
 			if !hasPolicy {
 				return
 			}
@@ -325,10 +335,6 @@ func (p *GitPolicyPlugin) validateDone(ctx context.Context, hctx *core.Context, 
 			ticket := sharedTicket
 			if ticket == "" {
 				ticket = g.ExtractTicket(branch)
-			}
-			label := ""
-			if hctx.Scope.IsWorkspace() {
-				label = target.Name
 			}
 			if target.WorkType != "" {
 				g = g.ForTask(target.WorkType)
@@ -344,11 +350,15 @@ func (p *GitPolicyPlugin) validateDone(ctx context.Context, hctx *core.Context, 
 			return err
 		}
 	}
+	collectBaseOverlapWarnings(ctx, hctx, ev)
 	return nil
 }
 
-// CheckGitPolicy runs branch & commit policy checks for a standalone repo (used by `yah gates check`).
+// CheckGitPolicy runs branch, commit, and gitlink policy checks for a standalone repo (used by `yah gates check`).
 func CheckGitPolicy(ctx context.Context, git core.GitRunner, root, baseSHA, endSHA string) error {
+	if err := CheckGitlinks(ctx, git, root, "", baseSHA, endSHA); err != nil {
+		return err
+	}
 	cfg, err := core.LoadGateConfig(root)
 	if err != nil {
 		return err
@@ -510,7 +520,10 @@ func containsTicket(value, ticket string) bool {
 	return ok
 }
 
-func (p *GitPolicyPlugin) checkServices(_ context.Context, h *core.Context, ev *core.TransitionEvent) error {
+func (p *GitPolicyPlugin) checkServices(ctx context.Context, h *core.Context, ev *core.TransitionEvent) error {
+	if ev != nil && (ev.Action == "fix" || ev.Action == "approve" || ev.Action == "recheck") {
+		collectBaseOverlapWarnings(ctx, h, ev)
+	}
 	if ev.Role != "builder" || !h.Scope.IsWorkspace() {
 		return nil
 	}
@@ -600,4 +613,211 @@ func taskLine(role string, g core.GitConfig, branch, key, target, ticket string,
 		return line
 	}
 	return ""
+}
+
+func parseGitmodulesPaths(raw string) map[string]bool {
+	paths := map[string]bool{}
+	inSubmodule := false
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			header := strings.ToLower(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
+			inSubmodule = strings.HasPrefix(header, "submodule ") || header == "submodule"
+			continue
+		}
+		if !inSubmodule {
+			continue
+		}
+		if idx := strings.IndexByte(trimmed, '='); idx > 0 {
+			key := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
+			if key == "path" {
+				val := strings.TrimSpace(trimmed[idx+1:])
+				val = strings.Trim(val, `"'`)
+				val = filepath.ToSlash(strings.TrimPrefix(val, "./"))
+				val = strings.TrimSuffix(val, "/")
+				if val != "" {
+					paths[val] = true
+				}
+			}
+		}
+	}
+	return paths
+}
+
+// CheckGitlinks rejects added or modified gitlink (mode 160000) entries in baseSHA..endSHA
+// that are not declared in .gitmodules at endSHA. Deletions (status D) are allowed.
+func CheckGitlinks(ctx context.Context, git core.GitRunner, repoPath, label, baseSHA, endSHA string) error {
+	if git == nil || baseSHA == "" || endSHA == "" || baseSHA == endSHA {
+		return nil
+	}
+	raw, err := git.RunRaw(ctx, repoPath, "diff", "--raw", "--no-renames", "-z", baseSHA+".."+endSHA)
+	if err != nil {
+		return err
+	}
+	parts := strings.Split(raw, "\x00")
+	var declared map[string]bool
+	loadedModules := false
+	var bad []string
+
+	for i := 0; i+1 < len(parts); {
+		meta := parts[i]
+		if meta == "" {
+			i++
+			continue
+		}
+		relPath := filepath.ToSlash(parts[i+1])
+		i += 2
+		if !strings.HasPrefix(meta, ":") {
+			continue
+		}
+		fields := strings.Fields(meta[1:])
+		if len(fields) < 5 {
+			continue
+		}
+		newMode, status := fields[1], fields[4]
+		if newMode != "160000" || strings.HasPrefix(status, "D") {
+			continue
+		}
+		if !loadedModules {
+			loadedModules = true
+			gmRaw, _, code, gmErr := git.RunWithEnv(ctx, repoPath, nil, "", "show", endSHA+":.gitmodules")
+			if gmErr == nil && code == 0 {
+				declared = parseGitmodulesPaths(gmRaw)
+			} else {
+				declared = map[string]bool{}
+			}
+		}
+		norm := strings.TrimSuffix(strings.TrimPrefix(relPath, "./"), "/")
+		if !declared[norm] {
+			bad = append(bad, relPath)
+		}
+	}
+	if len(bad) > 0 {
+		sort.Strings(bad)
+		prefix := ""
+		if label != "" {
+			prefix = fmt.Sprintf("[%s] ", label)
+		}
+		return fmt.Errorf("%sГейт git-policy: обнаружен случайный gitlink (mode 160000), не объявленный в .gitmodules: %s", prefix, strings.Join(bad, ", "))
+	}
+	return nil
+}
+
+func (p *GitPolicyPlugin) addOverlapWarning(_ context.Context, _ *core.Context, ev *core.PromptEvent) error {
+	if ev == nil || ev.State == nil || len(ev.State.BaseOverlapWarnings) == 0 {
+		return nil
+	}
+	role := strings.ToLower(ev.Role)
+	if role != "builder" && role != "reviewer" {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString("## Предупреждение о пересечении с целевой веткой\n")
+	for _, w := range ev.State.BaseOverlapWarnings {
+		b.WriteString("- ")
+		b.WriteString(w)
+		b.WriteString("\n")
+	}
+	ev.AddDynamic("git-base-overlap", 36, strings.TrimSpace(b.String()))
+	return nil
+}
+
+func collectBaseOverlapWarnings(ctx context.Context, hctx *core.Context, ev *core.TransitionEvent) {
+	if hctx == nil || hctx.Git == nil || hctx.Scope == nil || ev == nil || ev.State == nil {
+		return
+	}
+	if os.Getenv("YAH_NO_OVERLAP_WARN") == "1" {
+		ev.State.BaseOverlapWarnings = nil
+		return
+	}
+	targets := hctx.Scope.Targets(ev.State, ev.EndMap, ev.BaseSHA, ev.EndSHA)
+	if len(targets) == 0 {
+		return
+	}
+	featurePrefix := ""
+	if ev.Slug != "" {
+		featurePrefix = "docs/features/" + ev.Slug + "/"
+	}
+	var warnings []string
+	for _, target := range targets {
+		g, _, err := ResolveTargetGitConfig(hctx.Config, target)
+		if err != nil || !g.WarnBaseOverlapEnabled() {
+			continue
+		}
+		targetBranch := target.EffectiveTarget()
+		if targetBranch == "" {
+			targetBranch = g.DefaultBranch
+		}
+		if targetBranch == "" {
+			targetBranch = "main"
+		}
+		cachedRef := core.CachedBase(ctx, hctx.Git, target.Path, g.Remote, targetBranch)
+		baseRef, err := hctx.Git.Run(ctx, target.Path, "rev-parse", "--verify", "--end-of-options", cachedRef+"^{commit}")
+		if err != nil || baseRef == "" {
+			continue
+		}
+		headRef := target.EndSHA
+		if headRef == "" {
+			headRef = "HEAD"
+		}
+		headSHA, err := hctx.Git.Run(ctx, target.Path, "rev-parse", "--verify", "--end-of-options", headRef+"^{commit}")
+		if err != nil || headSHA == "" {
+			continue
+		}
+		mb, err := hctx.Git.Run(ctx, target.Path, "merge-base", "--end-of-options", headSHA, baseRef)
+		if err != nil || mb == "" || mb == baseRef {
+			continue
+		}
+		baseFiles, err := hctx.Git.Lines(ctx, target.Path, "diff", "--name-only", mb+".."+baseRef)
+		if err != nil || len(baseFiles) == 0 {
+			continue
+		}
+		featFiles, err := hctx.Git.Lines(ctx, target.Path, "diff", "--name-only", mb+".."+headSHA)
+		if err != nil || len(featFiles) == 0 {
+			continue
+		}
+		baseSet := make(map[string]bool, len(baseFiles))
+		for _, f := range baseFiles {
+			norm := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(f), "./"))
+			if featurePrefix != "" && strings.HasPrefix(norm, featurePrefix) {
+				continue
+			}
+			if norm != "" {
+				baseSet[norm] = true
+			}
+		}
+		var overlap []string
+		seen := map[string]bool{}
+		for _, f := range featFiles {
+			norm := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(f), "./"))
+			if baseSet[norm] && !seen[norm] {
+				seen[norm] = true
+				overlap = append(overlap, norm)
+			}
+		}
+		if len(overlap) == 0 {
+			continue
+		}
+		sort.Strings(overlap)
+		total := len(overlap)
+		shown := overlap
+		suffix := ""
+		if total > 5 {
+			shown = overlap[:5]
+			suffix = fmt.Sprintf(", … и ещё %d", total-5)
+		}
+		prefix := ""
+		if hctx.Scope.IsWorkspace() && target.Name != "" {
+			prefix = fmt.Sprintf("[%s] ", target.Name)
+		}
+		warnings = append(warnings, fmt.Sprintf(
+			"%sВ ветке `%s` есть новые коммиты, пересекающиеся с изменёнными файлами фичи (%s%s). Проверь целевую ветку или выполни `FLOW sync`.",
+			prefix, targetBranch, strings.Join(shown, ", "), suffix,
+		))
+	}
+	ev.State.BaseOverlapWarnings = warnings
+	ev.Warnings = append(ev.Warnings, warnings...)
 }

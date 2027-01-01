@@ -813,6 +813,9 @@ func cmdGates(ctx context.Context, args []string) error {
 		if len(args) >= 3 {
 			endSHA = args[2]
 		}
+		if err := plugins.CheckConfigGuard(ctx, git, root, baseSHA, endSHA); err != nil {
+			return err
+		}
 		if err := plugins.CheckGitPolicy(ctx, git, root, baseSHA, endSHA); err != nil {
 			return err
 		}

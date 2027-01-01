@@ -434,3 +434,186 @@ func TestGuardrailsSkipsNonRegularHooksAndPropagatesReadError(t *testing.T) {
 		t.Fatal("expected Install to return ReadFile error for unreadable hook")
 	}
 }
+
+func TestPreCommitBlocksPartialStageAndAllowsCommitAllAndOptOut(t *testing.T) {
+	ctx := context.Background()
+	dir, git := initTestRepo(t, "main")
+	if _, err := Install(ctx, git, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "checkout", "-b", "feature/partial"); err != nil {
+		t.Fatal(err)
+	}
+
+	// File with spaces in path: stage one edit, then modify again in working tree.
+	spaced := filepath.Join(dir, "my file.txt")
+	if err := os.WriteFile(spaced, []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", "my file.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "add my file"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(spaced, []byte("v2-staged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", "my file.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spaced, []byte("v3-unstaged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Regular commit must fail with partial-stage error.
+	_, stderr, code, _ := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "partial")
+	if code == 0 {
+		t.Fatal("expected pre-commit to reject partially staged file")
+	}
+	if !strings.Contains(stderr, "my file.txt") || !strings.Contains(stderr, "YAH_ALLOW_PARTIAL_STAGE=1") {
+		t.Fatalf("expected stderr to list file and YAH_ALLOW_PARTIAL_STAGE=1, got: %q", stderr)
+	}
+
+	// git commit -a stages all tracked changes and must succeed.
+	if _, _, code, err := git.RunWithEnv(ctx, dir, nil, "", "commit", "-a", "-m", "commit all"); err != nil || code != 0 {
+		t.Fatalf("expected git commit -a to succeed, code=%d err=%v", code, err)
+	}
+
+	// YAH_ALLOW_PARTIAL_STAGE=1 bypasses the check.
+	if err := os.WriteFile(spaced, []byte("v4-staged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", "my file.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spaced, []byte("v5-unstaged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code, err := git.RunWithEnv(ctx, dir, []string{"YAH_ALLOW_PARTIAL_STAGE=1"}, "", "commit", "-m", "allow partial"); err != nil || code != 0 {
+		t.Fatalf("expected YAH_ALLOW_PARTIAL_STAGE=1 to succeed, code=%d err=%v stderr=%q", code, err, stderr)
+	}
+
+	// Unborn HEAD with partially staged file must also be blocked.
+	unbornDir := t.TempDir()
+	if _, err := git.Run(ctx, unbornDir, "init", "-b", "feature/unborn"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, unbornDir, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, unbornDir, "config", "user.name", "Test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(ctx, git, unbornDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	uf := filepath.Join(unbornDir, "hello.txt")
+	if err := os.WriteFile(uf, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, unbornDir, "add", "hello.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(uf, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code, _ := git.RunWithEnv(ctx, unbornDir, nil, "", "commit", "-m", "unborn partial"); code == 0 {
+		t.Fatal("expected pre-commit to reject partially staged file on unborn HEAD")
+	}
+}
+
+func TestPreCommitBlocksAccidentalGitlinkAndAllowsSubmoduleAndDeletion(t *testing.T) {
+	ctx := context.Background()
+	dir, git := initTestRepo(t, "main")
+	if _, err := Install(ctx, git, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "checkout", "-b", "feature/gitlink"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a nested git repo and stage it as an accidental gitlink (160000).
+	nested := filepath.Join(dir, "accidental-sub")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested, "init"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested, "config", "user.name", "Test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested, "commit", "-m", "nested"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", "accidental-sub"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, code, _ := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "add accidental gitlink")
+	if code == 0 {
+		t.Fatal("expected pre-commit to reject accidental gitlink 160000")
+	}
+	if !strings.Contains(stderr, "accidental-sub") || !strings.Contains(stderr, "YAH_ALLOW_GITLINK=1") {
+		t.Fatalf("expected stderr to mention accidental-sub and YAH_ALLOW_GITLINK=1, got: %q", stderr)
+	}
+
+	// Declared in .gitmodules -> allowed.
+	gitmodules := "[submodule \"accidental-sub\"]\n\tpath = accidental-sub\n\turl = https://example.com/sub.git\n"
+	if err := os.WriteFile(filepath.Join(dir, ".gitmodules"), []byte(gitmodules), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", ".gitmodules"); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code, err := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "add declared submodule"); err != nil || code != 0 {
+		t.Fatalf("expected declared submodule in .gitmodules to be allowed, code=%d err=%v stderr=%q", code, err, stderr)
+	}
+
+	// Remove .gitmodules and add another accidental gitlink via YAH_ALLOW_GITLINK=1, then verify deletion is allowed.
+	nested2 := filepath.Join(dir, "tmp-sub")
+	if err := os.MkdirAll(nested2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested2, "init"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested2, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested2, "config", "user.name", "Test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested2, "b.txt"), []byte("b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested2, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, nested2, "commit", "-m", "nested2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", "tmp-sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code, err := git.RunWithEnv(ctx, dir, []string{"YAH_ALLOW_GITLINK=1"}, "", "commit", "-m", "force gitlink"); err != nil || code != 0 {
+		t.Fatalf("expected YAH_ALLOW_GITLINK=1 to succeed, code=%d err=%v stderr=%q", code, err, stderr)
+	}
+	if _, err := git.Run(ctx, dir, "rm", "--cached", "tmp-sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code, err := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "remove gitlink"); err != nil || code != 0 {
+		t.Fatalf("expected gitlink deletion to be allowed without env, code=%d err=%v stderr=%q", code, err, stderr)
+	}
+}

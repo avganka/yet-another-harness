@@ -1,10 +1,14 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,15 +16,17 @@ import (
 	"yah/internal/core"
 )
 
-// DiffIntegrityPlugin runs a deterministic Go check on git diff BASE..END after
-// building/fixing to flag test skips, linter/typecheck suppressors, check-config edits,
-// and source code edits without test file changes.
+// DiffIntegrityPlugin runs deterministic checks on git diff BASE..END after
+// building/fixing:
+// 1. OnValidateDone(15): blocking config-loosening guard for protected configs & hooks.
+// 2. OnValidateDone(35): non-blocking flags for test skips, suppressors, check-config, no-tests.
 type DiffIntegrityPlugin struct{}
 
 func NewDiffIntegrityPlugin() *DiffIntegrityPlugin { return &DiffIntegrityPlugin{} }
 func (p *DiffIntegrityPlugin) Name() string          { return "diffintegrity" }
 
 func (p *DiffIntegrityPlugin) Apply(ctx *core.Context) error {
+	ctx.Hooks.OnValidateDone(15, p.checkConfigGuard)
 	ctx.Hooks.OnValidateDone(35, p.checkDiffIntegrity)
 	ctx.Hooks.OnPromptDynamic(48, p.injectDiffIntegrity)
 	return nil
@@ -49,17 +55,55 @@ var suppressorMarkers = []string{
 }
 
 var yahConfigPaths = map[string]bool{
-	".yah.json":                   true,
+	".yah.json":                       true,
 	"docs/agent-workflow/config.json": true,
 }
 
+var yahPolicyKeys = []string{
+	"routine_checks",
+	"timeout_seconds",
+	"hooks",
+	"git",
+	"auto",
+}
+
+var hookManagerExactNames = map[string]bool{
+	".pre-commit-config.yaml": true,
+	".pre-commit-config.yml":  true,
+	"lefthook.yml":            true,
+	"lefthook.yaml":           true,
+	".lefthook.yml":           true,
+	".lefthook.yaml":          true,
+	"lefthook-local.yml":      true,
+	"lefthook-local.yaml":     true,
+	".lefthook-local.yml":     true,
+	".lefthook-local.yaml":    true,
+}
+
 var checkConfigExactNames = map[string]bool{
-	"pyproject.toml": true,
-	"ruff.toml":      true,
-	".ruff.toml":     true,
-	"biome.json":     true,
-	"rustfmt.toml":   true,
-	"clippy.toml":    true,
+	"pyproject.toml":   true,
+	"ruff.toml":        true,
+	".ruff.toml":       true,
+	"biome.json":       true,
+	"biome.jsonc":      true,
+	"rustfmt.toml":     true,
+	".rustfmt.toml":    true,
+	"clippy.toml":      true,
+	".clippy.toml":     true,
+	"pytest.ini":       true,
+	"tox.ini":          true,
+	"setup.cfg":        true,
+	".flake8":          true,
+	"mypy.ini":         true,
+	".mypy.ini":        true,
+	".coveragerc":      true,
+	"detekt.yml":       true,
+	".detekt.yml":      true,
+	"checkstyle.xml":   true,
+	".swiftlint.yml":   true,
+	".rubocop.yml":     true,
+	"phpunit.xml":      true,
+	"phpunit.xml.dist": true,
 }
 
 var checkConfigPatterns = []string{
@@ -68,7 +112,13 @@ var checkConfigPatterns = []string{
 	"eslint.config.*",
 	"tsconfig*.json",
 	".prettierrc*",
+	"prettier.config.*",
 	".stylelintrc*",
+	"stylelint.config.*",
+	"jest.config.*",
+	"vitest.config.*",
+	"playwright.config.*",
+	"cypress.config.*",
 }
 
 func isCheckConfigPath(relPath string) (isCheckCfg bool, isYahCfg bool) {
@@ -76,8 +126,12 @@ func isCheckConfigPath(relPath string) (isCheckCfg bool, isYahCfg bool) {
 	if yahConfigPaths[norm] {
 		return true, true
 	}
+	if strings.HasPrefix(norm, ".husky/") || strings.Contains(norm, "/.husky/") ||
+		strings.HasPrefix(norm, ".githooks/") || strings.Contains(norm, "/.githooks/") {
+		return true, false
+	}
 	base := path.Base(norm)
-	if checkConfigExactNames[base] {
+	if hookManagerExactNames[base] || checkConfigExactNames[base] {
 		return true, false
 	}
 	for _, pat := range checkConfigPatterns {
@@ -257,5 +311,268 @@ func (p *DiffIntegrityPlugin) injectDiffIntegrity(_ context.Context, _ *core.Con
 		b.WriteString("\n")
 	}
 	ev.AddDynamic("diff-integrity", 48, strings.TrimSpace(b.String()))
+	return nil
+}
+
+type configAllowPattern struct {
+	repo    string
+	pattern string
+}
+
+func isOverlyBroadConfigPattern(pat string) bool {
+	norm := strings.TrimSpace(strings.TrimPrefix(filepath.ToSlash(pat), "./"))
+	norm = strings.TrimPrefix(norm, "/")
+	switch norm {
+	case "", "*", "**", "**/*":
+		return true
+	}
+	return false
+}
+
+func loadAllowedConfigPatterns(root, slug string) []configAllowPattern {
+	if root == "" || slug == "" {
+		return nil
+	}
+	specPath := filepath.Join(root, "docs", "features", slug, "spec.md")
+	val, err := core.Field(specPath, "Разрешённые изменения конфигов")
+	if err != nil {
+		return nil
+	}
+	var out []configAllowPattern
+	for _, raw := range strings.Split(val, ",") {
+		item := strings.TrimSpace(raw)
+		item = strings.Trim(item, "`")
+		item = strings.TrimSpace(item)
+		if item == "" || item == "—" || item == "-" || item == "…" || item == "..." ||
+			strings.EqualFold(item, "нет") || strings.EqualFold(item, "none") {
+			continue
+		}
+		var repo, pat string
+		if idx := strings.IndexByte(item, ':'); idx > 0 {
+			repo = strings.TrimSpace(item[:idx])
+			pat = strings.TrimSpace(item[idx+1:])
+		} else {
+			pat = item
+		}
+		if isOverlyBroadConfigPattern(pat) {
+			continue
+		}
+		out = append(out, configAllowPattern{repo: repo, pattern: pat})
+	}
+	return out
+}
+
+func isConfigChangeAllowed(patterns []configAllowPattern, repoName, relPath string) bool {
+	norm := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
+	for _, p := range patterns {
+		if p.repo != "" && p.repo != repoName {
+			continue
+		}
+		normPat := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(p.pattern), "./"))
+		if norm == normPat || core.MatchPathGlob(normPat, norm) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseJSONObject(raw string) (map[string]any, bool) {
+	var v any
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		return nil, false
+	}
+	obj, ok := v.(map[string]any)
+	if !ok || obj == nil {
+		return nil, false
+	}
+	return obj, true
+}
+
+func canonicalPolicyBytes(obj map[string]any) []byte {
+	sub := make(map[string]any, len(yahPolicyKeys))
+	for _, k := range yahPolicyKeys {
+		if v, ok := obj[k]; ok {
+			sub[k] = v
+		}
+	}
+	b, _ := json.Marshal(sub)
+	return b
+}
+
+func isYahConfigPolicyChanged(ctx context.Context, git core.GitRunner, repoPath, baseSHA, endSHA, status, relPath string) (bool, string) {
+	if status == "D" {
+		return true, "файл удалён"
+	}
+	endRaw, _, code, err := git.RunWithEnv(ctx, repoPath, nil, "", "show", endSHA+":"+relPath)
+	if err != nil || code != 0 {
+		return true, "не удалось прочитать конфиг на end-коммите"
+	}
+	endObj, ok := parseJSONObject(endRaw)
+	if !ok {
+		return true, "невалидный или не-объектный JSON"
+	}
+	baseRaw, _, baseCode, baseErr := git.RunWithEnv(ctx, repoPath, nil, "", "show", baseSHA+":"+relPath)
+	var baseObj map[string]any
+	if baseErr != nil || baseCode != 0 {
+		baseObj = map[string]any{}
+	} else {
+		var baseOK bool
+		baseObj, baseOK = parseJSONObject(baseRaw)
+		if !baseOK {
+			return true, "изменён (невалидный JSON в базовом коммите)"
+		}
+	}
+	if !bytes.Equal(canonicalPolicyBytes(baseObj), canonicalPolicyBytes(endObj)) {
+		return true, "изменены policy-секции (routine_checks, timeout_seconds, hooks, git, auto)"
+	}
+	return false, ""
+}
+
+type nameStatusEntry struct {
+	status string
+	path   string
+}
+
+func diffNameStatusNoRenames(ctx context.Context, git core.GitRunner, repoPath, baseSHA, endSHA string) ([]nameStatusEntry, error) {
+	raw, err := git.RunRaw(ctx, repoPath, "diff", "--no-renames", "--name-status", "-z", baseSHA+".."+endSHA)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(raw, "\x00")
+	var out []nameStatusEntry
+	for i := 0; i+1 < len(parts); {
+		st := parts[i]
+		if st == "" {
+			i++
+			continue
+		}
+		p := filepath.ToSlash(parts[i+1])
+		out = append(out, nameStatusEntry{status: st[:1], path: p})
+		i += 2
+	}
+	return out, nil
+}
+
+func (p *DiffIntegrityPlugin) checkConfigGuard(ctx context.Context, hctx *core.Context, ev *core.TransitionEvent) error {
+	if hctx == nil || hctx.Git == nil || hctx.Scope == nil || ev == nil || ev.State == nil {
+		return nil
+	}
+	if ev.FromStage == "reviewing" {
+		return nil
+	}
+	allowed := loadAllowedConfigPatterns(hctx.Root, ev.Slug)
+	targets := hctx.Scope.Targets(ev.State, ev.EndMap, ev.BaseSHA, ev.EndSHA)
+	var violations []string
+
+	for _, t := range targets {
+		if t.BaseSHA == "" || t.EndSHA == "" || t.BaseSHA == t.EndSHA {
+			continue
+		}
+		entries, err := diffNameStatusNoRenames(ctx, hctx.Git, t.Path, t.BaseSHA, t.EndSHA)
+		if err != nil {
+			return err
+		}
+		prefix := ""
+		if hctx.Scope.IsWorkspace() && t.Name != "" {
+			prefix = t.Name + ":"
+		}
+		for _, entry := range entries {
+			isCfg, isYah := isCheckConfigPath(entry.path)
+			if !isCfg {
+				continue
+			}
+			if isConfigChangeAllowed(allowed, t.Name, entry.path) {
+				continue
+			}
+			if isYah {
+				changed, reason := isYahConfigPolicyChanged(ctx, hctx.Git, t.Path, t.BaseSHA, t.EndSHA, entry.status, entry.path)
+				if !changed {
+					continue
+				}
+				violations = append(violations, fmt.Sprintf("  - %s%s (%s)", prefix, entry.path, reason))
+				continue
+			}
+			violations = append(violations, fmt.Sprintf("  - %s%s (статус %s)", prefix, entry.path, entry.status))
+		}
+	}
+
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		return fmt.Errorf(
+			"Гейт anti-gaming: несанкционированное изменение защищённых конфигов проверок/линтеров/git-хуков:\n%s\nДля разрешения согласуй изменения в docs/features/%s/spec.md через поле `- Разрешённые изменения конфигов — <пути/глобы>`.",
+			strings.Join(violations, "\n"), ev.Slug,
+		)
+	}
+	return nil
+}
+
+var allowConfigTrailerRe = regexp.MustCompile(`(?i)^yah-allow-config\s*:\s*(.+)$`)
+
+func hasAllowConfigTrailer(ctx context.Context, git core.GitRunner, root, baseSHA, endSHA, relPath string) bool {
+	out, _, code, err := git.RunWithEnv(ctx, root, nil, "", "log", "-z", "--format=%B", baseSHA+".."+endSHA, "--", relPath)
+	if err != nil || code != 0 {
+		return false
+	}
+	for _, msg := range strings.Split(out, "\x00") {
+		for _, line := range strings.Split(strings.ReplaceAll(msg, "\r\n", "\n"), "\n") {
+			m := allowConfigTrailerRe.FindStringSubmatch(strings.TrimSpace(line))
+			if len(m) == 2 && strings.TrimSpace(m[1]) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CheckConfigGuard checks protected check/linter/hook config changes in baseSHA..endSHA
+// for standalone `yah gates check`. Unlike FLOW done, standalone mode permits bypass via
+// YAH_ALLOW_CONFIG_CHANGE=1 or a non-empty `Yah-Allow-Config: <reason>` trailer on a commit
+// touching the protected path.
+func CheckConfigGuard(ctx context.Context, git core.GitRunner, root, baseSHA, endSHA string) error {
+	if baseSHA == "" || endSHA == "" || baseSHA == endSHA {
+		return nil
+	}
+	if os.Getenv("YAH_ALLOW_CONFIG_CHANGE") == "1" {
+		return nil
+	}
+	entries, err := diffNameStatusNoRenames(ctx, git, root, baseSHA, endSHA)
+	if err != nil {
+		return err
+	}
+	var violations []string
+	for _, entry := range entries {
+		isCfg, isYah := isCheckConfigPath(entry.path)
+		if !isCfg {
+			continue
+		}
+		if isYah {
+			changed, reason := isYahConfigPolicyChanged(ctx, git, root, baseSHA, endSHA, entry.status, entry.path)
+			if !changed {
+				continue
+			}
+			if hasAllowConfigTrailer(ctx, git, root, baseSHA, endSHA, entry.path) {
+				continue
+			}
+			violations = append(violations, fmt.Sprintf("  - %s (%s)", entry.path, reason))
+			continue
+		}
+		if hasAllowConfigTrailer(ctx, git, root, baseSHA, endSHA, entry.path) {
+			continue
+		}
+		violations = append(violations, fmt.Sprintf("  - %s (статус %s)", entry.path, entry.status))
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		return fmt.Errorf(
+			"Гейт anti-gaming: несанкционированное изменение защищённых конфигов проверок/линтеров/git-хуков:\n%s\nДля standalone-разрешения задай YAH_ALLOW_CONFIG_CHANGE=1 или добавь trailer `Yah-Allow-Config: <причина>` в коммит.",
+			strings.Join(violations, "\n"),
+		)
+	}
 	return nil
 }

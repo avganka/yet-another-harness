@@ -23,7 +23,12 @@ func commitFiles(t *testing.T, dir string, files map[string]string) string {
 			t.Fatal(err)
 		}
 	}
-	if _, err := git.Run(ctx, dir, "add", "."); err != nil {
+	args := make([]string, 0, len(files)+2)
+	args = append(args, "add", "--")
+	for rel := range files {
+		args = append(args, rel)
+	}
+	if _, err := git.Run(ctx, dir, args...); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := git.Run(ctx, dir, "commit", "-m", "update"); err != nil {
@@ -103,7 +108,15 @@ func TestDiffIntegrityPluginAndRoutineChecks(t *testing.T) {
 		t.Fatal("expected routine-checks-passed section in reviewer PromptDynamic")
 	}
 
-	// 2. Dirty diff with test skip (incl. #[ignore = "reason"]), suppressor, check-config (.eslintrc.json + .yah.json).
+	// 2. Dirty diff with test skip (incl. #[ignore = "reason"]), suppressor, check-config (.eslintrc.json + .yah.json)
+	// explicitly allowed in spec.md so DiffIntegrityPlugin(15) permits it and DiffIntegrityPlugin(35) records flags.
+	specPath := filepath.Join(dir, "docs", "features", "demo", "spec.md")
+	if err := os.MkdirAll(filepath.Dir(specPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(specPath, []byte("# Спецификация\n\n- Разрешённые изменения конфигов — .eslintrc.json, .yah.json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	dirtyEnd := commitFiles(t, dir, map[string]string{
 		"main_test.go":   "package main\nimport \"testing\"\nfunc TestAdd(t *testing.T) { t.Skip(\"flaky\") }\n",
 		"lib_test.rs":    "#[test]\n#[ignore = \"slow\"]\nfn it_works() {}\n",
@@ -177,5 +190,266 @@ func TestDiffIntegrityPluginAndRoutineChecks(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(state3.DiffIntegrityFlags, "\n"), "no-tests:") {
 		t.Fatalf("expected no-tests flag, got %v", state3.DiffIntegrityFlags)
+	}
+}
+
+func TestConfigGuardBlocksProtectedChangesAndRespectsSpecAllowlist(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	_, base := initRepo(t, dir, map[string]string{
+		".yah.json":               `{"routine_checks":["true"],"preview_url":"http://localhost:3000"}`,
+		".golangci.yml":           "linters:\n  enable: [govet]\n",
+		".husky/pre-commit":       "#!/bin/sh\necho ok\n",
+		"packages/app/tsconfig.json": `{"compilerOptions":{"strict":true}}`,
+	})
+
+	newContext := func() *core.Context {
+		hctx := &core.Context{
+			Root:   dir,
+			Git:    core.NewExecGitRunner(),
+			Scope:  core.NewSingleRepoScope(dir, "main"),
+			Hooks:  core.NewHookBus(),
+			Config: core.DefaultGateConfig(),
+		}
+		if err := RegisterAll(hctx, func(string) (string, bool) { return "stub", true }); err != nil {
+			t.Fatal(err)
+		}
+		return hctx
+	}
+	writeSpec := func(allow string) {
+		specPath := filepath.Join(dir, "docs", "features", "demo", "spec.md")
+		if err := os.MkdirAll(filepath.Dir(specPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		content := "# Спецификация\n"
+		if allow != "" {
+			content += "- Разрешённые изменения конфигов — " + allow + "\n"
+		}
+		if err := os.WriteFile(specPath, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Non-policy edit in .yah.json (preview_url) is allowed without spec approval,
+	// while still setting YahConfigChanged and check-config flag.
+	nonPolicyEnd := commitFiles(t, dir, map[string]string{
+		".yah.json": `{"routine_checks":["true"],"preview_url":"http://localhost:4000"}`,
+	})
+	writeSpec("")
+	stateNonPolicy := &core.FlowState{Stage: "building", Rev: base, End: nonPolicyEnd}
+	if err := newContext().Hooks.EmitValidateDone(ctx, newContext(), &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", BaseSHA: base, EndSHA: nonPolicyEnd, State: stateNonPolicy,
+	}); err != nil {
+		t.Fatalf("non-policy .yah.json edit must be allowed, got: %v", err)
+	}
+	if !stateNonPolicy.YahConfigChanged {
+		t.Fatal("expected YahConfigChanged=true on non-policy .yah.json edit")
+	}
+
+	// 2. Policy edit in .yah.json + linter/hook edits are blocked without spec approval,
+	// and cannot be bypassed via YAH_ALLOW_CONFIG_CHANGE=1 or git trailer or wildcard '*'.
+	policyEnd := commitFiles(t, dir, map[string]string{
+		".yah.json":                  `{"routine_checks":["false"],"preview_url":"http://localhost:4000"}`,
+		".husky/pre-commit":          "#!/bin/sh\nexit 0\n",
+		"packages/app/tsconfig.json": `{"compilerOptions":{"strict":false}}`,
+	})
+	// Add a commit with Yah-Allow-Config trailer to verify FLOW ignores it.
+	git := core.NewExecGitRunner()
+	if _, err := git.Run(ctx, dir, "commit", "--allow-empty", "-m", "chore: allow\n\nYah-Allow-Config: testing bypass"); err != nil {
+		t.Fatal(err)
+	}
+	policyWithTrailerEnd, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("YAH_ALLOW_CONFIG_CHANGE", "1")
+	writeSpec("*, **")
+	hctx := newContext()
+	// Also verify DiffIntegrityPlugin(15) runs BEFORE ProjectGatesPlugin(30):
+	// since routine_checks became ["false"], ProjectGatesPlugin would fail with routine_checks error if it ran first.
+	err = hctx.Hooks.EmitValidateDone(ctx, hctx, &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", BaseSHA: nonPolicyEnd, EndSHA: policyWithTrailerEnd,
+		State: &core.FlowState{Stage: "building", Rev: nonPolicyEnd, End: policyWithTrailerEnd},
+	})
+	if err == nil {
+		t.Fatal("expected config guard to block policy/hook/tsconfig changes even with env, trailer, and wildcard")
+	}
+	if strings.Contains(err.Error(), "routine_checks") && !strings.Contains(err.Error(), ".yah.json") {
+		t.Fatalf("expected config guard (priority 15) to run before ProjectGatesPlugin (30), got: %v", err)
+	}
+
+	// 3. Explicit spec allowlist permits those paths and preserves check-config signal.
+	writeSpec(".yah.json, .husky/**, packages/*/tsconfig.json")
+	stateAllowed := &core.FlowState{Stage: "building", Rev: nonPolicyEnd, End: policyEnd}
+	// Restore routine_checks to ["true"] in working tree or test with valid routine_checks
+	allowedEnd := commitFiles(t, dir, map[string]string{
+		".yah.json": `{"routine_checks":["true"],"timeout_seconds":240}`,
+	})
+	if err := newContext().Hooks.EmitValidateDone(ctx, newContext(), &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", BaseSHA: nonPolicyEnd, EndSHA: allowedEnd, State: stateAllowed,
+	}); err != nil {
+		t.Fatalf("expected spec allowlist to permit config changes, got: %v", err)
+	}
+	if !strings.Contains(strings.Join(stateAllowed.DiffIntegrityFlags, "\n"), "check-config:") {
+		t.Fatalf("expected check-config flag to remain when allowed, got %v", stateAllowed.DiffIntegrityFlags)
+	}
+
+	// 4. Deleting .yah.json or renaming .golangci.yml is blocked.
+	if _, err := git.Run(ctx, dir, "mv", ".golangci.yml", "notes.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "rename linter config"); err != nil {
+		t.Fatal(err)
+	}
+	renameEnd, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSpec("")
+	err = newContext().Hooks.EmitValidateDone(ctx, newContext(), &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", BaseSHA: allowedEnd, EndSHA: renameEnd,
+		State: &core.FlowState{Stage: "building", Rev: allowedEnd, End: renameEnd},
+	})
+	if err == nil {
+		t.Fatal("expected config guard to block renaming .golangci.yml")
+	}
+
+	// 5. Invalid JSON in .yah.json is blocked.
+	invalidEnd := commitFiles(t, dir, map[string]string{
+		".yah.json": `{invalid`,
+	})
+	err = newContext().Hooks.EmitValidateDone(ctx, newContext(), &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", BaseSHA: renameEnd, EndSHA: invalidEnd,
+		State: &core.FlowState{Stage: "building", Rev: renameEnd, End: invalidEnd},
+	})
+	if err == nil {
+		t.Fatal("expected config guard to block invalid JSON in .yah.json")
+	}
+}
+
+func TestCheckConfigGuardStandalone(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	_, base := initRepo(t, dir, map[string]string{
+		".eslintrc.json": "{}",
+	})
+	git := core.NewExecGitRunner()
+	if err := os.WriteFile(filepath.Join(dir, ".eslintrc.json"), []byte(`{"rules":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", ".eslintrc.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "weaken eslint"); err != nil {
+		t.Fatal(err)
+	}
+	noTrailerEnd, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Blocked without env or trailer.
+	if err := CheckConfigGuard(ctx, git, dir, base, noTrailerEnd); err == nil {
+		t.Fatal("expected standalone CheckConfigGuard to block .eslintrc.json change")
+	}
+
+	// Allowed via git trailer on a commit touching the path.
+	if err := os.WriteFile(filepath.Join(dir, ".eslintrc.json"), []byte(`{"rules":{"semi":"off"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", ".eslintrc.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "commit", "-m", "chore: update eslint\n\nYah-Allow-Config: agreed with team"); err != nil {
+		t.Fatal(err)
+	}
+	trailerEnd, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckConfigGuard(ctx, git, dir, base, trailerEnd); err != nil {
+		t.Fatalf("expected Yah-Allow-Config trailer to allow standalone CheckConfigGuard, got: %v", err)
+	}
+
+	// Allowed via YAH_ALLOW_CONFIG_CHANGE=1.
+	t.Setenv("YAH_ALLOW_CONFIG_CHANGE", "1")
+	if err := CheckConfigGuard(ctx, git, dir, base, noTrailerEnd); err != nil {
+		t.Fatalf("expected YAH_ALLOW_CONFIG_CHANGE=1 to allow standalone CheckConfigGuard, got: %v", err)
+	}
+}
+
+type multiRepoTestScope struct {
+	root    string
+	targets []core.RepoTarget
+}
+
+func (m *multiRepoTestScope) IsWorkspace() bool     { return true }
+func (m *multiRepoTestScope) Root() string          { return m.root }
+func (m *multiRepoTestScope) DefaultBranch() string { return "main" }
+func (m *multiRepoTestScope) Targets(_ *core.FlowState, _ map[string]string, _, _ string) []core.RepoTarget {
+	return m.targets
+}
+func (m *multiRepoTestScope) ReadonlyTargets(_ *core.FlowState) []core.ReadonlyTarget { return nil }
+func (m *multiRepoTestScope) ResolveEnds(_ context.Context, _ core.GitRunner, _ string, _ *core.FlowState) (map[string]string, string, error) {
+	return nil, "", nil
+}
+func (m *multiRepoTestScope) MergeCommandHint(_ *core.FlowState, _ string) string { return "" }
+
+func TestConfigGuardMultiRepoAllowlist(t *testing.T) {
+	ctx := context.Background()
+	wsDir := t.TempDir()
+	apiDir := filepath.Join(wsDir, "api")
+	webDir := filepath.Join(wsDir, "web")
+	_, apiBase := initRepo(t, apiDir, map[string]string{".golangci.yml": "version: 1\n"})
+	_, webBase := initRepo(t, webDir, map[string]string{".eslintrc.json": "{}\n"})
+	apiEnd := commitFiles(t, apiDir, map[string]string{".golangci.yml": "version: 2\n"})
+	webEnd := commitFiles(t, webDir, map[string]string{".eslintrc.json": "{\"root\":true}\n"})
+
+	specPath := filepath.Join(wsDir, "docs", "features", "demo", "spec.md")
+	if err := os.MkdirAll(filepath.Dir(specPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Only api:.golangci.yml is allowed, so web:.eslintrc.json must still be blocked.
+	if err := os.WriteFile(specPath, []byte("# Спецификация\n\n- Разрешённые изменения конфигов — api:.golangci.yml\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	implPath := filepath.Join(wsDir, "docs", "features", "demo", "implementation.md")
+	if err := os.WriteFile(implPath, []byte("# Реализация\n\n- Состояние — готова к ревью\n\n## Проверенные файлы и контракты\n\n- `api:.golangci.yml` — ok\n- `web:.eslintrc.json` — ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scope := &multiRepoTestScope{
+		root: wsDir,
+		targets: []core.RepoTarget{
+			{Name: "api", Path: apiDir, BaseSHA: apiBase, EndSHA: apiEnd},
+			{Name: "web", Path: webDir, BaseSHA: webBase, EndSHA: webEnd},
+		},
+	}
+	hctx := &core.Context{
+		Root:   wsDir,
+		Git:    core.NewExecGitRunner(),
+		Scope:  scope,
+		Hooks:  core.NewHookBus(),
+		Config: core.DefaultGateConfig(),
+	}
+	if err := RegisterAll(hctx, func(string) (string, bool) { return "stub", true }); err != nil {
+		t.Fatal(err)
+	}
+	err := hctx.Hooks.EmitValidateDone(ctx, hctx, &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", State: &core.FlowState{Stage: "building"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "web:.eslintrc.json") || strings.Contains(err.Error(), "api:.golangci.yml") {
+		t.Fatalf("expected only web:.eslintrc.json to be blocked, got: %v", err)
+	}
+
+	// Allow web:.eslintrc.json as well.
+	if err := os.WriteFile(specPath, []byte("# Спецификация\n\n- Разрешённые изменения конфигов — api:.golangci.yml, web:.eslintrc.*\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := hctx.Hooks.EmitValidateDone(ctx, hctx, &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", State: &core.FlowState{Stage: "building"},
+	}); err != nil {
+		t.Fatalf("expected multi-repo allowlist to pass, got: %v", err)
 	}
 }
