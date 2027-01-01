@@ -267,13 +267,19 @@ func formatRecoveryLine(displayPath, diskPath string, info os.FileInfo) string {
 	lineDesc := "0 lines"
 	if f, err := os.Open(diskPath); err == nil {
 		defer f.Close()
+		lr := io.LimitReader(f, maxRecoveryLineCountBytes+1)
 		buf := make([]byte, 32*1024)
 		var lines int
+		var totalRead int64
 		var hasData bool
 		var lastByte byte
 		for {
-			n, rerr := f.Read(buf)
+			n, rerr := lr.Read(buf)
 			if n > 0 {
+				totalRead += int64(n)
+				if totalRead > maxRecoveryLineCountBytes {
+					return fmt.Sprintf("- `%s` (%d bytes)\n", displayPath, info.Size())
+				}
 				hasData = true
 				lastByte = buf[n-1]
 				lines += bytes.Count(buf[:n], []byte{'\n'})

@@ -1841,7 +1841,7 @@ func cmdInstall(ctx context.Context, args []string) error {
 
 Устанавливает и настраивает харнесс в проекте.
 В интерактивном терминале запускает компактный мастер настройки (в т.ч. с --no-commit / --workspace);
-с -y/--yes, --dry-run, --with-hooks или вне TTY работает неинтерактивно.
+с -y/--yes, --dry-run, --with-hooks, --with-claude-hook или вне TTY работает неинтерактивно.
 
 Флаги:
   -y, --yes                         Не запрашивать интерактивный ввод (для скриптов и агентов)

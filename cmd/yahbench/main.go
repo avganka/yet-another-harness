@@ -65,21 +65,30 @@ Usage:
 `)
 }
 
+func parseSubcommandFlags(fs *flag.FlagSet, args []string) (bool, error) {
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(os.Stdout)
+			fs.Usage()
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
 func cmdCheck(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	templatesDir := fs.String("templates-dir", "", "override templates directory")
 	baselinePath := fs.String("baseline", "", "override baseline JSON path")
 	metricsPath := fs.String("metrics", "", "optional yah-metrics.jsonl path for S8 check")
 	strict := fs.Bool("strict", false, "treat warnings as errors")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fs.SetOutput(os.Stdout)
-			fs.Usage()
-			return 0, nil
-		}
+	if help, err := parseSubcommandFlags(fs, args); err != nil {
 		return 2, err
+	} else if help {
+		return 0, nil
 	}
 
 	res, err := bench.Check(ctx, bench.CheckOptions{
@@ -108,18 +117,12 @@ func cmdCheck(ctx context.Context, args []string) (int, error) {
 
 func cmdReport(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	metricsPath := fs.String("metrics", "", "path to yah-metrics.jsonl")
 	since := fs.String("since", "", "filter events since YYYY-MM-DD")
 	target := fs.String("target", "", "filter by target_branch")
 	versions := fs.String("version", "", "comma-separated yah_version filter")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fs.SetOutput(os.Stdout)
-			fs.Usage()
-			return nil
-		}
+	if help, err := parseSubcommandFlags(fs, args); err != nil || help {
 		return err
 	}
 
@@ -157,7 +160,6 @@ func cmdReport(ctx context.Context, args []string) error {
 
 func cmdEval(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	runtimeName := fs.String("runtime", "codex", "agent runtime: codex|claude|opencode")
 	model := fs.String("model", "", "model override")
 	effort := fs.String("effort", "", "reasoning effort override")
@@ -169,12 +171,7 @@ func cmdEval(ctx context.Context, args []string) error {
 	budgetTokens := fs.Int64("budget-tokens", 0, "max token budget per run")
 	outDir := fs.String("out", "", "directory to write eval-report.json and eval-report.md")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fs.SetOutput(os.Stdout)
-			fs.Usage()
-			return nil
-		}
+	if help, err := parseSubcommandFlags(fs, args); err != nil || help {
 		return err
 	}
 

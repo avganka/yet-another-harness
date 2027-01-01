@@ -308,13 +308,8 @@ func parseSemVer(v string) (semVer, bool) {
 		return out, false
 	}
 	for i, p := range parts {
-		if p == "" {
+		if !isASCIIDigits(p) {
 			return out, false
-		}
-		for j := 0; j < len(p); j++ {
-			if p[j] < '0' || p[j] > '9' {
-				return out, false
-			}
 		}
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 0 {

@@ -22,19 +22,20 @@ func parseJSONLinesUsage(raw string, parseLine usageLineParser) core.TokenUsage 
 		if json.Unmarshal([]byte(trimmed), &obj) != nil {
 			continue
 		}
-		if u := parseLine(obj); !u.IsZero() {
-			total.Add(u)
-		}
+		total.Add(parseLine(obj))
 	}
 	return total
 }
 
 func parseClaudeUsage(raw string) core.TokenUsage {
 	return parseJSONLinesUsage(raw, func(obj map[string]any) core.TokenUsage {
-		if typ, _ := obj["type"].(string); typ == "assistant" {
+		var u core.TokenUsage
+		typ, _ := obj["type"].(string)
+		switch typ {
+		case "assistant":
 			if msg, ok := obj["message"].(map[string]any); ok {
 				if content, ok := msg["content"].([]any); ok {
-					var extra core.TokenUsage
+					sawToolUse := false
 					for _, b := range content {
 						bm, ok := b.(map[string]any)
 						if !ok {
@@ -42,48 +43,66 @@ func parseClaudeUsage(raw string) core.TokenUsage {
 						}
 						switch bm["type"] {
 						case "tool_use":
-							extra.ToolTurns++
+							sawToolUse = true
 						case "text":
 							if txt, _ := bm["text"].(string); txt != "" {
-								extra.VisibleChars += int64(len(txt))
+								u.VisibleChars += int64(len(txt))
 							}
 						}
 					}
-					return extra
+					if sawToolUse {
+						u.ToolTurns = 1
+					}
 				}
 			}
-		}
-		if typ, _ := obj["type"].(string); typ == "user" {
-			if isMeta, _ := obj["isMeta"].(bool); !isMeta {
-				return core.TokenUsage{UserTurns: 1}
+		case "user":
+			if isMeta, _ := obj["isMeta"].(bool); !isMeta && !claudeUserIsToolResult(obj) {
+				u.UserTurns = 1
 			}
 		}
-		uMap, ok := obj["usage"].(map[string]any)
-		if !ok {
-			return core.TokenUsage{}
-		}
-		u := core.TokenUsage{
-			InputTokens:      asInt64(uMap["input_tokens"]),
-			CacheReadTokens:  asInt64(uMap["cache_read_input_tokens"]),
-			CacheWriteTokens: asInt64(uMap["cache_creation_input_tokens"]),
-			OutputTokens:     asInt64(uMap["output_tokens"]),
-		}
-		if details, ok := uMap["output_tokens_details"].(map[string]any); ok {
-			if thinking := asInt64(details["thinking_tokens"]); thinking > 0 {
-				u.ReasoningTokens = thinking
-				if u.OutputTokens >= thinking {
-					u.OutputTokens -= thinking
+		if uMap, ok := obj["usage"].(map[string]any); ok {
+			tok := core.TokenUsage{
+				InputTokens:      asInt64(uMap["input_tokens"]),
+				CacheReadTokens:  asInt64(uMap["cache_read_input_tokens"]),
+				CacheWriteTokens: asInt64(uMap["cache_creation_input_tokens"]),
+				OutputTokens:     asInt64(uMap["output_tokens"]),
+			}
+			if details, ok := uMap["output_tokens_details"].(map[string]any); ok {
+				if thinking := asInt64(details["thinking_tokens"]); thinking > 0 {
+					tok.ReasoningTokens = thinking
+					if tok.OutputTokens >= thinking {
+						tok.OutputTokens -= thinking
+					}
 				}
 			}
-		}
-		if !u.IsZero() {
-			u.Turns = int(asInt64(obj["num_turns"]))
-			if u.Turns <= 0 {
-				u.Turns = 1
+			if !tok.IsZero() {
+				tok.Turns = int(asInt64(obj["num_turns"]))
+				if tok.Turns <= 0 {
+					tok.Turns = 1
+				}
 			}
+			u.Add(tok)
 		}
 		return u
 	})
+}
+
+func claudeUserIsToolResult(obj map[string]any) bool {
+	msg, ok := obj["message"].(map[string]any)
+	if !ok {
+		return false
+	}
+	content, ok := msg["content"].([]any)
+	if !ok {
+		return false
+	}
+	for _, b := range content {
+		bm, ok := b.(map[string]any)
+		if ok && bm["type"] == "tool_result" {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCodexUsage(raw string) core.TokenUsage {

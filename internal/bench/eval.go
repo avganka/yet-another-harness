@@ -809,7 +809,7 @@ func (r *AgentRTRunner) Run(ctx context.Context, req EvalRunRequest) (EvalRunRes
 	if res.Usage != nil {
 		out.Usage = *res.Usage
 	}
-	if out.SessionID != "" && (out.Usage.IsZero() || out.Usage.UserTurns == 0 || out.Usage.ToolTurns == 0 || out.Usage.VisibleChars == 0) {
+	if !req.Resume && out.SessionID != "" && (out.Usage.IsZero() || out.Usage.UserTurns == 0 || out.Usage.ToolTurns == 0 || out.Usage.VisibleChars == 0) {
 		if rep, uerr := usage.Collect(ctx, r.git, req.WorkDir, usage.Options{Slug: req.Slug, Worktree: req.WorkDir}); uerr == nil {
 			for _, sess := range rep.Sessions {
 				if sess.SessionID != out.SessionID {

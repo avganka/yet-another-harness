@@ -338,8 +338,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		wg.Add(1)
 		go func(idx int, m Member) {
 			defer wg.Done()
-			m.Agent = core.NormalizeAgentID(m.Agent)
-			m.Model, m.Effort = core.NormalizeModelEffort(m.Agent, m.Model, m.Effort)
+			normErr := normalizeAndValidateMember(&m)
 			mStart := time.Now()
 			prompt := BuildBlindPrompt(dir, m.Lens, brief)
 
@@ -352,11 +351,11 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				}
 				return
 			}
-			if (m.Model != "" && !core.ValidFlagValue(m.Model)) || (m.Effort != "" && !core.ValidFlagValue(m.Effort)) {
+			if normErr != nil {
 				results[idx] = MemberResult{
 					Member:     m,
 					Status:     StatusError,
-					Error:      "некорректная модель или effort",
+					Error:      core.Redact(normErr.Error()),
 					DurationMs: time.Since(mStart).Milliseconds(),
 				}
 				return
