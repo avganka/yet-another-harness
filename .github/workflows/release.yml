@@ -34,7 +34,7 @@ jobs:
           go vet ./...
           go test ./...
 
-      - name: Build release archives
+      - name: Verify release tag and changelog
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
@@ -45,6 +45,13 @@ jobs:
             [[ "$TAG" == v* ]] || TAG="v${TAG}"
           fi
           [[ "$TAG" != *-rc.* ]] || { echo "RC builds are local only"; exit 1; }
+          go run ./cmd/changelog verify "${TAG}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Build release archives
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG}"
           VERSION="${TAG#v}"
           COMMIT="$(git rev-parse --short HEAD)"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -86,7 +93,6 @@ jobs:
           (cd dist && sha256sum yah_* > checksums.txt)
           ls -lh dist/
           cat dist/checksums.txt
-          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
 
       - name: Generate release notes
         run: |
@@ -115,16 +121,8 @@ jobs:
           if [[ -n "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]]; then
             printf '%s\n' "$BODY" > "$NOTES"
           else
-            PREV_TAG="$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n1 || true)"
-            if [[ -n "$PREV_TAG" ]]; then
-              printf '### Изменения с %s\n\n' "$PREV_TAG" > "$NOTES"
-              git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:'- %s (%h)' >> "$NOTES"
-              printf '\n' >> "$NOTES"
-            else
-              printf '### Изменения\n\n' > "$NOTES"
-              git log -n 30 --no-merges --pretty=format:'- %s (%h)' >> "$NOTES"
-              printf '\n' >> "$NOTES"
-            fi
+            echo "ERROR: section ## [${VER}] in CHANGELOG.md is empty or missing" >&2
+            exit 1
           fi
 
           cat >> "$NOTES" <<'EOF'
