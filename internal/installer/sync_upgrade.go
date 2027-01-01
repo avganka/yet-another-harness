@@ -520,10 +520,12 @@ type SyncUpgradeInput struct {
 	RootGitPreset       map[string]any
 	ServiceGitOverrides map[string]map[string]any // key: relative service path
 	Council             *core.CouncilConfig
-	EmbeddedDocs        *bool
-	RoutineChecks       []string
-	SetRoutineChecks    bool
-	TimeoutSeconds      int
+	EmbeddedDocs          *bool
+	RoutineChecks         []string
+	SetRoutineChecks      bool
+	TimeoutSeconds        int
+	CreateWorktreeInclude []string
+	EnableClaudeBridge    bool
 }
 
 // SyncUpgradeResult describes files modified by ApplySyncUpgrade.
@@ -643,6 +645,26 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 		res.AgentsResult = agRes
 		if agRes.Touched {
 			res.RootTouched = append(res.RootTouched, "AGENTS.md")
+		}
+	}
+
+	if len(in.CreateWorktreeInclude) > 0 {
+		created, err := EnsureWorktreeInclude(root, in.CreateWorktreeInclude)
+		if err != nil {
+			return res, err
+		}
+		if created {
+			res.RootTouched = append(res.RootTouched, ".worktreeinclude")
+		}
+	}
+
+	if in.EnableClaudeBridge {
+		touched, _, err := EnsureClaudeBridge(root)
+		if err != nil {
+			return res, err
+		}
+		if touched {
+			res.RootTouched = append(res.RootTouched, "CLAUDE.md")
 		}
 	}
 

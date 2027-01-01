@@ -221,7 +221,7 @@ func (r *migrationReport) detectProject(workspaceHint bool) {
 		addSignal("legacy_cli: обнаружены устаревшие вызовы yah v0.1-v0.2")
 	}
 	if !r.ConfigOnly && !fileExists(filepath.Join(r.Target, ".worktreeinclude")) {
-		d.WorktreeIncludeHints = detectWorktreeIncludeHints(r.Target)
+		d.WorktreeIncludeHints = DetectWorktreeIncludeHints(r.Target)
 	}
 
 	// 7. Workspace-specific warnings (redundant or conflicting default_branch in workspace.json).
@@ -524,9 +524,9 @@ func workspaceConfigHasRedundantDefaultBranch(root string, detGit *detectedGit) 
 	return false
 }
 
-// detectWorktreeIncludeHints checks for common local-dev untracked files (names only, never contents)
+// DetectWorktreeIncludeHints checks for common local-dev untracked files (names only, never contents)
 // that should be listed in .worktreeinclude so feature worktrees work immediately.
-func detectWorktreeIncludeHints(root string) []string {
+func DetectWorktreeIncludeHints(root string) []string {
 	candidates := []string{
 		".env", ".env.local", ".env.development", ".env.development.local",
 		".npmrc", "local.properties", ".dev.vars",

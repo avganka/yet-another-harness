@@ -83,11 +83,11 @@ func (r *CodexRuntime) DispatchRole(
 	} else {
 		args = []string{"exec", "--json"}
 		if req.Dispatched && os.Getenv("YAH_CODEX_FULL_AUTO") != "0" {
-			if req.Role == "reviewer" {
-				args = append(args, "-s", "read-only")
-			} else {
-				args = append(args, "--full-auto")
+			sandbox := strings.TrimSpace(os.Getenv("YAH_CODEX_SANDBOX"))
+			if sandbox == "" {
+				sandbox = "workspace-write"
 			}
+			args = append(args, "-s", sandbox)
 		}
 		if model != "" {
 			args = append(args, "--model", model)

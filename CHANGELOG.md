@@ -7,6 +7,11 @@
 
 ### Добавлено
 
+- **Opt-in `.worktreeinclude` и мост `CLAUDE.md` → `@AGENTS.md` в `yah install` / `yah sync`:**
+  - В `internal/installer` экспортирован статический автодетект имён локальных файлов `DetectWorktreeIncludeHints` (без чтения содержимого), добавлены `EnsureWorktreeInclude` (create-if-absent, никогда не перезаписывает существующий файл), `InspectClaudeBridge` / `EnsureClaudeBridge` (неразрушающее добавление `@AGENTS.md` с сохранением пользовательского текста и UTF-8 BOM, идемпотентный no-op и защита от не-обычных файлов) и поля `CreateWorktreeInclude` / `EnableClaudeBridge` в `SyncUpgradeInput`.
+  - В интерактивном `yah install` (`internal/wizard`) оба пункта добавлены в конец меню `2. Настроить опции` (без сдвига нумерации `1..7` и без показа в self-host) с отображением в карточке и включением в единый автокоммит; при `1. Установить/Обновить (Enter)` и `yah install --yes` файлы `.worktreeinclude` и `CLAUDE.md` не создаются и не изменяются.
+  - В `SyncWithReport` (`SyncReport.Warnings`) и `PrintOptionalHints` добавлены неразрушающее предупреждение о затенении `AGENTS.md` существующим `CLAUDE.md` без `@AGENTS.md` и подсказка по созданию `.worktreeinclude` при наличии локальных кандидатов.
+
 - **Выборочное чтение конфигурации и схемы (`yah info config [--schema] [--json] [ключ...]`):**
   - В `internal/core` добавлены `QueryConfig` и `QueryConfigSchema` (`internal/core/config_query.go`), а также поля `preview_url` и `preview_ready_timeout` в `GateConfig` для полной согласованности с `ConfigSchema()`.
   - `yah info config <ключ...> [--json]` возвращает только запрошенные эффективные значения `.yah.json` (или `docs/agent-workflow/config.json` / дефолтов) в компактном текстовом формате (`значение` для 1 скаляра, `key=value` для нескольких ключей, 1-строчный JSON для массивов/объектов и `--json`), не выгружая весь конфиг в контекст агента.
@@ -22,6 +27,10 @@
 
 ### Изменено
 
+- **Нативные интерактивные вопросы в шаблонах ролей:**
+  - В `internal/templates/files/docs/agent-workflow/interview.md` добавлено правило предпочитать нативный интерактивный инструмент вопросов рантайма (`ask_question`, `AskUserQuestion`, `request_user_input_async` / `request_user_input`, `question`) с fallback на `yah ask` и текстовый раунд, а также убрана устаревшая формулировка про подталкивание к «да».
+  - В `internal/templates/files/docs/agent-workflow/planner-grilling.md` явно указан `ask_question` для Antigravity/Orca; предыдущий SHA256 добавлен в `internal/templates/previous-workflow.txt` для бесконфликтного `yah sync`.
+
 - **Упрощён `yah install` и унифицирован движок установки с `yah sync`:**
   - Интерактивный `yah install` в TTY переведён на модель «единая человекочитаемая карточка автодетекта → 1 Enter (или выборочная настройка опций через пункт 2)» с поддержкой `embedded_docs`, `council`, `GitFlow`, `routine_checks`, `runtime`/`role_models` и git-хуков; убраны `fresh_builder_on_fix`, `fs_observation`, обязательный запрос пути и вопрос про автокоммит.
   - `yah install` и `yah sync` переведены на общее базовое ядро (`installer.ApplyBaseLayer`), общий писатель конфига на `json.RawMessage` (`installer.ApplySyncUpgrade`, удалены `writeMergedGateConfig` и `presetConfig`), обновление управляемого блока `AGENTS.md` и защиту от затенения `docs/agent-workflow/config.json`.
@@ -33,6 +42,8 @@
 - **Поддержка legacy Python-харнесса:** из `internal/templates` и `internal/installer` удалены `LegacyPythonFiles`, `.py`-хеши в `previous-workflow.txt`, автоудаление `docs/agent-workflow/*.py` при установке/миграции, парсинг `MODELS` из `docs/agent-workflow/feature_role.py`, соответствующие тесты и упоминания в скилле `$migrate` и документации (поддержка пользовательских Python-проектов и миграция JSON-конфигов сохранены).
 
 ### Исправлено
+
+- **`CodexRuntime.DispatchRole` (`internal/agentrt/codex.go`) для `codex-cli 0.180.0`:** убран удалённый флаг `--full-auto` и ветка `-s read-only` для `reviewer`; для всех dispatched-ролей (при `YAH_CODEX_FULL_AUTO != "0"`) передаётся `-s workspace-write` или значение `YAH_CODEX_SANDBOX` (защита файлов при ревью обеспечивается `WriteZonesPlugin`).
 
 - **Безопасность `guardrails.installHooks`:** добавлена проверка `os.Lstat` (симлинки и не-обычные файлы пропускаются без перезаписи как `skipped (non-regular hook)`), а ошибки `os.ReadFile`, отличные от `os.IsNotExist`, возвращаются явно вместо перезаписи файла.
 
