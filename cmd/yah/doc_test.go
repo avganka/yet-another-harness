@@ -28,24 +28,18 @@ func TestEmbeddedDoc(t *testing.T) {
 	for arg, rel := range map[string]string{
 		"packs/backend":               "docs/agent-workflow/packs/backend.md",
 		"packs/backend.md":            "docs/agent-workflow/packs/backend.md",
-		"backend-safety/db-migration": "internal_ref_backend",
-		"ui-design/signs":             "internal_ref_ui",
+		"backend-safety/db-migration": ".agents/skills/backend-safety/references/db-migration.md",
+		"ui-design/signs":             ".agents/skills/ui-design/references/signs.md",
 	} {
 		var out strings.Builder
-		wantRel := rel
-		if rel == "internal_ref_backend" {
-			wantRel = ".agents/skills/backend-safety/references/db-migration.md"
-		} else if rel == "internal_ref_ui" {
-			wantRel = ".agents/skills/ui-design/references/signs.md"
-		}
-		want, _ := templates.ReadDoc(wantRel)
+		want, _ := templates.ReadDoc(rel)
 		if err := cmdDoc([]string{arg}, &out); err != nil || out.String() != want || want == "" {
 			t.Fatalf("%s: err=%v len=%d", arg, err, out.Len())
 		}
 	}
 
 	// Reject path traversal and invalid paths.
-	for _, bad := range []string{"", ".", "..", "../roles", "a/b/c", `a\b`, "/roles", "roles/", "a//b", "ui-design/.."} {
+	for _, bad := range []string{"", ".", "..", ".md", "..md", "../roles", "a/b/c", `a\b`, "/roles", "roles/", "a//b", "ui-design/.."} {
 		var out strings.Builder
 		if err := cmdDoc([]string{bad}, &out); err == nil {
 			t.Fatalf("expected error for invalid doc path %q", bad)

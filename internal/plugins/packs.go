@@ -264,11 +264,6 @@ func resolveSingleRepoPacks(
 		totalFrontend = 1
 	}
 
-	totalBackend := 0
-	if core.HasPack(activePacks, "backend") {
-		totalBackend = 1
-	}
-
 	return packResolution{
 		packs:             activePacks,
 		hasExplicitChoice: hasExplicitChoice,
@@ -276,7 +271,6 @@ func resolveSingleRepoPacks(
 		isWS:              false,
 		compactWS:         false,
 		totalFrontend:     totalFrontend,
-		totalBackend:      totalBackend,
 	}
 }
 
