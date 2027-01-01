@@ -365,7 +365,7 @@ func cmdUsage(ctx context.Context, args []string) error {
 
 func cmdFlow(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah flow [<slug>] <action> [arg] [--reorient] [--auto] [--until accepted|draft-pr|finish] [--max-wall-time 30m] [--step-timeout 15m] [--max-steps 8] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime auto|orca|opencode|codex|claude|manual]")
+		fmt.Println("Использование: yah flow [<slug>] <action> [arg] [--reorient] [--auto] [--until accepted|draft-pr|finish] [--max-wall-time 30m] [--step-timeout 15m] [--max-steps 8] [--draft] [--cleanup] [--fresh|--reuse] [--reason ...] [--clear] [--runtime auto|orca|opencode|codex|claude|manual]")
 		return nil
 	}
 	// Parse flexible order: flags may appear anywhere.
@@ -380,6 +380,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 	stepTimeoutFlag := ""
 	maxStepsFlag := 0
 	draftFlag := false
+	cleanupFlag := false
 	reorientFlag := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -393,6 +394,8 @@ func cmdFlow(ctx context.Context, args []string) error {
 			autoFlag = true
 		case "--draft":
 			draftFlag = true
+		case "--cleanup":
+			cleanupFlag = true
 		case "--reorient":
 			reorientFlag = true
 		case "--until":
@@ -454,6 +457,9 @@ func cmdFlow(ctx context.Context, args []string) error {
 	if reorientFlag && action != "status" {
 		return errors.New("Флаг --reorient поддерживается только для action=status.")
 	}
+	if cleanupFlag && action != "finish" {
+		return errors.New("Флаг --cleanup поддерживается только для action=finish.")
+	}
 	root, err := gitTopLevel(ctx)
 	if err != nil {
 		return err
@@ -486,6 +492,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 		StepTimeout: stepTimeoutFlag,
 		MaxSteps:    maxStepsFlag,
 		Draft:       draftFlag,
+		Cleanup:     cleanupFlag,
 		Reorient:    reorientFlag,
 	})
 }

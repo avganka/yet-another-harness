@@ -41,6 +41,7 @@ type Options struct {
 	StepTimeout string // --step-timeout 15m
 	MaxSteps    int    // --max-steps 8
 	Draft       bool   // --draft on `finish-plan` / `finish`
+	Cleanup     bool   // --cleanup on `finish`
 	Reorient    bool   // --reorient on `status`
 	NowFn       func() int64
 	// DispatchFn overrides in-process role.Launch (useful in unit tests).
@@ -53,6 +54,12 @@ type pendingDispatch struct {
 	prevStage  string
 	afterEv    *core.TransitionEvent
 	dispatchFn func(ctx context.Context, hctx *core.Context, opts role.LaunchOptions) (map[string]any, error)
+}
+
+type pendingCleanup struct {
+	state          core.FlowState
+	expectedCommit string
+	fromFinish     bool
 }
 
 // Run acquires the per-feature flock, performs the state transition, and releases the lock
@@ -71,7 +78,10 @@ func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 		defer releaseRunLock(runLock)
 	}
 
-	var pending *pendingDispatch
+	var (
+		pending    *pendingDispatch
+		cleanupReq *pendingCleanup
+	)
 	err := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(state *core.FlowState, saveRaw func(string) error) error {
 		save := func(nextStage string) error {
 			if err := saveRaw(nextStage); err != nil {
@@ -83,11 +93,14 @@ func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 			return nil
 		}
 		var terr error
-		pending, terr = transitionLocked(ctx, hctx, opts, state, save)
+		pending, cleanupReq, terr = transitionLocked(ctx, hctx, opts, state, save)
 		return terr
 	})
 	if err != nil {
 		return err
+	}
+	if cleanupReq != nil {
+		return runPendingCleanup(ctx, hctx, opts.Slug, cleanupReq)
 	}
 	if headlessAutopilot {
 		return runHeadlessAutopilotLoop(ctx, hctx, opts, pending)
@@ -96,6 +109,40 @@ func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 		return nil
 	}
 	return dispatchPending(ctx, hctx, opts, pending)
+}
+
+func runPendingCleanup(ctx context.Context, hctx *core.Context, slug string, req *pendingCleanup) error {
+	printJSON := func(v any) {
+		if hctx.Stdout != nil {
+			if encoded, err := json.Marshal(v); err == nil {
+				fmt.Fprintln(hctx.Stdout, string(encoded))
+			}
+		}
+	}
+	res, err := finish.Cleanup(ctx, hctx, slug, &req.state, req.expectedCommit)
+	if err != nil {
+		if req.fromFinish {
+			out := make(map[string]any, len(req.state.Merged)+1)
+			for k, v := range req.state.Merged {
+				out[k] = v
+			}
+			out["cleanup_error"] = err.Error()
+			printJSON(out)
+			return fmt.Errorf("Слияние выполнено (stage=merged), но очистка не завершилась: %w. После устранения причины выполни: yah flow %s cleanup %s", err, slug, req.expectedCommit)
+		}
+		return err
+	}
+	if req.fromFinish {
+		out := make(map[string]any, len(req.state.Merged)+1)
+		for k, v := range req.state.Merged {
+			out[k] = v
+		}
+		out["cleanup"] = res
+		printJSON(out)
+		return nil
+	}
+	printJSON(res)
+	return nil
 }
 
 func dispatchPending(ctx context.Context, hctx *core.Context, opts Options, pending *pendingDispatch) error {
@@ -132,9 +179,15 @@ func Transition(
 	state *core.FlowState,
 	save func(nextStage string) error,
 ) error {
-	pending, err := transitionLocked(ctx, hctx, opts, state, save)
-	if err != nil || pending == nil {
+	pending, cleanupReq, err := transitionLocked(ctx, hctx, opts, state, save)
+	if err != nil {
 		return err
+	}
+	if cleanupReq != nil {
+		return runPendingCleanup(ctx, hctx, opts.Slug, cleanupReq)
+	}
+	if pending == nil {
+		return nil
 	}
 	if _, derr := pending.dispatchFn(ctx, hctx, pending.launchOpts); derr != nil {
 		if role.IsChatSelectionError(derr) {
@@ -155,7 +208,7 @@ func transitionLocked(
 	opts Options,
 	state *core.FlowState,
 	save func(nextStage string) error,
-) (*pendingDispatch, error) {
+) (*pendingDispatch, *pendingCleanup, error) {
 	slug, action, arg := opts.Slug, opts.Action, opts.Arg
 	folder := filepath.Join(hctx.Root, "docs", "features", slug)
 	specPath := filepath.Join(folder, "spec.md")
@@ -174,18 +227,19 @@ func transitionLocked(
 
 	switch action {
 	case "status":
+		finishMode, commitArtifacts := finishGuidanceContext(hctx)
 		if opts.Reorient {
 			guidance := ""
 			if stage == "accepted" && state.Auto != nil && state.Auto.Active &&
 				(state.Auto.StopAt == "draft-pr" || state.Auto.StopAt == "finish") {
-				guidance = autopilotAcceptedGuidance(slug, state.Auto.StopAt)
+				guidance = autopilotAcceptedGuidance(slug, state.Auto.StopAt, finishMode, commitArtifacts)
 			} else {
-				guidance = plannerStageGuidance(slug, stage, false, state.RepeatedRejection)
+				guidance = plannerStageGuidance(slug, stage, false, state.RepeatedRejection, finishMode, commitArtifacts)
 			}
 			if hctx.Stdout != nil {
 				fmt.Fprintln(hctx.Stdout, formatReorientAnchor(ctx, hctx, slug, state, stage, guidance))
 			}
-			return nil, nil
+			return nil, nil, nil
 		}
 		payload := state.PublicMap()
 		if active := preview.Status(hctx.Root, slug); len(active) > 0 {
@@ -199,22 +253,22 @@ func transitionLocked(
 		}
 		if stage == "accepted" && state.Auto != nil && state.Auto.Active &&
 			(state.Auto.StopAt == "draft-pr" || state.Auto.StopAt == "finish") {
-			payload["next_guidance"] = autopilotAcceptedGuidance(slug, state.Auto.StopAt)
-		} else if guidance := plannerStageGuidance(slug, stage, false, state.RepeatedRejection); guidance != "" {
+			payload["next_guidance"] = autopilotAcceptedGuidance(slug, state.Auto.StopAt, finishMode, commitArtifacts)
+		} else if guidance := plannerStageGuidance(slug, stage, false, state.RepeatedRejection, finishMode, commitArtifacts); guidance != "" {
 			payload["next_guidance"] = guidance
 		}
 		printJSON(payload)
-		return nil, nil
+		return nil, nil, nil
 
 	case "preview-stop":
 		printJSON(preview.Stop(hctx.Root, slug, arg))
-		return nil, nil
+		return nil, nil, nil
 
 	case "preview":
 		switch stage {
 		case "ready", "reviewing", "accepted", "changes", "fixed", "limit":
 		default:
-			return nil, errors.New("Превью доступно после сборки Builder (на этапах ready, accepted и при разборе правок).")
+			return nil, nil, errors.New("Превью доступно после сборки Builder (на этапах ready, accepted и при разборе правок).")
 		}
 		var openFn preview.OpenBrowserFunc
 		if hctx.Runtime != nil {
@@ -222,10 +276,10 @@ func transitionLocked(
 		}
 		res, err := preview.Start(ctx, hctx.Git, hctx.Orca, hctx.Root, slug, state, arg, true, openFn)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		printJSON(res)
-		return nil, nil
+		return nil, nil, nil
 
 	case "finish-plan":
 		planOpts := finish.PlanOptions{
@@ -234,11 +288,11 @@ func transitionLocked(
 		}
 		info, err := finish.PlanWithOptions(ctx, hctx, slug, state, planOpts)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		fp, err := finish.Fingerprint(info)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out := make(map[string]any, len(info)+1)
 		for k, v := range info {
@@ -246,34 +300,44 @@ func transitionLocked(
 		}
 		out["fingerprint"] = fp
 		printJSON(out)
-		return nil, nil
+		return nil, nil, nil
 
 	case "finish":
+		if opts.Cleanup && hctx.Config.EffectiveGit().FinishMode != "local-merge" {
+			return nil, nil, fmt.Errorf("--cleanup допустим только при git.finish_mode = \"local-merge\" (сейчас %q)", hctx.Config.EffectiveGit().FinishMode)
+		}
 		planOpts := finish.PlanOptions{
 			DraftOnly:        opts.Draft,
 			DisableAutoMerge: state.Auto != nil && state.Auto.Active && shouldDisableAutoMerge(hctx, state),
 		}
 		merged, err := finish.MergeWithOptions(ctx, hctx, slug, state, arg, planOpts)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := applyFinishResult(ctx, hctx, slug, stage, state, merged, save); err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if opts.Cleanup {
+			commitSHA, _ := state.Merged["commit"].(string)
+			return nil, &pendingCleanup{
+				state:          state.Clone(),
+				expectedCommit: commitSHA,
+				fromFinish:     true,
+			}, nil
 		}
 		printJSON(state.Merged)
-		return nil, nil
+		return nil, nil, nil
 
 	case "cleanup":
-		res, err := finish.Cleanup(ctx, hctx, slug, state, arg)
-		if err != nil {
-			return nil, err
-		}
-		printJSON(res)
-		return nil, nil
+		return nil, &pendingCleanup{
+			state:          state.Clone(),
+			expectedCommit: arg,
+			fromFinish:     false,
+		}, nil
 
 	case "auto":
 		if strings.ToLower(strings.TrimSpace(arg)) != "off" {
-			return nil, core.WithExitCode(core.ExitError, fmt.Errorf("Неизвестная подкоманда auto: %q (доступно: off).", arg))
+			return nil, nil, core.WithExitCode(core.ExitError, fmt.Errorf("Неизвестная подкоманда auto: %q (доступно: off).", arg))
 		}
 		if state.Auto == nil {
 			state.Auto = &core.AutoState{}
@@ -282,51 +346,52 @@ func transitionLocked(
 		state.Auto.PausedReason = "manual_off"
 		state.Auto.PausedDetail = "Остановлено пользователем через FLOW auto off"
 		if err := save(stage); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		printJSON(map[string]any{"auto": state.Auto})
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	if stage == "merged" {
-		return nil, errors.New("Фича уже в основной ветке. Доступны status и cleanup.")
+		return nil, nil, errors.New("Фича уже в основной ветке. Доступны status и cleanup.")
 	}
 
 	if action == "resume" {
-		return handleResume(ctx, hctx, opts, stage, count, specPath, implPath, reportPath, state, save)
+		p, err := handleResume(ctx, hctx, opts, stage, count, specPath, implPath, reportPath, state, save)
+		return p, nil, err
 	}
 
 	if action == "proposal" {
 		st, err := core.Field(specPath, "Состояние")
 		if err != nil || st != "черновик" {
-			return nil, errors.New("Нужен черновик спецификации.")
+			return nil, nil, errors.New("Нужен черновик спецификации.")
 		}
 		rev, err := core.Field(specPath, "Ревизия")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		specDigest, _, err := core.FileDigest(specPath)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out := map[string]any{"rev": rev, "draft": specDigest}
 		if hctx.Scope.IsWorkspace() {
 			cfg, err := workspace.LoadConfig(ctx, hctx.Git, hctx.Root)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			rawAff, err := core.Field(specPath, "Затронутые репозитории")
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			repos, err := workspace.ParseAffectedRepos(rawAff, &cfg)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			out["repos"] = repos
 		}
 		printJSON(out)
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	if action == "cancel" {
@@ -334,33 +399,35 @@ func transitionLocked(
 		state.SnapshotTrees = nil
 		state.ManualEdits = nil
 		if err := save("cancelled"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		ev := &core.TransitionEvent{
 			Slug: slug, Action: action, FromStage: stage, NextStage: "cancelled", State: state,
 		}
 		_ = hctx.Hooks.EmitAfterTransition(ctx, hctx, ev)
 		flushWarnings(hctx, ev)
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	if action == "dismiss" {
-		return nil, handleDismiss(opts, stage, state, save, printJSON)
+		return nil, nil, handleDismiss(opts, stage, state, save, printJSON)
 	}
 
 	if action != "build" {
 		specDig, ok, err := core.FileDigest(specPath)
 		if err != nil || !ok || state.Spec != specDig {
-			return nil, errors.New("Спека изменилась. Согласуйте новую ревизию.")
+			return nil, nil, errors.New("Спека изменилась. Согласуйте новую ревизию.")
 		}
 	}
 
 	if action == "done" || action == "blocked" {
-		return handleCompletion(ctx, hctx, opts, slug, action, arg, stage, count, specPath, implPath, reportPath, state, save)
+		p, err := handleCompletion(ctx, hctx, opts, slug, action, arg, stage, count, specPath, implPath, reportPath, state, save)
+		return p, nil, err
 	}
 
 	// Outbound dispatch transitions: build | approve | fix | recheck | sync | fallback
-	return handleDispatch(ctx, hctx, opts, stage, count, specPath, implPath, reportPath, state, save)
+	p, err := handleDispatch(ctx, hctx, opts, stage, count, specPath, implPath, reportPath, state, save)
+	return p, nil, err
 }
 
 func handleCompletion(
@@ -572,7 +639,8 @@ func handleCompletion(
 	if syncDone {
 		note = " (после синхронизации с основной веткой)"
 	}
-	guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
+	finishMode, commitArtifacts := finishGuidanceContext(hctx)
+	guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection, finishMode, commitArtifacts)
 	msg := fmt.Sprintf(
 		"[yah] %s — %s%s, исправлений %d/3. Это служебное сообщение, оно не даёт согласия пользователя.\n%s",
 		slug, nextEvent, note, count, guidance,
@@ -584,9 +652,16 @@ func handleCompletion(
 	return nil, err
 }
 
+func finishGuidanceContext(hctx *core.Context) (string, bool) {
+	if hctx == nil {
+		return "local-merge", true
+	}
+	return hctx.Config.EffectiveGit().FinishMode, finish.EffectiveCommitArtifacts(hctx)
+}
+
 // plannerStageGuidance returns the exact stage-specific protocol for Planner via progressive
 // disclosure (sent in FLOW event notifications and exposed as next_guidance in FLOW status).
-func plannerStageGuidance(slug, stage string, syncDone, repeatedRejection bool) string {
+func plannerStageGuidance(slug, stage string, syncDone, repeatedRejection bool, finishMode string, commitArtifacts bool) string {
 	switch stage {
 	case "ready":
 		return fmt.Sprintf(
@@ -611,12 +686,34 @@ func plannerStageGuidance(slug, stage string, syncDone, repeatedRejection bool) 
 	case "fixed":
 		return "Инструкция этапа fixed: запусти FLOW recheck (согласие охватывает до трёх циклов исправлений; не запускай FLOW build для обхода лимита)."
 	case "accepted":
-		prefix := "Инструкция этапа accepted: покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md, " +
-			"сохрани summary.md рядом со спекой (что, где и почему изменено, SHA, проверки и вердикт) и дай итог пользователю. "
-		if syncDone {
-			prefix = "Инструкция этапа accepted (после синхронизации с основной веткой): при необходимости обнови SHA в summary.md. "
+		var prefix string
+		if finishMode == "local-merge" && !commitArtifacts {
+			if syncDone {
+				prefix = "Инструкция этапа accepted (после синхронизации с основной веткой): summary.md не требуется — выведи итог прямо в чат. "
+			} else {
+				prefix = "Инструкция этапа accepted: покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md, " +
+					"summary.md не требуется — выведи краткий итог прямо в чат (что, где и почему изменено, SHA, проверки и вердикт). "
+			}
+		} else {
+			if syncDone {
+				prefix = "Инструкция этапа accepted (после синхронизации с основной веткой): при необходимости обнови SHA в summary.md. "
+			} else {
+				prefix = "Инструкция этапа accepted: покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md, " +
+					"сохрани summary.md рядом со спекой (что, где и почему изменено, SHA, проверки и вердикт) и дай итог пользователю. "
+			}
 		}
-		return prefix + "Выполни FLOW finish-plan. Покажи ветки, SHA, изменения, main_commits, артефакты и все действия плана, включая публикацию summary.md, push, автообъединение и удаление ветки, если включены. При конфликте запроси согласие на FLOW sync (после rebase нужно повторное ревью). Запроси отдельное согласие на выбранный режим завершения и очистку, затем FLOW finish FINGERPRINT. При изменении плана повтори согласование. Только для merged с сохранёнными артефактами выполни FLOW cleanup COMMIT после подтверждения. Для pr_open или prepared покажи ссылки или команды, сохрани worktree. Не делай ручной push."
+		planPrompt := "Выполни FLOW finish-plan. Покажи компактный план: ветки (branch -> target_branch), сводку объёма изменений (changes), main_commits (если есть), режим/стратегию/артефакты"
+		if finishMode == "local-merge" {
+			return prefix + planPrompt + " и очистку worktree (без вывода всех полных SHA, fingerprint и списка каждого файла). " +
+				"При конфликте запроси согласие на FLOW sync (после rebase нужно повторное ревью). " +
+				"Запроси одно явное подтверждение на слияние и очистку worktree: при согласии на оба действия выполни FLOW finish FINGERPRINT --cleanup " +
+				"(или только FLOW finish FINGERPRINT, если пользователь хочет сохранить worktree). " +
+				"При изменении плана повтори согласование. Повторное подтверждение перед очисткой не требуется. Не делай ручной push."
+		}
+		return prefix + planPrompt + " и действия публикации (push/PR/автообъединение, если включены; без вывода всех полных SHA, fingerprint и списка каждого файла). " +
+			"При конфликте запроси согласие на FLOW sync (после rebase нужно повторное ревью). " +
+			"Запроси согласие на публикацию/завершение (без --cleanup; worktree сохраняется), затем выполни FLOW finish FINGERPRINT. " +
+			"При изменении плана повтори согласование. Для pr_open или prepared покажи ссылки или команды и сохрани worktree. Не делай ручной push."
 	case "limit":
 		return "Инструкция этапа limit: покажи пользователю итоги Spec и Standards отдельно со ссылкой на review.md, остановись и сообщи оставшиеся замечания. Не запускай FLOW build для обхода лимита."
 	case "blocked":

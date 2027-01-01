@@ -268,7 +268,7 @@ func singleLifecycle(t *testing.T, strategy string) {
 		t.Fatalf("reviewer done 3: %v", err)
 	}
 	accMsg := orca.sentMessages[len(orca.sentMessages)-1]
-	for _, want := range []string{"FLOW finish-plan", "FLOW sync", "FLOW finish FINGERPRINT", "FLOW cleanup COMMIT"} {
+	for _, want := range []string{"FLOW finish-plan", "FLOW sync", "FLOW finish FINGERPRINT --cleanup"} {
 		if !strings.Contains(accMsg, want) {
 			t.Fatalf("expected accepted progressive disclosure guidance to contain %q, got: %s", want, accMsg)
 		}
@@ -365,5 +365,259 @@ func singleLifecycle(t *testing.T, strategy string) {
 	}
 	if !orca.removed {
 		t.Fatalf("expected Orca worktree rm to be called")
+	}
+}
+
+func setupAcceptedFlow(t *testing.T, gitCfg *core.GitConfig) (mainDir, wtDir, baseSHA, endSHA string, hctx *core.Context, orca *stubOrca, out *bytes.Buffer) {
+	t.Helper()
+	mainDir, wtDir, baseSHA, git := setupMainAndWorktree(t)
+	ctx := context.Background()
+	orca = &stubOrca{worktreePath: wtDir, worktreeID: "wt-1", branch: "feature/demo"}
+	out = &bytes.Buffer{}
+	cfg := core.DefaultGateConfig()
+	cfg.Git = gitCfg
+	hctx = core.NewContext(wtDir, git, orca, core.NewSingleRepoScope(wtDir, "main"), nil, cfg)
+	hctx.Stdout = out
+	if err := plugins.RegisterAll(hctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = os.WriteFile(filepath.Join(wtDir, "feat.go"), []byte("package app\nfunc F() {}\n"), 0o644)
+	_, _ = git.Run(ctx, wtDir, "add", "feat.go")
+	_, _ = git.Run(ctx, wtDir, "commit", "-m", "feat")
+	endSHA, _ = git.Run(ctx, wtDir, "rev-parse", "HEAD")
+
+	featDir := filepath.Join(wtDir, "docs/features/demo")
+	_ = os.MkdirAll(featDir, 0o755)
+	spec := "# Spec\n- Ревизия — 1\n- Состояние — согласована\n\n## Критерии приёмки\n- ok\n"
+	analysis := "# Analysis\n- Базовый SHA всей фичи — " + baseSHA + "\n"
+	impl := "# Impl\n- Ревизия spec.md — 1\n- Состояние — готова к ревью\n- Базовый SHA всей фичи — " + baseSHA + "\n- Итоговый SHA кода — " + endSHA + "\n"
+	review := "# Review\n- Ревизия spec.md — 1\n- Базовый SHA всей фичи — " + baseSHA + "\n- Итоговый SHA кода — " + endSHA + "\n- Вердикт — принято\n"
+	_ = os.WriteFile(filepath.Join(featDir, "spec.md"), []byte(spec), 0o644)
+	_ = os.WriteFile(filepath.Join(featDir, "analysis.md"), []byte(analysis), 0o644)
+	_ = os.WriteFile(filepath.Join(featDir, "implementation.md"), []byte(impl), 0o644)
+	_ = os.WriteFile(filepath.Join(featDir, "review.md"), []byte(review), 0o644)
+
+	if err := hctx.Store.WithLock(ctx, wtDir, "demo", func(st *core.FlowState, save func(string) error) error {
+		st.Rev = "1"
+		st.Spec = core.BytesDigest([]byte(spec))
+		st.Implementation = core.BytesDigest([]byte(impl))
+		st.Report = core.BytesDigest([]byte(review))
+		st.End = endSHA
+		st.Approved = endSHA
+		return save("accepted")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return mainDir, wtDir, baseSHA, endSHA, hctx, orca, out
+}
+
+func TestFinishWithCleanupFlag(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("success hook order and post-lock cleanup", func(t *testing.T) {
+		mainDir, wtDir, _, _, hctx, orca, out := setupAcceptedFlow(t, &core.GitConfig{
+			FinishMode:      "local-merge",
+			CommitArtifacts: "never",
+		})
+		out.Reset()
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish-plan"}); err != nil {
+			t.Fatalf("finish-plan: %v", err)
+		}
+		var plan map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &plan); err != nil {
+			t.Fatal(err)
+		}
+		fp := plan["fingerprint"].(string)
+
+		gitDir, err := hctx.Git.Run(ctx, wtDir, "rev-parse", "--absolute-git-dir")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lockPath := filepath.Join(gitDir, "yah-demo.lock")
+
+		var events []string
+		var lockFreeInCleanupHook bool
+		var stageInCleanupHook string
+
+		hctx.Hooks.OnBeforeFinish(10, func(_ context.Context, _ *core.Context, ev *core.FinishEvent) error {
+			events = append(events, "before_finish:"+ev.Action)
+			if ev.Action == "cleanup" {
+				if ev.State != nil {
+					stageInCleanupHook = ev.State.Stage
+				}
+				if f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+					if ferr := core.FlockTryExclusive(f); ferr == nil {
+						lockFreeInCleanupHook = true
+						_ = core.FlockUnlock(f)
+					}
+					_ = f.Close()
+				}
+			}
+			return nil
+		})
+		hctx.Hooks.OnAfterFinish(10, func(_ context.Context, _ *core.Context, ev *core.FinishEvent) error {
+			events = append(events, "after_finish:"+ev.Action)
+			return nil
+		})
+		hctx.Hooks.OnAfterTransition(10, func(_ context.Context, _ *core.Context, ev *core.TransitionEvent) error {
+			events = append(events, "after_transition:"+ev.NextStage)
+			return nil
+		})
+		hctx.Hooks.OnAfterCleanup(10, func(_ context.Context, _ *core.Context, ev *core.FinishEvent) error {
+			events = append(events, "after_cleanup:"+ev.Action)
+			return nil
+		})
+
+		out.Reset()
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish", Arg: fp, Cleanup: true}); err != nil {
+			t.Fatalf("finish --cleanup: %v", err)
+		}
+		if !orca.removed {
+			t.Fatal("expected worktree rm to be called")
+		}
+		if !lockFreeInCleanupHook {
+			t.Fatal("expected per-feature flock to be released before before_finish(cleanup)")
+		}
+		if stageInCleanupHook != "merged" {
+			t.Fatalf("expected stage=merged before cleanup hook, got %q", stageInCleanupHook)
+		}
+		wantOrder := []string{
+			"before_finish:merge",
+			"after_finish:merge",
+			"after_transition:merged",
+			"before_finish:cleanup",
+			"after_cleanup:cleanup",
+		}
+		if strings.Join(events, ",") != strings.Join(wantOrder, ",") {
+			t.Fatalf("hook order mismatch:\ngot:  %v\nwant: %v", events, wantOrder)
+		}
+
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		var res map[string]any
+		if err := json.Unmarshal([]byte(lines[len(lines)-1]), &res); err != nil {
+			t.Fatalf("parse finish --cleanup json: %v (%s)", err, out.String())
+		}
+		if res["commit"] == nil || res["cleanup"] == nil {
+			t.Fatalf("expected commit and cleanup in JSON output, got %#v", res)
+		}
+		if head, _ := hctx.Git.Run(ctx, mainDir, "rev-parse", "HEAD"); head != res["commit"] {
+			t.Fatalf("expected main HEAD == %v, got %s", res["commit"], head)
+		}
+	})
+
+	t.Run("partial failure saves merged, outputs cleanup_error, and recovers with cleanup", func(t *testing.T) {
+		_, wtDir, _, _, hctx, orca, out := setupAcceptedFlow(t, &core.GitConfig{
+			FinishMode:      "local-merge",
+			CommitArtifacts: "never",
+		})
+		commonDir, _ := core.GitCommonDir(ctx, hctx.Git, wtDir)
+		_ = os.MkdirAll(filepath.Join(commonDir, "info"), 0o755)
+		_ = os.WriteFile(filepath.Join(commonDir, "info", "exclude"), []byte("keep.local\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(wtDir, "keep.local"), []byte("important\n"), 0o644)
+
+		out.Reset()
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish-plan"}); err != nil {
+			t.Fatal(err)
+		}
+		var plan map[string]any
+		_ = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &plan)
+		fp := plan["fingerprint"].(string)
+
+		out.Reset()
+		err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish", Arg: fp, Cleanup: true})
+		if err == nil {
+			t.Fatal("expected finish --cleanup to return error on cleanup failure")
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		var res map[string]any
+		if uerr := json.Unmarshal([]byte(lines[len(lines)-1]), &res); uerr != nil {
+			t.Fatalf("expected JSON on stdout even on cleanup failure: %v (%s)", uerr, out.String())
+		}
+		commitSHA, _ := res["commit"].(string)
+		if commitSHA == "" || res["cleanup_error"] == nil {
+			t.Fatalf("expected commit and cleanup_error in JSON, got %#v", res)
+		}
+		if !strings.Contains(err.Error(), "yah flow demo cleanup "+commitSHA) {
+			t.Fatalf("expected recovery hint in error, got: %v", err)
+		}
+		if orca.removed {
+			t.Fatal("expected worktree not removed on cleanup failure")
+		}
+
+		// Fix ignored file and recover via standalone cleanup.
+		_ = os.Remove(filepath.Join(wtDir, "keep.local"))
+		out.Reset()
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "cleanup", Arg: commitSHA}); err != nil {
+			t.Fatalf("recovery cleanup failed: %v", err)
+		}
+		if !orca.removed {
+			t.Fatal("expected worktree removed on recovery cleanup")
+		}
+	})
+
+	t.Run("rejects --cleanup for non-local-merge before before_finish hook", func(t *testing.T) {
+		_, _, _, _, hctx, _, _ := setupAcceptedFlow(t, &core.GitConfig{
+			FinishMode:      "manual",
+			CommitArtifacts: "never",
+		})
+		hookCalled := false
+		hctx.Hooks.OnBeforeFinish(1, func(_ context.Context, _ *core.Context, _ *core.FinishEvent) error {
+			hookCalled = true
+			return nil
+		})
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish", Arg: "deadbeef", Cleanup: true}); err == nil {
+			t.Fatal("expected --cleanup rejected for finish_mode=manual")
+		}
+		if hookCalled {
+			t.Fatal("expected before_finish hook NOT called when --cleanup rejected")
+		}
+	})
+}
+
+func TestAcceptedGuidanceByMode(t *testing.T) {
+	ctx := t.Context()
+
+	getStatusGuidance := func(t *testing.T, gitCfg *core.GitConfig, auto *core.AutoState) string {
+		t.Helper()
+		_, wtDir, _, _, hctx, _, out := setupAcceptedFlow(t, gitCfg)
+		if auto != nil {
+			if err := hctx.Store.WithLock(ctx, wtDir, "demo", func(st *core.FlowState, save func(string) error) error {
+				st.Auto = auto
+				return save("accepted")
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out.Reset()
+		if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "status"}); err != nil {
+			t.Fatal(err)
+		}
+		var st map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &st); err != nil {
+			t.Fatal(err)
+		}
+		ng, _ := st["next_guidance"].(string)
+		return ng
+	}
+
+	ngLocalNoCommit := getStatusGuidance(t, &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}, nil)
+	if !strings.Contains(ngLocalNoCommit, "summary.md не требуется") || !strings.Contains(ngLocalNoCommit, "FLOW finish FINGERPRINT --cleanup") || strings.Contains(ngLocalNoCommit, "с сохранёнными артефактами") {
+		t.Fatalf("unexpected local-merge !commit_artifacts guidance: %s", ngLocalNoCommit)
+	}
+
+	ngLocalCommit := getStatusGuidance(t, &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "always"}, nil)
+	if !strings.Contains(ngLocalCommit, "сохрани summary.md") || !strings.Contains(ngLocalCommit, "FLOW finish FINGERPRINT --cleanup") {
+		t.Fatalf("unexpected local-merge commit_artifacts guidance: %s", ngLocalCommit)
+	}
+
+	ngManual := getStatusGuidance(t, &core.GitConfig{FinishMode: "manual", CommitArtifacts: "never"}, nil)
+	if !strings.Contains(ngManual, "сохрани summary.md") || strings.Contains(ngManual, "FLOW finish FINGERPRINT --cleanup") || !strings.Contains(ngManual, "сохрани worktree") {
+		t.Fatalf("unexpected manual guidance: %s", ngManual)
+	}
+
+	ngAutoLocal := getStatusGuidance(t, &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}, &core.AutoState{Active: true, StopAt: "finish"})
+	if !strings.Contains(ngAutoLocal, "summary.md не требуется") {
+		t.Fatalf("unexpected autopilot local-merge !commit_artifacts guidance: %s", ngAutoLocal)
 	}
 }

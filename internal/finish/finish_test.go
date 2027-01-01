@@ -753,3 +753,151 @@ func TestCleanupRollsBackRefAndHeadOnSyncRemoveWorktreeError(t *testing.T) {
 		t.Fatalf("expected worktree directory removed after retry, stat err=%v", err)
 	}
 }
+
+func TestSummaryOptionalAndArtifactHashVerification(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("local-merge without commit_artifacts allows missing summary.md and cleans up", func(t *testing.T) {
+		mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		if finish.EffectiveCommitArtifacts(h) {
+			t.Fatal("expected EffectiveCommitArtifacts=false")
+		}
+		if !finish.SummaryOptional(h) {
+			t.Fatal("expected SummaryOptional=true")
+		}
+		if err := os.Remove(filepath.Join(wtDir, "docs/features/demo/summary.md")); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("Plan without summary.md failed: %v", err)
+		}
+		files, ok := plan["files"].(map[string]string)
+		if !ok || len(files) != 4 {
+			t.Fatalf("expected 4 files in plan, got %#v", plan["files"])
+		}
+		if _, exists := files["docs/features/demo/summary.md"]; exists {
+			t.Fatal("did not expect absent summary.md in plan[files]")
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatalf("Merge failed: %v", err)
+		}
+		mergedFiles, ok := res["files"].(map[string]string)
+		if !ok || len(mergedFiles) != 4 {
+			t.Fatalf("expected 4 files in merged result, got %#v", res["files"])
+		}
+		s.Stage = "merged"
+		s.Merged = res
+		commitSHA, _ := res["commit"].(string)
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("Cleanup failed: %v", err)
+		}
+		if _, err := os.Stat(wtDir); !os.IsNotExist(err) {
+			t.Fatalf("expected worktree removed, got stat err=%v", err)
+		}
+		if head, _ := h.Git.Run(ctx, mainDir, "rev-parse", "HEAD"); head != commitSHA {
+			t.Fatalf("expected main HEAD=%s, got %s", commitSHA, head)
+		}
+	})
+
+	t.Run("local-merge without commit_artifacts validates present summary.md and rejects empty or symlink", func(t *testing.T) {
+		_, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("Plan with valid summary.md failed: %v", err)
+		}
+		files := plan["files"].(map[string]string)
+		if _, ok := files["docs/features/demo/summary.md"]; !ok {
+			t.Fatal("expected present summary.md to be included in plan[files]")
+		}
+
+		// Empty summary.md must be rejected.
+		sumPath := filepath.Join(wtDir, "docs/features/demo/summary.md")
+		_ = os.WriteFile(sumPath, []byte("   \n"), 0o644)
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+			t.Fatal("expected empty summary.md to be rejected")
+		}
+
+		// Symlink summary.md must be rejected.
+		_ = os.Remove(sumPath)
+		if err := os.Symlink(filepath.Join(wtDir, "docs/features/demo/spec.md"), sumPath); err == nil {
+			if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+				t.Fatal("expected symlink summary.md to be rejected")
+			}
+		}
+	})
+
+	t.Run("commit_artifacts=true and manual require summary.md", func(t *testing.T) {
+		_, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		_ = os.Remove(filepath.Join(wtDir, "docs/features/demo/summary.md"))
+
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "always"}
+		if finish.SummaryOptional(h) {
+			t.Fatal("expected SummaryOptional=false for commit_artifacts=always")
+		}
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+			t.Fatal("expected missing summary.md to fail when commit_artifacts=always")
+		}
+
+		h.Config.Git = &core.GitConfig{FinishMode: "manual", CommitArtifacts: "never"}
+		if finish.SummaryOptional(h) {
+			t.Fatal("expected SummaryOptional=false for finish_mode=manual")
+		}
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+			t.Fatal("expected missing summary.md to fail for finish_mode=manual")
+		}
+	})
+
+	t.Run("Cleanup rejects modified or newly added untracked artifacts and supports legacy Merged", func(t *testing.T) {
+		_, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		sumPath := filepath.Join(wtDir, "docs/features/demo/summary.md")
+		_ = os.Remove(sumPath)
+
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Stage = "merged"
+		s.Merged = res
+		commitSHA := res["commit"].(string)
+
+		// Case 1: summary.md created after merge.
+		_ = os.WriteFile(sumPath, []byte("# late summary\n"), 0o644)
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+			t.Fatal("expected Cleanup to reject newly created summary.md after merge")
+		}
+		if _, err := os.Stat(wtDir); err != nil {
+			t.Fatalf("expected worktree preserved on Cleanup failure: %v", err)
+		}
+		_ = os.Remove(sumPath)
+
+		// Case 2: analysis.md modified after merge.
+		analysisPath := filepath.Join(wtDir, "docs/features/demo/analysis.md")
+		origAnalysis, _ := os.ReadFile(analysisPath)
+		_ = os.WriteFile(analysisPath, append(origAnalysis, []byte("\nmodified\n")...), 0o644)
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+			t.Fatal("expected Cleanup to reject modified analysis.md after merge")
+		}
+		if _, err := os.Stat(analysisPath); err != nil {
+			t.Fatalf("expected modified analysis.md preserved on Cleanup failure: %v", err)
+		}
+
+		// Case 3: legacy Merged without "files" still cleans up.
+		delete(s.Merged, "files")
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("expected legacy Cleanup without files map to succeed, got %v", err)
+		}
+	})
+}
