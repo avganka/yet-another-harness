@@ -121,3 +121,22 @@ func TestRememberPacks(t *testing.T) {
 		t.Fatalf("unexpected stage %q", st.Stage)
 	}
 }
+
+func TestPackSkillMapping(t *testing.T) {
+	cases := []struct {
+		pack   string
+		want   string
+		wantOK bool
+	}{
+		{"backend", "backend-safety", true},
+		{"  Frontend ", "ui-design", true},
+		{"ios", "", false},
+		{"", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := PackSkill(tc.pack)
+		if ok != tc.wantOK || got != tc.want {
+			t.Fatalf("PackSkill(%q) = (%q, %v), want (%q, %v)", tc.pack, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}

@@ -11,6 +11,18 @@ import (
 // BuiltinPacks lists the domain/tech packs shipped embedded inside yah.
 var BuiltinPacks = []string{"android", "backend", "devops", "frontend", "ios"}
 
+// BuiltinPackSkills maps built-in domain packs to their canonical domain skill directory name.
+var BuiltinPackSkills = map[string]string{
+	"backend":  "backend-safety",
+	"frontend": "ui-design",
+}
+
+// PackSkill returns the canonical domain skill name for a pack, if one exists.
+func PackSkill(pack string) (string, bool) {
+	skill, ok := BuiltinPackSkills[strings.ToLower(strings.TrimSpace(pack))]
+	return skill, ok
+}
+
 var packNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
 // IsBuiltinPack reports whether name is one of the built-in domain packs.

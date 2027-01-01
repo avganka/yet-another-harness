@@ -36,17 +36,19 @@ var (
 	}
 	ValidRepoKinds = []string{"frontend", "backend", "ios", "android", "devops", "service", "auto"}
 	CoreSkillNames = map[string]bool{
-		"builder":      true,
-		"de-slop":      true,
-		"migrate":      true,
-		"orchestrator": true,
-		"planner":      true,
-		"project-init": true,
-		"researcher":   true,
-		"retro":        true,
-		"reviewer":     true,
-		"test-cull":    true,
-		"ui-design":    true,
+		"backend-safety": true,
+		"builder":        true,
+		"council":        true,
+		"de-slop":        true,
+		"migrate":        true,
+		"orchestrator":   true,
+		"planner":        true,
+		"project-init":   true,
+		"researcher":     true,
+		"retro":          true,
+		"reviewer":       true,
+		"test-cull":      true,
+		"ui-design":      true,
 	}
 	frontendPackages = map[string]string{
 		"react":                "react",
