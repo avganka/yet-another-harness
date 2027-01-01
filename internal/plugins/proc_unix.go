@@ -3,6 +3,7 @@
 package plugins
 
 import (
+	"errors"
 	"os/exec"
 	"syscall"
 )
@@ -19,4 +20,12 @@ func killProcGroup(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
