@@ -44,7 +44,7 @@ type Plan struct {
 	InitialRuntime      string
 	EffectiveRuntime    string
 	RoleModels          map[string][]core.RoleModelConfig
-	RuntimeModels       map[string]string
+	RuntimeModels       map[string]core.RuntimeModelConfig
 	Git                 map[string]any
 	GitPresetLabel      string
 	ServiceGitOverrides map[string]map[string]any
@@ -576,8 +576,8 @@ func cloneRoleModels(src map[string][]core.RoleModelConfig) map[string][]core.Ro
 	return out
 }
 
-func cloneRuntimeModels(src map[string]string) map[string]string {
-	out := map[string]string{}
+func cloneRuntimeModels(src map[string]core.RuntimeModelConfig) map[string]core.RuntimeModelConfig {
+	out := map[string]core.RuntimeModelConfig{}
 	for k, v := range src {
 		out[k] = v
 	}
@@ -1091,7 +1091,7 @@ func pickModelsForRuntime(
 	if isOrca {
 		plan.RoleModels = map[string][]core.RoleModelConfig{}
 	} else {
-		plan.RuntimeModels = map[string]string{}
+		plan.RuntimeModels = map[string]core.RuntimeModelConfig{}
 	}
 	for _, r := range rolesOrder {
 		defLabel := defaultModelLabel(r.id, plan.EffectiveRuntime)
@@ -1136,7 +1136,10 @@ func pickModelsForRuntime(
 			if picked == nil {
 				continue
 			}
-			plan.RuntimeModels[r.id] = picked.ID
+			plan.RuntimeModels[r.id] = core.RuntimeModelConfig{
+				Model:  picked.ID,
+				Effort: picked.DefaultEffort,
+			}
 		}
 	}
 	return nil

@@ -72,16 +72,19 @@ func (r *CodexRuntime) DispatchRole(
 		return core.DispatchResult{}, err
 	}
 
-	model := resolveRuntimeModel(hctx.Config, req.Role, "YAH_CODEX_MODEL")
+	model, effort := resolveRuntimeModel(hctx.Config, req.Role, "YAH_CODEX_MODEL")
 	var args []string
 	if reuse {
-		args = []string{"exec", "resume", "--json"}
+		args = []string{"-c", "project_doc_max_bytes=0", "exec", "resume", "--json"}
 		if model != "" {
 			args = append(args, "--model", model)
 		}
+		if effort != "" {
+			args = append(args, "--effort", effort)
+		}
 		args = append(args, prevSession, "-")
 	} else {
-		args = []string{"exec", "--json"}
+		args = []string{"-c", "project_doc_max_bytes=0", "exec", "--json"}
 		if req.Dispatched && os.Getenv("YAH_CODEX_FULL_AUTO") != "0" {
 			sandbox := strings.TrimSpace(os.Getenv("YAH_CODEX_SANDBOX"))
 			if sandbox == "" {
@@ -91,6 +94,9 @@ func (r *CodexRuntime) DispatchRole(
 		}
 		if model != "" {
 			args = append(args, "--model", model)
+		}
+		if effort != "" {
+			args = append(args, "--effort", effort)
 		}
 		args = append(args, "-")
 	}
@@ -129,7 +135,8 @@ func (r *CodexRuntime) DispatchRole(
 }
 
 func (r *CodexRuntime) OpenConversation(ctx context.Context, root string, cfg core.GateConfig, _, prompt string) error {
-	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "YAH_CODEX_MODEL", prompt)
+	// Top-level interactive `codex` supports `--model`, but not `--effort`.
+	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "YAH_CODEX_MODEL", prompt, false)
 }
 
 func (r *CodexRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {

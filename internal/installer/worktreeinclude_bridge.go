@@ -54,7 +54,16 @@ func EnsureWorktreeInclude(root string, entries []string) (bool, error) {
 
 // InspectClaudeBridge checks whether CLAUDE.md exists and imports @AGENTS.md.
 func InspectClaudeBridge(root string) (ClaudeBridgeStatus, error) {
-	p := filepath.Join(root, "CLAUDE.md")
+	return inspectBridgeFile(root, "CLAUDE.md")
+}
+
+// InspectGeminiBridge checks whether GEMINI.md exists and imports @AGENTS.md.
+func InspectGeminiBridge(root string) (ClaudeBridgeStatus, error) {
+	return inspectBridgeFile(root, "GEMINI.md")
+}
+
+func inspectBridgeFile(root, filename string) (ClaudeBridgeStatus, error) {
+	p := filepath.Join(root, filename)
 	info, err := os.Lstat(p)
 	if os.IsNotExist(err) {
 		return ClaudeBridgeAbsent, nil

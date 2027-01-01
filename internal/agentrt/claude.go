@@ -77,9 +77,12 @@ func (r *ClaudeRuntime) DispatchRole(
 	if reuse {
 		args = append(args, "--resume", prevSession)
 	}
-	model := resolveRuntimeModel(hctx.Config, req.Role, "YAH_CLAUDE_MODEL")
+	model, effort := resolveRuntimeModel(hctx.Config, req.Role, "YAH_CLAUDE_MODEL")
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	if effort != "" {
+		args = append(args, "--effort", effort)
 	}
 	if req.Dispatched {
 		permMode := strings.TrimSpace(os.Getenv("YAH_CLAUDE_PERMISSION_MODE"))
@@ -123,7 +126,7 @@ func (r *ClaudeRuntime) DispatchRole(
 }
 
 func (r *ClaudeRuntime) OpenConversation(ctx context.Context, root string, cfg core.GateConfig, _, prompt string) error {
-	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "YAH_CLAUDE_MODEL", prompt)
+	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "YAH_CLAUDE_MODEL", prompt, true)
 }
 
 func (r *ClaudeRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {

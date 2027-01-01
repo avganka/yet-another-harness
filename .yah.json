@@ -36,18 +36,19 @@
   "council": {
     "members": [
       {
-        "cli": "codex",
+        "agent": "codex",
         "model": "gpt-6.3-astra",
         "effort": "high",
         "lens": "critic"
       },
       {
-        "cli": "agy",
-        "model": "gemini-4-neon-high",
+        "agent": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "high",
         "lens": "minimalist"
       },
       {
-        "cli": "opencode",
+        "agent": "opencode",
         "model": "opencode-go/glm-5.4",
         "lens": "architect"
       }

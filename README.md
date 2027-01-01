@@ -10,7 +10,7 @@
 - **Хуки и плагины:** проектные shell-хуки на любом языке в `.yah.json` и Go DI-плагины на `HookBus` ([подробнее](docs/plugins-and-hooks.md)).
 - **GitFlow и безопасность:** `FLOW sync`, `FLOW finish` (`local-merge` / `manual` / `pr`) и role-aware bash git-гардрейлы ([жизненный цикл](docs/lifecycle.md) · [GitFlow](docs/gitflow.md)).
 - **Защита правок и диагностика:** `EditGuard` сохраняет ручные правки между этапами, `FLOW dismiss` фиксирует принятые замечания ревью, `.worktreeinclude` переносит локальные файлы в worktree, а `yah dump` собирает диагностический `.tar.gz` архив с маскированием секретов (`core.Redact`).
-- **Анти-поддакивание и консилиум моделей:** постоянный протокол критического разбора (`critical-thinking.md` в `Orchestrator` и `Planner`, правило гипотез в `Researcher`) + независимый read-only консилиум `yah council` / `$council` с обезличенной подачей и параллельным запуском `claude`, `codex`, `agy`, `opencode` под разными линзами (`critic`, `minimalist`, `architect`).
+- **Анти-поддакивание и консилиум моделей:** постоянный протокол критического разбора (`critical-thinking.md` в `Orchestrator` и `Planner`, правило гипотез в `Researcher`) + независимый read-only консилиум `yah council` / `$council` с обезличенной подачей и параллельным запуском `claude`, `codex`, `antigravity` (CLI `agy`), `opencode` под разными линзами (`critic`, `minimalist`, `architect`).
 
 ## Установка и обновление
 
@@ -103,7 +103,7 @@ yah ext list|actions|schema|call|doctor|secrets
                                          # Внешние коннекторы (HTTP / exec / MCP) и их секреты
 yah info [runtime|models|config|git]     # Окружение, рантайм, модели, выборочное чтение/схема .yah.json и граф веток
 yah doc <name>                           # Чтение встроенных инструкций (orchestrator, roles, critical-thinking)
-yah council [флаги]                      # Независимый read-only консилиум моделей (claude, codex, agy, opencode)
+yah council [флаги]                      # Независимый read-only консилиум моделей (claude, codex, antigravity/agy, opencode)
 yah usage [<slug>] [--all]               # Статистика токенов и cache hit
 yah dump <slug> [--with-artifacts]       # Диагностический .tar.gz архив (с маскированием секретов)
 

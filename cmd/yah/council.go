@@ -35,8 +35,8 @@ func runCouncilCmd(
 Флаги:
   --slug <slug>       Подхватить docs/features/<slug>/{analysis,spec,review}.md в бриф
   --file <path>       Добавить файл в бриф (можно указывать несколько раз)
-  --members <spec>    Участники: <cli>[:<model>][@<lens>], через запятую
-                      Пример: claude:sonnet@critic,codex@minimalist,agy@architect
+  --members <spec>    Участники: <agent>[:<model>[#<effort>]][@<lens>], через запятую
+                      Пример: claude:sonnet@critic,codex@minimalist,antigravity:gemini-4-neon#high@architect
   --timeout <sec>     Таймаут на каждого участника в секундах (по умолчанию 180 или из .yah.json)
   --dir <path>        Рабочая директория репозитория для read-only проверки кода
   --out <path>        Сохранить итоговый отчёт в файл (по умолчанию вывод в stdout)
