@@ -78,7 +78,7 @@ func configurePlan(ctx context.Context, h *core.Context, slug string, s *core.Fl
 	}
 	p["finish_mode"] = g.FinishMode
 	p["sync_strategy"] = g.SyncStrategy
-	p["commit_artifacts"] = g.ShouldCommitArtifacts(g.FinishMode) || (h.Scope.IsWorkspace() && g.CommitArtifacts == "local-only")
+	p["commit_artifacts"] = EffectiveCommitArtifacts(h)
 	if opts.DraftOnly {
 		p["draft_only"] = true
 	}
@@ -268,6 +268,13 @@ func publish(ctx context.Context, h *core.Context, slug string, plan map[string]
 	result := map[string]any{"finish_mode": plan["finish_mode"], "branch": plan["branch"], "source": plan["source"]}
 	result["target_branch"] = plan["target_branch"]
 	result["commit_artifacts"] = plan["commit_artifacts"]
+	if planFiles, ok := plan["files"].(map[string]string); ok && len(planFiles) > 0 {
+		filesCopy := make(map[string]string, len(planFiles))
+		for k, v := range planFiles {
+			filesCopy[k] = v
+		}
+		result["files"] = filesCopy
+	}
 	if hints, ok := plan["backport_hints"]; ok {
 		result["backport_hints"] = hints
 	}

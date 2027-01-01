@@ -7,6 +7,12 @@
 
 ### Добавлено
 
+- **Упрощённое локальное завершение фичи (`internal/finish`, `internal/flow`, `cmd/yah`, `role-planner.md`):**
+  - В `internal/finish` добавлены единые хелперы `EffectiveCommitArtifacts` и `SummaryOptional`: `docs/features/<slug>/summary.md` стал опциональным при `git.finish_mode == "local-merge"` и `commit_artifacts == false` (single-repo и multi-repo), при наличии на диске он валидируется и включается в `files`/исключения `checkClean`.
+  - `MergeWithOptions` и `publish` сохраняют подтверждённые хеши `files` в `state.Merged["files"]`, а `finish.Cleanup` при `!commit_artifacts` сверяет удаляемые незакоммиченные артефакты по SHA-256 (с обратной совместимостью для legacy `state.Merged` без `files`).
+  - Добавлен флаг `--cleanup` для `yah flow <slug> finish <fingerprint> --cleanup`: выполняется в режиме `local-merge` строго после сохранения `stage == "merged"`, хуков `after_finish`/`after_transition` и освобождения per-feature flock (тот же post-lock паттерн применён и к отдельному `FLOW cleanup`), с выводом объединённого JSON (`"cleanup"` / `"cleanup_error"` и подсказкой `yah flow <slug> cleanup <commit>` при сбое очистки).
+  - Обновлены `plannerStageGuidance`, `autopilotAcceptedGuidance` и `role-planner.md`: компактный показ `finish-plan`, отказ от обязательного `summary.md` при `local-merge` + `!commit_artifacts`, единое подтверждение на слияние и очистку (`FLOW finish FINGERPRINT --cleanup`) для `local-merge` и сохранение требований `summary.md`/worktree для `pr` и `manual`.
+
 - **Улучшения телеметрии токенов, длительности задач и профиль `planner_quick` (`internal/usage`, `internal/core`, `internal/plugins`, `internal/role`, `internal/agentrt`, `internal/flow`):**
   - В `detectRoleFromText` добавлено распознавание статических маркеров `<!-- yah:worker role=<role> -->` и `<!-- yah:role=<role> -->`; в `parseAntigravityTranscript` добавлен fallback на чтение первого `USER_INPUT` из соседнего `transcript_full.jsonl` при обрезке или неопределённой роли/slug (с поддержкой строк >64 КБ), защита от кросс-загрязнения между фичами по чужому slug, классификация сабагентов (`SYSTEM_MESSAGE` без `USER_INPUT`) в роль `subagent` и исключение посторонних/оркестраторских чатов без маркера роли YAH.
   - В `scanOpenCode` добавлен подсчёт `turns` из таблицы `session_message` (`type = 'assistant'`) с безопасным fallback на `0`, если таблица отсутствует.
