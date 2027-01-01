@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -370,7 +371,7 @@ func TestMigrateSingleRepoToWorkspace(t *testing.T) {
 
 func TestListCustomSkillsExcludesCoreSkillsIncludingMigrate(t *testing.T) {
 	dir := t.TempDir()
-	for _, skill := range []string{"builder", "planner", "project-init", "migrate", "custom-api"} {
+	for _, skill := range []string{"builder", "planner", "project-init", "migrate", "backend-safety", "council", "custom-api"} {
 		p := filepath.Join(dir, ".agents", "skills", skill, "SKILL.md")
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -382,6 +383,50 @@ func TestListCustomSkillsExcludesCoreSkillsIncludingMigrate(t *testing.T) {
 	got := ListCustomSkills(dir)
 	if len(got) != 1 || got[0] != "custom-api" {
 		t.Fatalf("expected only custom-api, got %v", got)
+	}
+}
+
+func TestBackendSafetyRecommendationInAddRepoAndServicesDoc(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+	base := t.TempDir()
+	ws := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{"README.md": "ws\n"})
+	if _, _, _, err := InitWorkspaceFile(ws, false); err != nil {
+		t.Fatal(err)
+	}
+
+	apiDir := createGitRepo(t, filepath.Join(base, "api"), "main", map[string]string{
+		"go.mod": "module example.com/api\nrequire github.com/gin-gonic/gin v1.10.0\n",
+	})
+	fullDir := createGitRepo(t, filepath.Join(base, "fullstack"), "main", map[string]string{
+		"package.json": `{"dependencies":{"react":"^19.0.0","express":"^4.21.0"}}`,
+	})
+
+	apiReg, err := AddRepo(ctx, git, ws, apiDir, AddRepoOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiRec, _ := apiReg["recommended_skills"].([]string)
+	if !reflect.DeepEqual(apiRec, []string{"backend-safety"}) {
+		t.Fatalf("api recommended_skills = %v, want [backend-safety]", apiRec)
+	}
+
+	fullReg, err := AddRepo(ctx, git, ws, fullDir, AddRepoOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullRec, _ := fullReg["recommended_skills"].([]string)
+	if !reflect.DeepEqual(fullRec, []string{"ui-design", "de-slop", "backend-safety"}) {
+		t.Fatalf("fullstack recommended_skills = %v, want [ui-design de-slop backend-safety]", fullRec)
+	}
+
+	docBytes, err := os.ReadFile(filepath.Join(ws, ServicesDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(docBytes)
+	if !strings.Contains(doc, "`$backend-safety`") {
+		t.Fatalf("expected $backend-safety in %s:\n%s", ServicesDoc, doc)
 	}
 }
 

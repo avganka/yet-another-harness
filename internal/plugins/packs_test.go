@@ -257,3 +257,150 @@ func TestDomainPacksMultiRepoSuppressionAndRootFallback(t *testing.T) {
 		t.Fatalf("expected root .yah.json custom pack fallback for multi-repo builder:\n%s", sB)
 	}
 }
+
+func TestDomainPackSkillsSymmetryNoReferencesInlineAndCompactBackendHint(t *testing.T) {
+	dir, _ := initRepo(t, t.TempDir(), map[string]string{
+		"go.mod": "module example.com/app\n",
+	})
+	seedWorkflowDocs(t, dir)
+
+	// Seed local backend-safety SKILL.md + references/db-migration.md and ui-design/references/signs.md.
+	for rel, body := range map[string]string{
+		".agents/skills/backend-safety/SKILL.md":                    "# Backend Safety Skill\nLOCAL_BACKEND_SKILL\n",
+		".agents/skills/backend-safety/references/db-migration.md":  "# DB Migration Ref\nNEVER_INLINE_BACKEND_REF\n",
+		".agents/skills/ui-design/SKILL.md":                         "# UI Design Skill\nLOCAL_UI_SKILL\n",
+		".agents/skills/ui-design/references/signs.md":              "# UI Signs Ref\nNEVER_INLINE_UI_REF\n",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hctx := core.NewContext(dir, core.NewExecGitRunner(), nil, core.NewSingleRepoScope(dir, "main"), nil, core.DefaultGateConfig())
+	if err := hctx.Register(NewPromptCorePlugin(templates.ReadDoc), NewDomainPacksPlugin(templates.ReadDoc)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Backend-only builder gets backend-safety/SKILL.md, not ui-design, and never references/*.md.
+	sBE, _, _, err := role.AssemblePrompt(context.Background(), hctx, &core.PromptEvent{
+		Role: "builder", Slug: "be", Branch: "feature/be", Root: dir, Packs: []string{"backend"}, Task: "API",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sBE, "--- backend-safety/SKILL.md ---\n# Backend Safety Skill") {
+		t.Fatalf("expected backend-safety/SKILL.md in backend builder prompt:\n%s", sBE)
+	}
+	if strings.Contains(sBE, "ui-design/SKILL.md") || strings.Contains(sBE, "NEVER_INLINE_BACKEND_REF") {
+		t.Fatalf("unexpected ui-design or reference inline in backend builder prompt")
+	}
+
+	// 2. Fullstack builder gets both in deterministic sorted order (backend-safety before ui-design), regardless of pack order.
+	sBoth1, _, _, err := role.AssemblePrompt(context.Background(), hctx, &core.PromptEvent{
+		Role: "builder", Slug: "a", Branch: "feature/a", Root: dir, Packs: []string{"frontend", "backend"}, Task: "A",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sBoth2, _, _, err := role.AssemblePrompt(context.Background(), hctx, &core.PromptEvent{
+		Role: "builder", Slug: "b", Branch: "feature/b", Root: dir, Packs: []string{"backend", "frontend"}, Task: "B",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sBoth1 != sBoth2 {
+		t.Fatalf("static prefix must be byte-identical regardless of pack order")
+	}
+	idxBE := strings.Index(sBoth1, "--- backend-safety/SKILL.md ---")
+	idxFE := strings.Index(sBoth1, "--- ui-design/SKILL.md ---")
+	if idxBE < 0 || idxFE < 0 || idxBE >= idxFE {
+		t.Fatalf("expected sorted domain skills (backend-safety before ui-design), idxBE=%d idxFE=%d", idxBE, idxFE)
+	}
+	if strings.Contains(sBoth1, "NEVER_INLINE_BACKEND_REF") || strings.Contains(sBoth1, "NEVER_INLINE_UI_REF") {
+		t.Fatalf("references/*.md must never be inlined in PromptStatic")
+	}
+
+	// 3. Researcher never gets domain skill SKILL.md.
+	sRes, _, _, err := role.AssemblePrompt(context.Background(), hctx, &core.PromptEvent{
+		Role: "researcher", Slug: "r", Branch: "research/r", Root: dir, Packs: []string{"backend", "frontend"}, Task: "R",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sRes, "backend-safety/SKILL.md") || strings.Contains(sRes, "ui-design/SKILL.md") {
+		t.Fatalf("researcher must not inline domain skill SKILL.md")
+	}
+
+	// 4. Compact multi-repo workspace: Planner without explicit pack gets backend-safety-compact (not full SKILL.md),
+	//    while backend-only Builder and Reviewer get only backend-safety/SKILL.md.
+	wsBase := t.TempDir()
+	wsDir, _ := initRepo(t, filepath.Join(wsBase, "ws"), map[string]string{
+		"README.md": "compact ws\n",
+	})
+	seedWorkflowDocs(t, wsDir)
+	beRepo, _ := initRepo(t, filepath.Join(wsBase, "api"), map[string]string{
+		"go.mod": "module example.com/api\nrequire github.com/gin-gonic/gin v1.10.0\n",
+	})
+	feRepo, _ := initRepo(t, filepath.Join(wsBase, "web"), map[string]string{
+		"package.json": `{"dependencies":{"react":"^19.0.0"}}`,
+	})
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	_, _, _, _ = workspace.InitWorkspaceFile(wsDir, false)
+	_, _ = workspace.EnsureGitignore(wsDir)
+	if _, err := workspace.AddReposBulk(ctx, git, wsDir, []string{beRepo, feRepo}, workspace.AddRepoOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(workspace.ConfigPath(wsDir), func() []byte {
+		b, _ := os.ReadFile(workspace.ConfigPath(wsDir))
+		return []byte(strings.Replace(string(b), `"repos_dir"`, `"prompt_mode": "compact",`+"\n  "+`"repos_dir"`, 1))
+	}(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wsCfg, err := workspace.LoadConfig(ctx, git, wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hctxWS := core.NewContext(wsDir, git, nil, workspace.NewWorkspaceRepoScope(wsDir, wsCfg), nil, core.DefaultGateConfig())
+	if err := hctxWS.Register(NewPromptCorePlugin(templates.ReadDoc), NewDomainPacksPlugin(templates.ReadDoc)); err != nil {
+		t.Fatal(err)
+	}
+
+	sPlanner, _, _, err := role.AssemblePrompt(ctx, hctxWS, &core.PromptEvent{
+		Role: "planner", Slug: "p", Branch: "feature/p", Root: wsDir, Task: "Plan",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sPlanner, "yah doc backend-safety") || !strings.Contains(sPlanner, "yah doc ui-design") {
+		t.Fatalf("compact multi-repo planner should include backend-safety and ui-design hints:\n%s", sPlanner)
+	}
+	if strings.Contains(sPlanner, "--- backend-safety/SKILL.md ---") || strings.Contains(sPlanner, "--- ui-design/SKILL.md ---") {
+		t.Fatalf("compact multi-repo planner without explicit pack must not inline full SKILL.md")
+	}
+
+	beHead, _ := git.Run(ctx, beRepo, "rev-parse", "HEAD")
+	stBEOnly := &core.FlowState{
+		Repos: map[string]core.RepoState{
+			"api": {Base: beHead, Branch: "feature/be", DefaultBranch: "main", MainPath: beRepo},
+		},
+	}
+	for _, rName := range []string{"builder", "reviewer"} {
+		sRole, _, _, err := role.AssemblePrompt(ctx, hctxWS, &core.PromptEvent{
+			Role: rName, Slug: "be", Branch: "feature/be", Root: wsDir, State: stBEOnly, Task: "Backend task",
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(sRole, "--- backend-safety/SKILL.md ---") {
+			t.Fatalf("%s on backend-only multi-repo should include backend-safety/SKILL.md", rName)
+		}
+		if strings.Contains(sRole, "ui-design/SKILL.md") {
+			t.Fatalf("%s on backend-only multi-repo must not include ui-design/SKILL.md", rName)
+		}
+	}
+}

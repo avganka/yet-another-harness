@@ -45,9 +45,14 @@ func TestInstallSingleRepoAndWorkspaceAndZeroPythonFiles(t *testing.T) {
 	}
 	for _, rel := range []string{
 		".agents/skills/planner/SKILL.md",
+		".agents/skills/backend-safety/SKILL.md",
+		".agents/skills/backend-safety/references/db-migration.md",
 		".agents/skills/ui-design/SKILL.md",
+		".agents/skills/ui-design/references/signs.md",
 		".agents/skills/migrate/SKILL.md",
 		"docs/agent-workflow/ADR-FORMAT.md",
+		"docs/agent-workflow/backendskills-LICENSE.txt",
+		"docs/agent-workflow/unslop-LICENSE.txt",
 	} {
 		if _, err := os.Stat(filepath.Join(stdDir, rel)); err != nil {
 			t.Fatalf("single-repo install missing %s", rel)
