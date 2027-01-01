@@ -586,3 +586,103 @@ func TestApplySyncUpgradeLegacyConfigAndRuntimeFields(t *testing.T) {
 		t.Fatalf("DetectCouncilCLIs with YAH_AGY_BIN = %v, want [antigravity]", gotEnvCLIs)
 	}
 }
+
+func TestApplyBaseLayerGitignoreResearchDir(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+
+	// 1. Single-repo: dry-run does not create .gitignore, real run adds .yah/research/ and RootTouched, second run does not touch .gitignore.
+	singleDir := initGitProject(t, filepath.Join(t.TempDir(), "single"))
+	var dryBuf bytes.Buffer
+	resDry, err := ApplyBaseLayer(ctx, git, BaseLayerOptions{Target: singleDir, DryRun: true, Stdout: &dryBuf})
+	if err != nil {
+		t.Fatalf("single dry-run failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(singleDir, ".gitignore")); !os.IsNotExist(err) {
+		t.Fatal("dry-run must not create .gitignore")
+	}
+	if len(resDry.RootTouched) != 0 {
+		t.Fatalf("dry-run RootTouched = %v, want empty", resDry.RootTouched)
+	}
+
+	var runBuf bytes.Buffer
+	res1, err := ApplyBaseLayer(ctx, git, BaseLayerOptions{Target: singleDir, Stdout: &runBuf})
+	if err != nil {
+		t.Fatalf("single ApplyBaseLayer failed: %v", err)
+	}
+	giData, err := os.ReadFile(filepath.Join(singleDir, ".gitignore"))
+	if err != nil || !strings.Contains(string(giData), core.ResearchGitignoreEntry) {
+		t.Fatalf("expected %q in .gitignore, err=%v data=%q", core.ResearchGitignoreEntry, err, string(giData))
+	}
+	foundGI := false
+	for _, p := range res1.RootTouched {
+		if p == ".gitignore" {
+			foundGI = true
+		}
+	}
+	if !foundGI {
+		t.Fatalf("expected .gitignore in RootTouched, got %v", res1.RootTouched)
+	}
+
+	// Second run: .gitignore must NOT be in RootTouched.
+	res2, err := ApplyBaseLayer(ctx, git, BaseLayerOptions{Target: singleDir, Stdout: &runBuf})
+	if err != nil {
+		t.Fatalf("second ApplyBaseLayer failed: %v", err)
+	}
+	for _, p := range res2.RootTouched {
+		if p == ".gitignore" {
+			t.Fatalf("did not expect .gitignore in RootTouched on idempotent rerun: %v", res2.RootTouched)
+		}
+	}
+
+	// .yah/slop.json remains trackable by git (not ignored by .yah/research/).
+	slopPath := filepath.Join(singleDir, ".yah", "slop.json")
+	_ = os.MkdirAll(filepath.Dir(slopPath), 0o755)
+	_ = os.WriteFile(slopPath, []byte("{}\n"), 0o644)
+	resFile := filepath.Join(singleDir, core.ResearchDirRel, "note.md")
+	_ = os.MkdirAll(filepath.Dir(resFile), 0o755)
+	_ = os.WriteFile(resFile, []byte("# note\n"), 0o644)
+	status, err := core.StatusPaths(ctx, git, singleDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasSlop := false
+	for _, p := range status {
+		if p == ".yah/slop.json" {
+			hasSlop = true
+		}
+		if strings.HasPrefix(p, core.ResearchDirRel) {
+			t.Fatalf("expected %s to be gitignored, got status %v", p, status)
+		}
+	}
+	if !hasSlop {
+		t.Fatalf("expected .yah/slop.json to remain tracked/unignored, status=%v", status)
+	}
+
+	// 2. selfHost: .gitignore is not touched even if missing.
+	selfDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(selfDir, "internal", "templates", "files"), 0o755)
+	_ = os.WriteFile(filepath.Join(selfDir, "internal", "templates", "files", "AGENTS.md"), []byte("# self\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(selfDir, "go.mod"), []byte("module yah\n"), 0o644)
+	if _, err := ApplyBaseLayer(ctx, git, BaseLayerOptions{Target: selfDir, Stdout: &runBuf}); err != nil {
+		t.Fatalf("selfHost ApplyBaseLayer failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(selfDir, ".gitignore")); !os.IsNotExist(err) {
+		t.Fatal("selfHost must not create or touch .gitignore")
+	}
+
+	// 3. Multi-repo workspace init adds repos/, workspace.local.json, and .yah/research/.
+	wsDir := initGitProject(t, filepath.Join(t.TempDir(), "ws"))
+	if err := Run(ctx, git, Options{Target: wsDir, WorkspaceMode: true, NoCommit: true, SkipHints: true, Stdout: &runBuf, Stderr: &runBuf}); err != nil {
+		t.Fatalf("Run WorkspaceMode failed: %v", err)
+	}
+	wsGI, err := os.ReadFile(filepath.Join(wsDir, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"repos/", "workspace.local.json", core.ResearchGitignoreEntry} {
+		if !strings.Contains(string(wsGI), want) {
+			t.Fatalf("expected %q in workspace .gitignore, got:\n%s", want, string(wsGI))
+		}
+	}
+}

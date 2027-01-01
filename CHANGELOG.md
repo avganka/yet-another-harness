@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### Изменено
+
+- **Перенос отчётов `Researcher` в игнорируемый каталог `.yah/research/<slug>.md` (`internal/core`, `internal/installer`, `internal/workspace`, `internal/role`, `internal/plugins`, шаблоны и документация):**
+  - Добавлен общий модуль `internal/core/ignore.go` (`ResearchDirRel`, `ResearchGitignoreEntry`, `LegacyResearchDirRel`, `MissingIgnoreLines`, `EnsureIgnoreLines`) с идемпотентным добавлением записей и дедупликацией эквивалентных вариантов (`.yah/research/`, `/.yah/research/`, `.yah/research`, `/.yah/research`).
+  - Добавлен `.yah/research/` в корневой `.gitignore` репозитория YAH, в `installer.ApplyBaseLayer` (`yah install` / `yah sync` для single-repo и multi-repo, кроме `selfHost`, с поддержкой `--dry-run` и добавлением `.gitignore` в `RootTouched` только при реальном изменении) и в `workspace.EnsureGitignore` (`yah workspace init`).
+  - В `role.Launch` при запуске `researcher` автоматически гарантируется запись `.yah/research/` в `<git-common-dir>/info/exclude`, чтобы отчёты `researcher --no-worktree` не отображались в `git status` и не блокировали `local-merge` даже без обновлённого `.gitignore`.
+  - Расширен `role.LoadResearchContext`: поиск `.yah/research/<slug>.md` в текущем worktree и `workspace.MainCheckout` → fallback на legacy `docs/research/<slug>.md` в тех же корнях → worktree `research/<slug>`, с пропуском пустых файлов и понятной ошибкой при `rt == nil && orca == nil`.
+  - В `workspace.MigrateSingleRepo` добавлен перенос `.yah/research` и очистка пустых `.yah/research` и `.yah` без затрагивания других файлов (например, `.yah/slop.json`).
+  - Обновлены динамическая подсказка `PromptCorePlugin` для `researcher`, 5 шаблонов (`role-researcher.md`, `role-orchestrator.md`, `roles.md`, `.agents/skills/{researcher,orchestrator}/SKILL.md`), `internal/templates/previous-workflow.txt`, `README.md` и `docs/lifecycle.md`.
+
 ### Удалено
 
 - **Пользовательский режим `embedded_docs` (`internal/core`, `internal/installer`, `internal/wizard`, `cmd/yah`, `.yah.json`, шаблоны и документация):**

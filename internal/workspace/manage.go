@@ -117,35 +117,14 @@ func resolveServiceBranchForRegister(ctx context.Context, git core.GitRunner, re
 	return branch, writeToWorkspaceJSON
 }
 
-// EnsureGitignore ensures repos/ and workspace.local.json are ignored in .gitignore.
+// EnsureGitignore ensures repos/, workspace.local.json, and .yah/research/ are ignored in .gitignore.
 func EnsureGitignore(workspaceRoot string) ([]string, error) {
-	gitignore := filepath.Join(workspaceRoot, ".gitignore")
-	var existing []string
-	existingSet := map[string]bool{}
-	if data, err := os.ReadFile(gitignore); err == nil {
-		for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
-			existing = append(existing, line)
-			existingSet[line] = true
-		}
-		if len(existing) > 0 && existing[len(existing)-1] == "" {
-			existing = existing[:len(existing)-1]
-		}
-	}
-	want := []string{DefaultReposDir + "/", LocalConfigName}
-	var added []string
-	for _, entry := range want {
-		if !existingSet[entry] {
-			added = append(added, entry)
-		}
-	}
-	if len(added) > 0 {
-		all := append(existing, added...)
-		body := strings.TrimLeft(strings.Join(all, "\n"), "\n") + "\n"
-		if err := os.WriteFile(gitignore, []byte(body), 0o644); err != nil {
-			return nil, err
-		}
-	}
-	return added, nil
+	return core.EnsureIgnoreLines(
+		filepath.Join(workspaceRoot, ".gitignore"),
+		DefaultReposDir+"/",
+		LocalConfigName,
+		core.ResearchGitignoreEntry,
+	)
 }
 
 func syncServiceSkills(workspaceRoot, name, repoPath string) ([]string, error) {
@@ -1236,7 +1215,7 @@ func MigrateSingleRepo(ctx context.Context, git core.GitRunner, workspaceRoot, s
 		isDir  bool
 	}
 	var artifactsPlan []artifactItem
-	for _, subdir := range []string{"docs/features", "docs/research"} {
+	for _, subdir := range []string{"docs/features", core.LegacyResearchDirRel, core.ResearchDirRel} {
 		srcBase := filepath.Join(source, subdir)
 		entries, err := os.ReadDir(srcBase)
 		if err != nil {
@@ -1324,7 +1303,7 @@ func MigrateSingleRepo(ctx context.Context, git core.GitRunner, workspaceRoot, s
 			pruneEmptyDirs(filepath.Dir(targetFile), source)
 		}
 	}
-	for _, relDir := range []string{"docs/features", "docs/research", "docs/agent-workflow", "docs", ".agents/skills", ".agents"} {
+	for _, relDir := range []string{"docs/features", core.LegacyResearchDirRel, core.ResearchDirRel, ".yah", "docs/agent-workflow", "docs", ".agents/skills", ".agents"} {
 		cand := filepath.Join(source, relDir)
 		if entries, err := os.ReadDir(cand); err == nil && len(entries) == 0 {
 			_ = os.Remove(cand)
