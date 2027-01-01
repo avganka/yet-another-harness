@@ -190,6 +190,11 @@ func queryRuntimeModels(key string, rest []string, m map[string]RuntimeModelConf
 		}
 		return rm, true, nil
 	case 2:
+		switch rest[1] {
+		case "model", "effort":
+		default:
+			return nil, false, unknownKeyErr(key)
+		}
 		rm, ok := m[rest[0]]
 		if !ok {
 			return nil, false, nil
@@ -202,9 +207,8 @@ func queryRuntimeModels(key string, rest []string, m map[string]RuntimeModelConf
 				return nil, false, nil
 			}
 			return rm.Effort, true, nil
-		default:
-			return nil, false, unknownKeyErr(key)
 		}
+		return nil, false, unknownKeyErr(key)
 	default:
 		return nil, false, unknownKeyErr(key)
 	}

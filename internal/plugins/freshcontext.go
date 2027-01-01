@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -257,14 +258,40 @@ func statRegularFile(path string) (os.FileInfo, bool) {
 	return info, true
 }
 
+const maxRecoveryLineCountBytes = 10 << 20 // 10 MiB
+
 func formatRecoveryLine(displayPath, diskPath string, info os.FileInfo) string {
+	if info.Size() > maxRecoveryLineCountBytes {
+		return fmt.Sprintf("- `%s` (%d bytes)\n", displayPath, info.Size())
+	}
 	lineDesc := "0 lines"
-	if data, err := os.ReadFile(diskPath); err == nil && len(data) > 0 {
-		lines := bytes.Count(data, []byte{'\n'})
-		if data[len(data)-1] != '\n' {
-			lines++
+	if f, err := os.Open(diskPath); err == nil {
+		defer f.Close()
+		buf := make([]byte, 32*1024)
+		var lines int
+		var hasData bool
+		var lastByte byte
+		for {
+			n, rerr := f.Read(buf)
+			if n > 0 {
+				hasData = true
+				lastByte = buf[n-1]
+				lines += bytes.Count(buf[:n], []byte{'\n'})
+			}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				hasData = false
+				break
+			}
 		}
-		lineDesc = fmt.Sprintf("lines 1..%d", lines)
+		if hasData {
+			if lastByte != '\n' {
+				lines++
+			}
+			lineDesc = fmt.Sprintf("lines 1..%d", lines)
+		}
 	}
 	return fmt.Sprintf("- `%s` (%d bytes, %s)\n", displayPath, info.Size(), lineDesc)
 }

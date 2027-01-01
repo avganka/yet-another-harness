@@ -204,7 +204,7 @@ func askGitFlowStep(
 		return false, false, err
 	}
 	branch := primary
-	if choice == "gitflow" || choice == "env" {
+	if choice == "release" || choice == "gitflow" || choice == "env" {
 		if cfg, cfgErr := core.LoadGateConfig(targetAbs); cfgErr != nil || cfg.Git == nil || cfg.Git.DefaultBranch == "" {
 			branch = installer.PrimaryBranchForPreset(targetAbs, choice)
 		}
@@ -260,7 +260,11 @@ func askGitFlowStep(
 					if upgradeIn.ServiceGitOverrides == nil {
 						upgradeIn.ServiceGitOverrides = map[string]map[string]any{}
 					}
-					upgradeIn.ServiceGitOverrides[repoCfg.Path] = svcPreset
+					svcKey := repoCfg.MainPath
+					if svcKey == "" {
+						svcKey = repoCfg.Path
+					}
+					upgradeIn.ServiceGitOverrides[svcKey] = svcPreset
 				}
 			}
 		}

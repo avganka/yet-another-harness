@@ -914,7 +914,7 @@ func scanForwardingFunctions(fset *token.FileSet, pg *pkgGroup, pf *parsedGoFile
 		if !ok {
 			continue
 		}
-		if isTypeConversionOrBuiltin(call.Fun, pg) {
+		if isTypeConversionOrBuiltin(call.Fun, pg) || isSelectorTypeConversion(call, fn.Type) {
 			continue
 		}
 		if !argsMatchParams1to1(call, params) {
@@ -985,6 +985,32 @@ func isTypeConversionOrBuiltin(fun ast.Expr, pg *pkgGroup) bool {
 	default:
 		return true
 	}
+}
+
+func isSelectorTypeConversion(call *ast.CallExpr, ft *ast.FuncType) bool {
+	if call == nil || ft == nil || len(call.Args) != 1 || ft.Results == nil || len(ft.Results.List) != 1 {
+		return false
+	}
+	if len(ft.Results.List[0].Names) > 1 {
+		return false
+	}
+	callSel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	resSel, ok := ft.Results.List[0].Type.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	callPkg, ok := callSel.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	resPkg, ok := resSel.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	return callPkg.Name == resPkg.Name && callSel.Sel.Name == resSel.Sel.Name
 }
 
 func argsMatchParams1to1(call *ast.CallExpr, params []funcParam) bool {

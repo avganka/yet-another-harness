@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,12 +67,18 @@ Usage:
 
 func cmdCheck(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	templatesDir := fs.String("templates-dir", "", "override templates directory")
 	baselinePath := fs.String("baseline", "", "override baseline JSON path")
 	metricsPath := fs.String("metrics", "", "optional yah-metrics.jsonl path for S8 check")
 	strict := fs.Bool("strict", false, "treat warnings as errors")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(os.Stdout)
+			fs.Usage()
+			return 0, nil
+		}
 		return 2, err
 	}
 
@@ -101,12 +108,18 @@ func cmdCheck(ctx context.Context, args []string) (int, error) {
 
 func cmdReport(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	metricsPath := fs.String("metrics", "", "path to yah-metrics.jsonl")
 	since := fs.String("since", "", "filter events since YYYY-MM-DD")
 	target := fs.String("target", "", "filter by target_branch")
 	versions := fs.String("version", "", "comma-separated yah_version filter")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(os.Stdout)
+			fs.Usage()
+			return nil
+		}
 		return err
 	}
 
@@ -144,6 +157,7 @@ func cmdReport(ctx context.Context, args []string) error {
 
 func cmdEval(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	runtimeName := fs.String("runtime", "codex", "agent runtime: codex|claude|opencode")
 	model := fs.String("model", "", "model override")
 	effort := fs.String("effort", "", "reasoning effort override")
@@ -156,6 +170,11 @@ func cmdEval(ctx context.Context, args []string) error {
 	outDir := fs.String("out", "", "directory to write eval-report.json and eval-report.md")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(os.Stdout)
+			fs.Usage()
+			return nil
+		}
 		return err
 	}
 

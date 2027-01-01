@@ -111,7 +111,36 @@ func Run(ctx context.Context, hctx *core.Context, opts Options) error {
 	return dispatchPending(ctx, hctx, opts, pending)
 }
 
+func acquireCleanupLock(ctx context.Context, hctx *core.Context, slug string) (*os.File, error) {
+	if hctx == nil || hctx.Git == nil || !core.ValidSlug(slug) {
+		return nil, nil
+	}
+	gitDir, err := hctx.Git.Run(ctx, hctx.Root, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return nil, err
+	}
+	gitDir = strings.TrimSpace(gitDir)
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(hctx.Root, gitDir)
+	}
+	lockPath := filepath.Join(filepath.Clean(gitDir), fmt.Sprintf("yah-%s.cleanup.lock", slug))
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := core.FlockExclusive(f); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 func runPendingCleanup(ctx context.Context, hctx *core.Context, slug string, req *pendingCleanup) error {
+	if lockFile, err := acquireCleanupLock(ctx, hctx, slug); err != nil {
+		return err
+	} else if lockFile != nil {
+		defer releaseRunLock(lockFile)
+	}
 	printJSON := func(v any) {
 		if hctx.Stdout != nil {
 			if encoded, err := json.Marshal(v); err == nil {

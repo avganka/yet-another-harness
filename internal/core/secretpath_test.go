@@ -68,12 +68,17 @@ func TestIsSecretPath(t *testing.T) {
 		{"users.htpasswd", true},
 		{".htpasswd", true},
 
-		// Context-aware secrets directory
-		{"secrets/main.go", true},
+		// Context-aware secrets directory: code/docs allowed in secrets/, strict in .secrets/
+		{"secrets/main.go", false},
+		{"internal/secrets/store.go", false},
 		{"deploy/secrets/prod.yaml", true},
-		{"deploy/secrets/db.go", true},
+		{"deploy/secrets/db.go", false},
+		{"docs/secrets/readme.md", false},
+		{"secrets/.env", true},
+		{"secrets/key.pem", true},
+		{".secrets/main.go", true},
 		{".secrets/db.json", true},
-		{`deploy\secrets\app.ts`, true},
+		{`deploy\secrets\app.ts`, false},
 
 		// Context-aware secrets filename
 		{"secrets.yaml", true},

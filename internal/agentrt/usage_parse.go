@@ -31,6 +31,33 @@ func parseJSONLinesUsage(raw string, parseLine usageLineParser) core.TokenUsage 
 
 func parseClaudeUsage(raw string) core.TokenUsage {
 	return parseJSONLinesUsage(raw, func(obj map[string]any) core.TokenUsage {
+		if typ, _ := obj["type"].(string); typ == "assistant" {
+			if msg, ok := obj["message"].(map[string]any); ok {
+				if content, ok := msg["content"].([]any); ok {
+					var extra core.TokenUsage
+					for _, b := range content {
+						bm, ok := b.(map[string]any)
+						if !ok {
+							continue
+						}
+						switch bm["type"] {
+						case "tool_use":
+							extra.ToolTurns++
+						case "text":
+							if txt, _ := bm["text"].(string); txt != "" {
+								extra.VisibleChars += int64(len(txt))
+							}
+						}
+					}
+					return extra
+				}
+			}
+		}
+		if typ, _ := obj["type"].(string); typ == "user" {
+			if isMeta, _ := obj["isMeta"].(bool); !isMeta {
+				return core.TokenUsage{UserTurns: 1}
+			}
+		}
 		uMap, ok := obj["usage"].(map[string]any)
 		if !ok {
 			return core.TokenUsage{}
@@ -60,49 +87,89 @@ func parseClaudeUsage(raw string) core.TokenUsage {
 }
 
 func parseCodexUsage(raw string) core.TokenUsage {
-	return parseJSONLinesUsage(raw, func(obj map[string]any) core.TokenUsage {
-		if evType, _ := obj["type"].(string); evType != "turn.completed" {
-			return core.TokenUsage{}
+	var total core.TokenUsage
+	sawToolInTurn := false
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "{") {
+			continue
 		}
-		uMap, ok := obj["usage"].(map[string]any)
-		if !ok {
-			return core.TokenUsage{}
+		var obj map[string]any
+		if json.Unmarshal([]byte(trimmed), &obj) != nil {
+			continue
 		}
-		return core.NormalizeCodexUsage(
-			asInt64(uMap["input_tokens"]),
-			asInt64(uMap["cached_input_tokens"]),
-			asInt64(uMap["cache_write_input_tokens"]),
-			asInt64(uMap["output_tokens"]),
-			asInt64(uMap["reasoning_output_tokens"]),
-			1,
-		)
-	})
+		evType, _ := obj["type"].(string)
+		switch evType {
+		case "item.completed":
+			if item, ok := obj["item"].(map[string]any); ok {
+				itemType, _ := item["type"].(string)
+				switch itemType {
+				case "command_execution", "mcp_tool_call", "function_call", "custom_tool_call":
+					sawToolInTurn = true
+				case "agent_message":
+					if txt, _ := item["text"].(string); txt != "" {
+						total.VisibleChars += int64(len(txt))
+					}
+				}
+			}
+		case "turn.started":
+			total.UserTurns++
+		case "turn.completed":
+			if uMap, ok := obj["usage"].(map[string]any); ok {
+				u := core.NormalizeCodexUsage(
+					asInt64(uMap["input_tokens"]),
+					asInt64(uMap["cached_input_tokens"]),
+					asInt64(uMap["cache_write_input_tokens"]),
+					asInt64(uMap["output_tokens"]),
+					asInt64(uMap["reasoning_output_tokens"]),
+					1,
+				)
+				if sawToolInTurn {
+					u.ToolTurns = 1
+					sawToolInTurn = false
+				}
+				total.Add(u)
+			}
+		}
+	}
+	return total
 }
 
 func parseOpenCodeUsage(raw string) core.TokenUsage {
 	return parseJSONLinesUsage(raw, func(obj map[string]any) core.TokenUsage {
-		if evType, _ := obj["type"].(string); evType != "step_finish" {
+		evType, _ := obj["type"].(string)
+		switch evType {
+		case "tool_use":
+			return core.TokenUsage{ToolTurns: 1}
+		case "text":
+			if part, ok := obj["part"].(map[string]any); ok {
+				if txt, _ := part["text"].(string); txt != "" {
+					return core.TokenUsage{VisibleChars: int64(len(txt))}
+				}
+			}
 			return core.TokenUsage{}
+		case "step_finish":
+			part, ok := obj["part"].(map[string]any)
+			if !ok {
+				return core.TokenUsage{}
+			}
+			tok, ok := part["tokens"].(map[string]any)
+			if !ok {
+				return core.TokenUsage{}
+			}
+			u := core.TokenUsage{
+				InputTokens:     asInt64(tok["input"]),
+				OutputTokens:    asInt64(tok["output"]),
+				ReasoningTokens: asInt64(tok["reasoning"]),
+				Turns:           1,
+			}
+			if cache, ok := tok["cache"].(map[string]any); ok {
+				u.CacheReadTokens = asInt64(cache["read"])
+				u.CacheWriteTokens = asInt64(cache["write"])
+			}
+			return u
 		}
-		part, ok := obj["part"].(map[string]any)
-		if !ok {
-			return core.TokenUsage{}
-		}
-		tok, ok := part["tokens"].(map[string]any)
-		if !ok {
-			return core.TokenUsage{}
-		}
-		u := core.TokenUsage{
-			InputTokens:     asInt64(tok["input"]),
-			OutputTokens:    asInt64(tok["output"]),
-			ReasoningTokens: asInt64(tok["reasoning"]),
-			Turns:           1,
-		}
-		if cache, ok := tok["cache"].(map[string]any); ok {
-			u.CacheReadTokens = asInt64(cache["read"])
-			u.CacheWriteTokens = asInt64(cache["write"])
-		}
-		return u
+		return core.TokenUsage{}
 	})
 }
 

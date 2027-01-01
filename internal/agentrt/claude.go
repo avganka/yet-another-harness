@@ -77,7 +77,7 @@ func (r *ClaudeRuntime) DispatchRole(
 	if reuse {
 		args = append(args, "--resume", prevSession)
 	}
-	model, effort := resolveRuntimeModel(hctx.Config, req.Role, req.Quick, "YAH_CLAUDE_MODEL")
+	model, effort := resolveRuntimeModel("claude", hctx.Config, req.Role, req.Quick, "YAH_CLAUDE_MODEL")
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -126,7 +126,7 @@ func (r *ClaudeRuntime) DispatchRole(
 }
 
 func (r *ClaudeRuntime) OpenConversation(ctx context.Context, root string, cfg core.GateConfig, _, prompt string) error {
-	return runModelInteractiveCLI(ctx, root, r.Bin, cfg, "YAH_CLAUDE_MODEL", prompt, true)
+	return runModelInteractiveCLI(ctx, root, r.Bin, "claude", cfg, "YAH_CLAUDE_MODEL", prompt, true)
 }
 
 func (r *ClaudeRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool, string, string) {

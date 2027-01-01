@@ -17,6 +17,7 @@ import (
 	"yah/internal/core"
 	"yah/internal/plugins"
 	"yah/internal/role"
+	"yah/internal/usage"
 )
 
 //go:embed all:fixtures
@@ -764,10 +765,18 @@ func (r *AgentRTRunner) Run(ctx context.Context, req EvalRunRequest) (EvalRunRes
 	if err := hctx.Register(
 		plugins.NewPromptCorePlugin(readDoc),
 		plugins.NewDomainPacksPlugin(readDoc),
+		plugins.NewProjectGatesPlugin(),
 	); err != nil {
 		return EvalRunResult{}, err
 	}
 
+	flowState := &core.FlowState{
+		End:                     "HEAD",
+		RoutineChecksConfigured: req.RoutineOK,
+	}
+	if req.RoutineOK {
+		flowState.RoutineChecksPassedEnd = "HEAD"
+	}
 	dReq := core.DispatchRequest{
 		Role:       req.Role,
 		Slug:       req.Slug,
@@ -775,7 +784,7 @@ func (r *AgentRTRunner) Run(ctx context.Context, req EvalRunRequest) (EvalRunRes
 		Dispatched: true,
 		Fresh:      !req.Resume,
 		Reuse:      req.Resume,
-		State:      &core.FlowState{RoutineChecksConfigured: req.RoutineOK},
+		State:      flowState,
 	}
 
 	res, err := rt.DispatchRole(ctx, hctx, dReq, func(reuse bool) (string, error) {
@@ -799,6 +808,32 @@ func (r *AgentRTRunner) Run(ctx context.Context, req EvalRunRequest) (EvalRunRes
 	out.Transcript = res.Output
 	if res.Usage != nil {
 		out.Usage = *res.Usage
+	}
+	if out.SessionID != "" && (out.Usage.IsZero() || out.Usage.UserTurns == 0 || out.Usage.ToolTurns == 0 || out.Usage.VisibleChars == 0) {
+		if rep, uerr := usage.Collect(ctx, r.git, req.WorkDir, usage.Options{Slug: req.Slug, Worktree: req.WorkDir}); uerr == nil {
+			for _, sess := range rep.Sessions {
+				if sess.SessionID != out.SessionID {
+					continue
+				}
+				if out.Usage.IsZero() {
+					out.Usage = sess.Usage
+				} else {
+					if out.Usage.Turns == 0 && sess.Usage.Turns > 0 {
+						out.Usage.Turns = sess.Usage.Turns
+					}
+					if out.Usage.UserTurns == 0 && sess.Usage.UserTurns > 0 {
+						out.Usage.UserTurns = sess.Usage.UserTurns
+					}
+					if out.Usage.ToolTurns == 0 && sess.Usage.ToolTurns > 0 {
+						out.Usage.ToolTurns = sess.Usage.ToolTurns
+					}
+					if out.Usage.VisibleChars == 0 && sess.Usage.VisibleChars > 0 {
+						out.Usage.VisibleChars = sess.Usage.VisibleChars
+					}
+				}
+				break
+			}
+		}
 	}
 	return out, nil
 }

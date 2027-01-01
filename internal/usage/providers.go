@@ -158,19 +158,22 @@ func textReferencesWorktree(text, wtRoot string) bool {
 		return false
 	}
 	clean := filepath.Clean(wtRoot)
-	idx := strings.Index(text, clean)
-	if idx < 0 {
-		return false
+	start := 0
+	for {
+		idx := strings.Index(text[start:], clean)
+		if idx < 0 {
+			return false
+		}
+		after := start + idx + len(clean)
+		if after >= len(text) {
+			return true
+		}
+		switch text[after] {
+		case '/', '\\', ' ', ',', '.', ':', '"', '\'', '\n', '\r', '\t', ')', ']', '}':
+			return true
+		}
+		start += idx + 1
 	}
-	after := idx + len(clean)
-	if after >= len(text) {
-		return true
-	}
-	switch text[after] {
-	case '/', '\\', ' ', ',', '.', ':', '"', '\'', '\n', '\r', '\t', ')', ']', '}':
-		return true
-	}
-	return false
 }
 
 func pathMatchesWorktree(candidate, wtRoot string) bool {
@@ -450,7 +453,7 @@ func parseCodexSession(path, slug, wtRoot string) (SessionUsage, bool) {
 	}
 	defer fh.Close()
 
-	var sessionID, model, role, currentTurnID string
+	var sessionID, model, role string
 	var matched bool
 	var lastTotal *core.TokenUsage
 	var prevTotalTokens int64
@@ -458,7 +461,8 @@ func parseCodexSession(path, slug, wtRoot string) (SessionUsage, bool) {
 	turns := 0
 	taskStartedTurns := 0
 	fallbackUserTurns := 0
-	toolTurnIDs := map[string]bool{}
+	sawToolInStep := false
+	toolSteps := 0
 	toolCallEvents := 0
 	finalAnswerCount := 0
 
@@ -504,11 +508,6 @@ func parseCodexSession(path, slug, wtRoot string) (SessionUsage, bool) {
 						if tc.Model != "" {
 							model = tc.Model
 						}
-						if tc.TurnID != "" {
-							currentTurnID = tc.TurnID
-						} else if tc.ID != "" {
-							currentTurnID = tc.ID
-						}
 						if !matched && pathMatchesWorktree(tc.CWD, wtRoot) {
 							matched = true
 						}
@@ -527,13 +526,7 @@ func parseCodexSession(path, slug, wtRoot string) (SessionUsage, bool) {
 						switch item.Type {
 						case "function_call", "custom_tool_call":
 							toolCallEvents++
-							tid := item.TurnID
-							if tid == "" {
-								tid = currentTurnID
-							}
-							if tid != "" {
-								toolTurnIDs[tid] = true
-							}
+							sawToolInStep = true
 						case "message":
 							if item.Role == "assistant" {
 								if item.Phase == "final_answer" {
@@ -596,6 +589,10 @@ func parseCodexSession(path, slug, wtRoot string) (SessionUsage, bool) {
 							if tu.TotalTokens > prevTotalTokens {
 								turns++
 								prevTotalTokens = tu.TotalTokens
+								if sawToolInStep {
+									toolSteps++
+									sawToolInStep = false
+								}
 							}
 							norm := core.NormalizeCodexUsage(
 								tu.InputTokens,
@@ -630,8 +627,10 @@ func parseCodexSession(path, slug, wtRoot string) (SessionUsage, bool) {
 		lastTotal.UserTurns = fallbackUserTurns
 	}
 	toolTurns := 0
-	if len(toolTurnIDs) > 0 {
-		toolTurns = len(toolTurnIDs)
+	if toolSteps > 0 {
+		toolTurns = toolSteps
+	} else if sawToolInStep {
+		toolTurns = 1
 	} else if toolCallEvents > 0 {
 		toolTurns = toolCallEvents
 	} else if finalAnswerCount > 0 {
@@ -894,7 +893,11 @@ func inspectClaudeContent(raw json.RawMessage) (hasToolResult bool, hasToolUse b
 
 // scanOpenCode reads pre-aggregated token usage from OpenCode's local SQLite DB via `sqlite3 -readonly -json`.
 func scanOpenCode(ctx context.Context, dbPath, slug, wtRoot string) []SessionUsage {
-	if _, err := os.Stat(dbPath); err != nil {
+	absDB, err := filepath.Abs(strings.TrimSpace(dbPath))
+	if err != nil || strings.HasPrefix(absDB, "-") {
+		return nil
+	}
+	if _, err := os.Stat(absDB); err != nil {
 		return nil
 	}
 	sqliteBin, err := exec.LookPath("sqlite3")
@@ -914,7 +917,7 @@ func scanOpenCode(ctx context.Context, dbPath, slug, wtRoot string) []SessionUsa
 			"(SELECT COUNT(*) FROM session_message m WHERE m.session_id = s.id AND m.type = 'assistant') AS turns, "+
 			"(SELECT COUNT(*) FROM session_message m WHERE m.session_id = s.id AND m.type = 'user') AS user_turns, "+
 			"(SELECT COUNT(DISTINCT p.message_id) FROM session_part p WHERE p.session_id = s.id AND p.type = 'tool') AS tool_turns, "+
-			"(SELECT COALESCE(SUM(CASE WHEN json_valid(p.data) THEN length(json_extract(p.data, '$.text')) ELSE 0 END), 0) FROM session_part p WHERE p.session_id = s.id AND p.type = 'text') AS visible_chars "+
+			"(SELECT COALESCE(SUM(CASE WHEN json_valid(p.data) THEN length(json_extract(p.data, '$.text')) ELSE 0 END), 0) FROM session_part p JOIN session_message m ON m.id = p.message_id AND m.type = 'assistant' WHERE p.session_id = s.id AND p.type = 'text') AS visible_chars "+
 			"FROM session_v2 s "+
 			"WHERE (s.directory = '%s' OR s.directory LIKE '%s/%%' ESCAPE '\\') "+
 			"AND (s.tokens_input > 0 OR s.tokens_cache_read > 0 OR s.tokens_output > 0 OR s.tokens_reasoning > 0);",
@@ -939,12 +942,12 @@ func scanOpenCode(ctx context.Context, dbPath, slug, wtRoot string) []SessionUsa
 		escaped, likePrefix,
 	)
 
-	out, err := exec.CommandContext(ctx, sqliteBin, "-readonly", "-json", dbPath, queryFull).Output()
+	out, err := exec.CommandContext(ctx, sqliteBin, "-readonly", "-json", absDB, queryFull).Output()
 	if err != nil {
-		out, err = exec.CommandContext(ctx, sqliteBin, "-readonly", "-json", dbPath, queryWithMsgs).Output()
+		out, err = exec.CommandContext(ctx, sqliteBin, "-readonly", "-json", absDB, queryWithMsgs).Output()
 	}
 	if err != nil {
-		out, err = exec.CommandContext(ctx, sqliteBin, "-readonly", "-json", dbPath, fallbackQuery).Output()
+		out, err = exec.CommandContext(ctx, sqliteBin, "-readonly", "-json", absDB, fallbackQuery).Output()
 	}
 	if err != nil || len(strings.TrimSpace(string(out))) == 0 {
 		return nil

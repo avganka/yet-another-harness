@@ -358,3 +358,29 @@ func TestEvalAllFixturesAndVerdicts(t *testing.T) {
 		t.Fatalf("expected error for leading '-' in baseline-ref")
 	}
 }
+
+func TestCompareVersionsSemVerPreRelease(t *testing.T) {
+	if compareVersions("v0.4.0-rc.1", "v0.4.0-rc.2") >= 0 {
+		t.Fatal("expected v0.4.0-rc.1 < v0.4.0-rc.2")
+	}
+	if compareVersions("v0.4.0-rc.2", "v0.4.0-rc.10") >= 0 {
+		t.Fatal("expected v0.4.0-rc.2 < v0.4.0-rc.10")
+	}
+	if compareVersions("v0.4.0-rc.10", "v0.4.0") >= 0 {
+		t.Fatal("expected v0.4.0-rc.10 < v0.4.0")
+	}
+	if compareVersions("v0.4.0+build.1", "v0.4.0+build.2") != 0 {
+		t.Fatal("expected build metadata to be ignored in version comparison")
+	}
+}
+
+func TestLoadTemplateFilesNoFallbackWhenDirSet(t *testing.T) {
+	dir := t.TempDir()
+	_, readDoc, err := loadTemplateFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readDoc("docs/agent-workflow/role-builder.md"); ok {
+		t.Fatal("expected missing file in explicit templatesDir not to fall back to embedded templates")
+	}
+}

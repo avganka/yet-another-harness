@@ -286,35 +286,121 @@ func compareVersions(a, b string) int {
 	pa, okA := parseSemVer(a)
 	pb, okB := parseSemVer(b)
 	if okA && okB {
-		for idx := 0; idx < 3; idx++ {
-			if pa[idx] != pb[idx] {
-				if pa[idx] < pb[idx] {
-					return -1
-				}
-				return 1
-			}
-		}
-		return strings.Compare(a, b)
+		return compareSemVer(pa, pb)
 	}
 	return strings.Compare(a, b)
 }
 
-func parseSemVer(v string) ([3]int, bool) {
-	var out [3]int
+type semVer struct {
+	core [3]int
+	pre  []string
+}
+
+func parseSemVer(v string) (semVer, bool) {
+	var out semVer
 	s := strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
-		s = s[:idx]
+	if coreAndPre, _, hasBuild := strings.Cut(s, "+"); hasBuild {
+		s = coreAndPre
 	}
-	parts := strings.Split(s, ".")
+	coreStr, preStr, hasPre := strings.Cut(s, "-")
+	parts := strings.Split(coreStr, ".")
 	if len(parts) < 2 || len(parts) > 3 {
 		return out, false
 	}
 	for i, p := range parts {
+		if p == "" {
+			return out, false
+		}
+		for j := 0; j < len(p); j++ {
+			if p[j] < '0' || p[j] > '9' {
+				return out, false
+			}
+		}
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 0 {
 			return out, false
 		}
-		out[i] = n
+		out.core[i] = n
+	}
+	if hasPre {
+		if preStr == "" {
+			return out, false
+		}
+		out.pre = strings.Split(preStr, ".")
 	}
 	return out, true
+}
+
+func compareSemVer(a, b semVer) int {
+	for i := 0; i < 3; i++ {
+		if a.core[i] != b.core[i] {
+			if a.core[i] < b.core[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(a.pre) == 0 && len(b.pre) == 0 {
+		return 0
+	}
+	if len(a.pre) == 0 {
+		return 1
+	}
+	if len(b.pre) == 0 {
+		return -1
+	}
+	minLen := len(a.pre)
+	if len(b.pre) < minLen {
+		minLen = len(b.pre)
+	}
+	for i := 0; i < minLen; i++ {
+		if c := comparePreIdentifier(a.pre[i], b.pre[i]); c != 0 {
+			return c
+		}
+	}
+	if len(a.pre) < len(b.pre) {
+		return -1
+	}
+	if len(a.pre) > len(b.pre) {
+		return 1
+	}
+	return 0
+}
+
+func comparePreIdentifier(a, b string) int {
+	if a == b {
+		return 0
+	}
+	aNum := isASCIIDigits(a)
+	bNum := isASCIIDigits(b)
+	if aNum && bNum {
+		aTrim := strings.TrimLeft(a, "0")
+		bTrim := strings.TrimLeft(b, "0")
+		if len(aTrim) != len(bTrim) {
+			if len(aTrim) < len(bTrim) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(aTrim, bTrim)
+	}
+	if aNum {
+		return -1
+	}
+	if bNum {
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

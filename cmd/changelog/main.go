@@ -298,6 +298,11 @@ func normalizeSemVer(raw string) (string, error) {
 		if p == "" {
 			return "", fmt.Errorf("невалидная версия %q (ожидается X.Y.Z или vX.Y.Z)", raw)
 		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return "", fmt.Errorf("невалидная версия %q (ожидаются 3 неотрицательных целых числа)", raw)
+			}
+		}
 		if len(p) > 1 && p[0] == '0' {
 			return "", fmt.Errorf("невалидная версия %q (ведущий ноль не допускается)", raw)
 		}
@@ -401,6 +406,11 @@ func parseFragment(name, content string) (map[string][]string, error) {
 			continue
 		}
 
+		if currentCat != "" && (strings.HasPrefix(rawLine, "  ") || strings.HasPrefix(rawLine, "\t")) && hasItem {
+			cats[currentCat] = append(cats[currentCat], rawLine)
+			continue
+		}
+
 		if strings.HasPrefix(trimmed, "#") {
 			if strings.HasPrefix(trimmed, "### ") {
 				if err := finishCat(); err != nil {
@@ -430,12 +440,12 @@ func parseFragment(name, content string) (map[string][]string, error) {
 			cats[currentCat] = append(cats[currentCat], rawLine)
 			continue
 		}
-		if (strings.HasPrefix(rawLine, "  ") || strings.HasPrefix(rawLine, "\t")) && hasItem {
-			cats[currentCat] = append(cats[currentCat], rawLine)
-			continue
-		}
 
 		return nil, fmt.Errorf("%s:%d: ожидается пункт списка '- ', получено: %q", name, lineNum, trimmed)
+	}
+
+	if inComment {
+		return nil, fmt.Errorf("%s: незакрытый HTML-комментарий <!--", name)
 	}
 
 	if err := finishCat(); err != nil {

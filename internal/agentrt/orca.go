@@ -169,7 +169,8 @@ func (r *OrcaRuntime) DispatchRole(
 	modelKey := role.ModelKey(req.Role, req.Quick)
 
 	if chat != nil {
-		curAgent, _ := chat["agent"].(string)
+		rawAgent, _ := chat["agent"].(string)
+		curAgent := core.NormalizeAgentID(rawAgent)
 		curModel := role.ResolveChatModel(chat, sessions, req.Role)
 		agentMissing := installed != nil && !installed[curAgent]
 		unavailable, peak, _ := role.QuotaUsage(curAgent, curModel, limits, nowMs)
@@ -195,6 +196,7 @@ func (r *OrcaRuntime) DispatchRole(
 					if a, ok := item.(map[string]any); ok {
 						if t, _ := a["title"].(string); strings.HasPrefix(t, prefix) {
 							ag, _ := a["agent"].(string)
+							ag = core.NormalizeAgentID(ag)
 							tried[role.ModelPair{Agent: ag, Model: role.ResolveChatModel(a, sessions, req.Role)}] = true
 						}
 					}

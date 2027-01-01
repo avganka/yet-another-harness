@@ -94,14 +94,14 @@ func TestIncludedPathsFiltersGlobSecretsAndBasenameBypass(t *testing.T) {
 	ctx := context.Background()
 	git, mainDir, wtDir := initTestRepoWithWorktree(t)
 
-	include := "*\nconfig/**\nsecrets/*\n.aws/*\nconfig.json\nmain.go\nsub/.env.local\n"
+	include := "*\nconfig/**\n.secrets/*\n.aws/*\nconfig.json\nmain.go\nsub/.env.local\n"
 	_ = os.WriteFile(filepath.Join(mainDir, IncludeFileName), []byte(include), 0o644)
 
 	files := map[string]string{
 		"notes.txt":           "ok\n",
 		"config/app.yaml":     "ok\n",
 		"config/secrets.yaml": "secret\n",
-		"secrets/main.go":     "package secrets\n",
+		".secrets/main.go":    "package secrets\n",
 		".aws/credentials":    "aws\n",
 		".docker/config.json": "docker\n",
 		"sub/.env.local":      "SUB=1\n",

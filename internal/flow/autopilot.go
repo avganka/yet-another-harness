@@ -906,14 +906,16 @@ func runHeadlessAutopilotLoop(
 		// Reached accepted with stop_at == "draft-pr" or "finish" in headless CLI.
 		if cur.EffectiveStage() == "accepted" && cur.Auto != nil && cur.Auto.Active &&
 			(cur.Auto.StopAt == "draft-pr" || cur.Auto.StopAt == "finish") {
-			if err := ensureSummaryMD(ctx, hctx, opts.Slug, &cur); err != nil {
-				if lockErr := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(st *core.FlowState, saveRaw func(string) error) error {
-					pauseAutopilot(st, "finish_error", err.Error())
-					return saveRaw(st.EffectiveStage())
-				}); lockErr != nil {
-					return lockErr
+			if !finish.SummaryOptional(hctx) {
+				if err := ensureSummaryMD(ctx, hctx, opts.Slug, &cur); err != nil {
+					if lockErr := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(st *core.FlowState, saveRaw func(string) error) error {
+						pauseAutopilot(st, "finish_error", err.Error())
+						return saveRaw(st.EffectiveStage())
+					}); lockErr != nil {
+						return lockErr
+					}
+					return core.WithExitCode(core.ExitNeedsHuman, err)
 				}
-				return core.WithExitCode(core.ExitNeedsHuman, err)
 			}
 			planOpts := finish.PlanOptions{
 				DraftOnly:        cur.Auto.StopAt == "draft-pr",

@@ -132,3 +132,41 @@ func TestPrintOptionalHintsClaudeHook(t *testing.T) {
 		t.Fatalf("did not expect --with-claude-hook hint once connected, got:\n%s", out.String())
 	}
 }
+
+func TestEnsureClaudeSessionStartHookPreservesRawJSON(t *testing.T) {
+	dir := t.TempDir()
+	claudeDir := filepath.Join(dir, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(claudeDir, "settings.json")
+	initial := `{
+  "big_id": 9007199254740993,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": "echo ok && cat <in >out 2>&1"}]
+      }
+    ]
+  }
+}
+`
+	if err := os.WriteFile(settingsPath, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := EnsureClaudeSessionStartHook(dir, false)
+	if err != nil || !changed {
+		t.Fatalf("EnsureClaudeSessionStartHook failed: changed=%v err=%v", changed, err)
+	}
+	got, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(got)
+	for _, want := range []string{"9007199254740993", "echo ok && cat <in >out 2>&1", claudeSessionStartCommand} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("expected %q preserved in settings.json, got:\n%s", want, s)
+		}
+	}
+}

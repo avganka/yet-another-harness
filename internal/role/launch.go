@@ -389,7 +389,8 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	modelKey := ModelKey(roleName, opts.Quick)
 
 	if chat != nil {
-		curAgent, _ := chat["agent"].(string)
+		rawAgent, _ := chat["agent"].(string)
+		curAgent := core.NormalizeAgentID(rawAgent)
 		curModel := ResolveChatModel(chat, sessions, roleName)
 		agentMissing := installed != nil && !installed[curAgent]
 		unavailable, peak, _ := QuotaUsage(curAgent, curModel, limits, nowMs)
@@ -416,6 +417,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 					if a, ok := item.(map[string]any); ok {
 						if t, _ := a["title"].(string); strings.HasPrefix(t, prefix) {
 							ag, _ := a["agent"].(string)
+							ag = core.NormalizeAgentID(ag)
 							tried[ModelPair{Agent: ag, Model: ResolveChatModel(a, sessions, roleName)}] = true
 						}
 					}

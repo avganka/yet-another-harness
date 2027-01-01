@@ -129,7 +129,10 @@ func (u *ui) step(num, total int, title string) {
 func (u *ui) readLine(prompt string) (string, error) {
 	fmt.Fprint(u.out, prompt)
 	line, err := u.r.ReadString('\n')
-	if err != nil && err != io.EOF {
+	if err != nil {
+		if err == io.EOF && len(line) > 0 {
+			return strings.TrimSpace(line), nil
+		}
 		return "", err
 	}
 	return strings.TrimSpace(line), nil
@@ -326,6 +329,9 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 			wtHints = installer.DetectWorktreeIncludeHints(targetAbs)
 		}
 		cbStatus, _ = installer.InspectClaudeBridge(targetAbs)
+		if cbStatus == installer.ClaudeBridgeShadowing && installer.HasValidManagedBlock(targetAbs, "CLAUDE.md") {
+			cbStatus = installer.ClaudeBridgeConnected
+		}
 		chStatus, _ = installer.InspectClaudeSessionStartHook(targetAbs)
 	}
 
@@ -730,6 +736,9 @@ func printAutodetectCard(u *ui, plan *Plan) {
 	}
 	if !plan.SelfHost && (plan.EnableClaudeBridge || (plan.ClaudeBridgeStatus != "" && plan.ClaudeBridgeStatus != installer.ClaudeBridgeAbsent)) {
 		fmt.Fprintf(u.out, "  • CLAUDE.md:        %s\n", describeClaudeBridge(plan, u))
+	}
+	if !plan.SelfHost && (plan.EnableClaudeHook || (plan.ClaudeHookStatus != "" && plan.ClaudeHookStatus != installer.ClaudeHookAbsent)) {
+		fmt.Fprintf(u.out, "  • Хук Claude:       %s\n", describeClaudeHook(plan, u))
 	}
 	fmt.Fprintf(u.out, "  • Автокоммит:     %s\n", commitLabel)
 	fmt.Fprintln(u.out, "")
@@ -1185,6 +1194,10 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 	}
 	if len(plan.RoutineChecks) > 0 && !plan.SetRoutineChecks {
 		upgradeIn.SetRoutineChecks = true
+	}
+
+	if err := installer.ValidateBaseLayer(plan.Target, plan.WorkspaceMode); err != nil {
+		return res, err
 	}
 
 	upRes, err := installer.ApplySyncUpgrade(plan.Target, upgradeIn)
