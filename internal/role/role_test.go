@@ -87,6 +87,26 @@ func TestSelectCandidatesSkipsExhaustedAndNearLimitLast(t *testing.T) {
 	if cands[0].Model != "claude-sonnet-5-5" || cands[1].Model != "opencode-go/glm-5.4" || cands[2].Model != "gemini-4-neon" {
 		t.Fatalf("unexpected candidate order: %+v", cands)
 	}
+
+	// Legacy alias "agy" + suffix "-high" in RoleModels and QuotaUsage are normalized.
+	legacyCfg := core.GateConfig{
+		RoleModels: map[string][]core.RoleModelConfig{
+			"builder": {
+				{Agent: "agy", Model: "gemini-4-neon-high"},
+				{Agent: "opencode", Model: "opencode-go/glm-5.4#medium"},
+			},
+		},
+	}
+	legacyCands := CandidatesForRole("builder", legacyCfg)
+	if len(legacyCands) != 2 ||
+		legacyCands[0].Agent != "antigravity" || legacyCands[0].Model != "gemini-4-neon" || legacyCands[0].Effort != "high" ||
+		legacyCands[1].Agent != "opencode" || legacyCands[1].Model != "opencode-go/glm-5.4" || legacyCands[1].Effort != "medium" {
+		t.Fatalf("unexpected normalized legacy candidates: %+v", legacyCands)
+	}
+	unavailLegacy, peakLegacy, _ := QuotaUsage("agy", "gemini-4-neon-high", limits, nowMs)
+	if unavailLegacy || peakLegacy != 99.0 {
+		t.Fatalf("QuotaUsage(agy, gemini-4-neon-high) = (%v, %v), want (false, 99)", unavailLegacy, peakLegacy)
+	}
 }
 
 func TestSelectCandidatesRequiresConfiguredRoleModels(t *testing.T) {

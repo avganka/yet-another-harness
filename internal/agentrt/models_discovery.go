@@ -128,10 +128,12 @@ func ParseOrcaModelsJSON(data []byte) []DiscoveredModel {
 	}
 	var out []DiscoveredModel
 	for _, group := range envelope.Result {
+		agent := core.NormalizeAgentID(group.Agent)
 		for _, m := range group.Models {
 			if m.ID == "" {
 				continue
 			}
+			id, defEffort := core.NormalizeModelEffort(agent, m.ID, m.DefaultEffort)
 			efforts := make([]string, 0, len(m.Efforts))
 			for _, e := range m.Efforts {
 				if e.Value != "" {
@@ -139,12 +141,12 @@ func ParseOrcaModelsJSON(data []byte) []DiscoveredModel {
 				}
 			}
 			out = append(out, DiscoveredModel{
-				Agent:         group.Agent,
-				ID:            m.ID,
+				Agent:         agent,
+				ID:            id,
 				Label:         m.Label,
 				Description:   m.Description,
 				Efforts:       efforts,
-				DefaultEffort: m.DefaultEffort,
+				DefaultEffort: defEffort,
 				IsDefault:     m.IsDefault,
 				Source:        "orca",
 			})

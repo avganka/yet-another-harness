@@ -19,7 +19,13 @@
 3. Поле `"runtime"` в `.yah.json`
 4. Автоопределение (`ORCA_TERMINAL_HANDLE` → `orca`, `OPENCODE` → `opencode`, `CLAUDECODE` → `claude`, `CODEX_THREAD_ID`/`CODEX_SANDBOX` → `codex`, иначе первый доступный CLI или `manual`)
 
-Для CLI-рантаймов можно задать модели ролей через `"runtime_models": {"builder": "...", "reviewer": "..."}` в `.yah.json`.
+Для CLI-рантаймов можно задать модели (и опциональный `effort`) по ролям через `"runtime_models": {"builder": {"model": "...", "effort": "high"}, "reviewer": "..."}` в `.yah.json`.
+
+Терминология:
+- `runtime` — среда исполнения workflow `yah` (`auto`, `orca`, `opencode`, `codex`, `claude`, `manual`). `antigravity` не является отдельным `runtime`.
+- `agent` — канонический идентификатор агентного бэкенда в `role_models` и `council.members` (`antigravity`, `claude`, `codex`, `opencode`, `manual`).
+- `agy` — имя CLI-бинарника (и env `YAH_AGY_BIN`) для агента `antigravity`; в конфиге и `--members` принимается как legacy-алиас совместимости.
+- `Gemini` — семейство моделей (Google), доступное через `antigravity` (и `google/gemini-*` в `opencode`).
 
 Проверить активный рантайм и доступные возможности:
 
@@ -43,7 +49,7 @@ yah info runtime --runtime opencode
 | `yah doc <name>` | Чтение встроенных инструкций ролей и процессов из бинарника (`orchestrator`, `roles`, `planner`, `critical-thinking` и др.) |
 | `yah usage [<slug>] [--all] [--worktree <path>] [--json]` | Подсчёт токенов и cache hit % по задаче (Antigravity, Codex, Claude, OpenCode и история `yah-metrics.jsonl`) |
 | `yah dump <slug> [--with-artifacts] [-o path]` | Сбор диагностического `.tar.gz` архива фичи с маскированием секретов (`core.Redact`) |
-| `yah council [--slug <slug>] [--file <path>]... [--members <spec>] [--timeout <sec>] [--out <path>] [--json] [--dry-run]` | Независимый read-only консилиум моделей (параллельный запуск `claude`/`codex`/`agy`/`opencode` с обезличенной подачей и линзами `critic`/`minimalist`/`architect`) |
+| `yah council [--slug <slug>] [--file <path>]... [--members <spec>] [--timeout <sec>] [--out <path>] [--json] [--dry-run]` | Независимый read-only консилиум моделей (параллельный запуск `claude`/`codex`/`antigravity` через CLI `agy`/`opencode` с обезличенной подачей и линзами `critic`/`minimalist`/`architect`) |
 | `yah flow <slug> <action> [arg] [--auto] [--until ...] [--max-wall-time ...] [--step-timeout ...] [--max-steps ...] [--draft] [--fresh\|--reuse] [--reason ...] [--clear] [--runtime ...]` | Стейт-машина фичи (`status`, `proposal`, `build`, `approve`, `fix`, `recheck`, `dismiss`, `sync`, `fallback`, `preview`, `preview-stop`, `done`, `blocked`, `cancel`, `auto off`, `resume`, `finish-plan`, `finish`, `cleanup`). Коды выхода: `0` ok, `1` error, `2` `needs_human`, `3` `blocked`/`limit`, `4` `session_occupied`, `5` `budget_exceeded` |
 | `yah role <role> <slug> [флаги] [--runtime ...]` | Запуск/продолжение чата роли (`researcher`, `planner`, `builder`, `reviewer`) в активном рантайме |
 | `yah worktree <repo> <slug> [флаги] [--runtime ...]` | Создание или поиск общего Git worktree фичи (через Orca или чистый `git worktree`, с автокопированием по `.worktreeinclude`) |

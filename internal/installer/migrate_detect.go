@@ -627,9 +627,12 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 		tasks = append(tasks, "legacy_cli: в "+strings.Join(paths, ", ")+" найдены устаревшие вызовы v0.1-v0.2 — замени yah setup -> yah install, yah runtime|models|config -> yah info runtime|models|config|git, yah secrets -> yah ext secrets, yah slop-check -> yah gates slop и убери --profile")
 	}
 
+	if len(r.NormalizedFields) > 0 {
+		tasks = append(tasks, "normalized_fields: в .yah.json найдены legacy-идентификаторы ("+strings.Join(r.NormalizedFields, ", ")+"); после --apply проверь обновлённые секции")
+	}
 	if !r.ConfigOnly {
 		if !targetConfigHasKey(r.Target, "council") && !slices.Contains(r.AddFields, "council") {
-			tasks = append(tasks, "council: проверь установленные CLI (claude, codex, agy, opencode) и при необходимости настрой независимый совет в .yah.json (council.members, council.timeout_seconds) для yah council")
+			tasks = append(tasks, "council: проверь установленные агенты/CLI (claude, codex, antigravity через CLI agy, opencode) и при необходимости настрой независимый совет в .yah.json (council.members, council.timeout_seconds) для yah council")
 		}
 
 		if agentsData, err := os.ReadFile(filepath.Join(r.Target, "AGENTS.md")); err == nil {

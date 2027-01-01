@@ -51,7 +51,7 @@ func QueryConfig(cfg GateConfig, key string) (any, bool, error) {
 	case "fs_observation":
 		return queryLeaf(key, parts[1:], effectiveStr(cfg.FSObservation, "workspace"), true)
 	case "runtime_models":
-		return queryStringMap(key, parts[1:], cfg.RuntimeModels)
+		return queryRuntimeModels(key, parts[1:], cfg.RuntimeModels)
 	case "role_models":
 		return querySliceMap(key, parts[1:], cfg.RoleModels)
 	case "hooks":
@@ -175,7 +175,7 @@ func queryOptStrings(key string, rest []string, v []string) (any, bool, error) {
 	return v, true, nil
 }
 
-func queryStringMap(key string, rest []string, m map[string]string) (any, bool, error) {
+func queryRuntimeModels(key string, rest []string, m map[string]RuntimeModelConfig) (any, bool, error) {
 	switch len(rest) {
 	case 0:
 		if len(m) == 0 {
@@ -183,11 +183,30 @@ func queryStringMap(key string, rest []string, m map[string]string) (any, bool, 
 		}
 		return m, true, nil
 	case 1:
-		v, ok := m[rest[0]]
+		rm, ok := m[rest[0]]
 		if !ok {
 			return nil, false, nil
 		}
-		return v, true, nil
+		if strings.TrimSpace(rm.Effort) == "" {
+			return rm.Model, true, nil
+		}
+		return rm, true, nil
+	case 2:
+		rm, ok := m[rest[0]]
+		if !ok {
+			return nil, false, nil
+		}
+		switch rest[1] {
+		case "model":
+			return rm.Model, true, nil
+		case "effort":
+			if strings.TrimSpace(rm.Effort) == "" {
+				return nil, false, nil
+			}
+			return rm.Effort, true, nil
+		default:
+			return nil, false, unknownKeyErr(key)
+		}
 	default:
 		return nil, false, unknownKeyErr(key)
 	}

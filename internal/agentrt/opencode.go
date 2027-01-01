@@ -84,8 +84,13 @@ func (r *OpenCodeRuntime) DispatchRole(
 	if reuse {
 		args = append(args, "--session", prevSession)
 	}
-	if model := resolveRuntimeModel(hctx.Config, req.Role, "YAH_OPENCODE_MODEL"); model != "" {
-		args = append(args, "--model", model)
+	model, effort := resolveRuntimeModel(hctx.Config, req.Role, "YAH_OPENCODE_MODEL")
+	if model != "" {
+		modelArg := model
+		if effort != "" && !strings.Contains(modelArg, "#") {
+			modelArg += "#" + effort
+		}
+		args = append(args, "--model", modelArg)
 	}
 	if req.Dispatched && os.Getenv("YAH_OPENCODE_AUTO") != "0" {
 		args = append(args, "--auto")
@@ -109,7 +114,6 @@ func (r *OpenCodeRuntime) DispatchRole(
 		saveCLISession(ctx, r.git, req.Worktree.Path, sessionKey, sid)
 	}
 
-	model := resolveRuntimeModel(hctx.Config, req.Role, "YAH_OPENCODE_MODEL")
 	res := core.DispatchResult{
 		SessionID:      sid,
 		Reused:         reuse,
@@ -136,16 +140,18 @@ func (r *OpenCodeRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool
 	return openSystemBrowser(url)
 }
 
-func resolveRuntimeModel(cfg core.GateConfig, roleName, envVar string) string {
+func resolveRuntimeModel(cfg core.GateConfig, roleName, envVar string) (string, string) {
 	if v := strings.TrimSpace(os.Getenv(envVar)); v != "" {
-		return v
+		return v, ""
 	}
 	if cfg.RuntimeModels != nil {
-		if v := strings.TrimSpace(cfg.RuntimeModels[roleName]); v != "" {
-			return v
+		if rm, ok := cfg.RuntimeModels[roleName]; ok {
+			if m := strings.TrimSpace(rm.Model); m != "" {
+				return m, strings.TrimSpace(rm.Effort)
+			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func trimOutputTail(s string, maxChars int) string {
