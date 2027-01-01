@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"yah/internal/core"
+	"yah/internal/workspace"
 )
 
 func TestSyncManagedAgentsBlock(t *testing.T) {
@@ -393,5 +394,152 @@ func TestMigrateConfigVersionAndTrunkSuggestion(t *testing.T) {
 		if f == "config_version" {
 			t.Fatalf("second Migrate --plan must be idempotent for config_version")
 		}
+	}
+}
+
+func TestSyncManagedBlocksClaudeGeminiAndBeginAlias(t *testing.T) {
+	dir := initGitProject(t, t.TempDir())
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	var buf bytes.Buffer
+	if err := Run(ctx, git, Options{Target: dir, NoCommit: true, Stdout: &buf, Stderr: &buf}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Absent CLAUDE.md / GEMINI.md must not be created automatically.
+	if _, err := SyncWithReport(ctx, git, SyncOptions{Target: dir, NoCommit: true, Yes: true, Stdout: &buf, Stderr: &buf}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"CLAUDE.md", "GEMINI.md"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s must not be created automatically", name)
+		}
+	}
+
+	// 1. Opening alias <!-- yah:begin --> in AGENTS.md is preserved and updated.
+	agentsPath := filepath.Join(dir, "AGENTS.md")
+	beginPrefix := "\xEF\xBB\xBF# User Header\r\n"
+	beginSuffix := "\r\n# User Footer\r\n"
+	beginDoc := beginPrefix + "<!-- yah:begin -->\nold block\n" + AgentsEndMarker + beginSuffix
+	if err := os.WriteFile(agentsPath, []byte(beginDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. CLAUDE.md and GEMINI.md with valid managed blocks are updated, outer text preserved, no shadowing warnings.
+	claudePath := filepath.Join(dir, "CLAUDE.md")
+	claudeDoc := "# Claude Header\n" + AgentsStartMarker + "\nstale claude\n" + AgentsEndMarker + "\n# Claude Footer\n"
+	if err := os.WriteFile(claudePath, []byte(claudeDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	geminiPath := filepath.Join(dir, "GEMINI.md")
+	geminiDoc := "# Gemini Header\n<!-- yah:begin -->\nstale gemini\n" + AgentsEndMarker + "\n# Gemini Footer\n"
+	if err := os.WriteFile(geminiPath, []byte(geminiDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	buf.Reset()
+	rep, err := SyncWithReport(ctx, git, SyncOptions{Target: dir, Yes: true, Stdout: &buf, Stderr: &buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotAgents, _ := os.ReadFile(agentsPath)
+	if !strings.HasPrefix(string(gotAgents), beginPrefix) || !strings.HasSuffix(string(gotAgents), beginSuffix) {
+		t.Fatalf("AGENTS.md outer text/BOM/CRLF altered: %q", string(gotAgents))
+	}
+	if !strings.Contains(string(gotAgents), "<!-- yah:begin -->") || strings.Contains(string(gotAgents), AgentsStartMarker) {
+		t.Fatalf("AGENTS.md did not preserve <!-- yah:begin --> alias:\n%s", string(gotAgents))
+	}
+	if strings.Contains(string(gotAgents), "old block") {
+		t.Fatalf("AGENTS.md managed block not updated")
+	}
+
+	gotClaude, _ := os.ReadFile(claudePath)
+	if !strings.HasPrefix(string(gotClaude), "# Claude Header\n") || !strings.HasSuffix(string(gotClaude), "\n# Claude Footer\n") || strings.Contains(string(gotClaude), "stale claude") {
+		t.Fatalf("CLAUDE.md not updated properly:\n%s", string(gotClaude))
+	}
+	gotGemini, _ := os.ReadFile(geminiPath)
+	if !strings.HasPrefix(string(gotGemini), "# Gemini Header\n") || !strings.HasSuffix(string(gotGemini), "\n# Gemini Footer\n") || !strings.Contains(string(gotGemini), "<!-- yah:begin -->") || strings.Contains(string(gotGemini), "stale gemini") {
+		t.Fatalf("GEMINI.md not updated properly:\n%s", string(gotGemini))
+	}
+	if strings.Contains(strings.Join(rep.Warnings, "\n"), "затеняет") {
+		t.Fatalf("unexpected shadowing warning when valid managed blocks exist: %v", rep.Warnings)
+	}
+
+	// 3. Mixed <!-- yah:start --> + <!-- yah:begin --> in CLAUDE.md -> untouched + warning with filename.
+	mixedClaude := AgentsStartMarker + "\n<!-- yah:begin -->\n" + AgentsEndMarker + "\n"
+	if err := os.WriteFile(claudePath, []byte(mixedClaude), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 4. GEMINI.md without markers and without @AGENTS.md -> untouched + shadowing warning in SyncReport & PrintOptionalHints.
+	plainGemini := "# Custom Gemini Instructions\n"
+	if err := os.WriteFile(geminiPath, []byte(plainGemini), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	buf.Reset()
+	rep2, err := SyncWithReport(ctx, git, SyncOptions{Target: dir, NoCommit: true, Yes: true, Stdout: &buf, Stderr: &buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(claudePath); string(got) != mixedClaude {
+		t.Fatalf("mixed-marker CLAUDE.md was modified")
+	}
+	if got, _ := os.ReadFile(geminiPath); string(got) != plainGemini {
+		t.Fatalf("plain GEMINI.md was modified")
+	}
+	warnText := strings.Join(rep2.Warnings, "\n")
+	if !strings.Contains(warnText, "CLAUDE.md") || !strings.Contains(warnText, "GEMINI.md") {
+		t.Fatalf("expected warnings for CLAUDE.md and GEMINI.md, got: %v", rep2.Warnings)
+	}
+	var hintsBuf bytes.Buffer
+	PrintOptionalHints(ctx, git, dir, false, false, &hintsBuf)
+	if !strings.Contains(hintsBuf.String(), "GEMINI.md") {
+		t.Fatalf("expected GEMINI.md shadowing hint in PrintOptionalHints, got:\n%s", hintsBuf.String())
+	}
+}
+
+func TestSyncWithReportMultiRepoDownwardDiscoveryWarnings(t *testing.T) {
+	base := t.TempDir()
+	wsDir := initGitProject(t, filepath.Join(base, "ws"))
+	apiDir := initGitProject(t, filepath.Join(base, "api"))
+	if err := os.WriteFile(filepath.Join(apiDir, "AGENTS.md"), []byte("<!-- yah:start -->\n# Nested YAH\n<!-- yah:end -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.NewExecGitRunner().Run(context.Background(), apiDir, "add", "AGENTS.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.NewExecGitRunner().Run(context.Background(), apiDir, "commit", "-m", "add nested agents"); err != nil {
+		t.Fatal(err)
+	}
+	webDir := initGitProject(t, filepath.Join(base, "web"))
+	if err := os.WriteFile(filepath.Join(webDir, "CLAUDE.md"), []byte("# Local web rules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.NewExecGitRunner().Run(context.Background(), webDir, "add", "CLAUDE.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.NewExecGitRunner().Run(context.Background(), webDir, "commit", "-m", "add local claude"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+	if err := Run(ctx, git, Options{Target: wsDir, WorkspaceMode: true, NoCommit: true, Stdout: io.Discard, Stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.AddRepo(ctx, git, wsDir, apiDir, workspace.AddRepoOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.AddRepo(ctx, git, wsDir, webDir, workspace.AddRepoOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := SyncWithReport(ctx, git, SyncOptions{Target: wsDir, NoCommit: true, Yes: true, Stdout: io.Discard, Stderr: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnText := strings.Join(rep.Warnings, "\n")
+	if !strings.Contains(warnText, "downward-discovery") || !strings.Contains(warnText, "api:AGENTS.md") || !strings.Contains(warnText, "web:CLAUDE.md") {
+		t.Fatalf("expected downward-discovery warnings for api:AGENTS.md and web:CLAUDE.md, got: %v", rep.Warnings)
 	}
 }

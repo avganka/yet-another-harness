@@ -75,13 +75,13 @@ func (r *CodexRuntime) DispatchRole(
 	model := resolveRuntimeModel(hctx.Config, req.Role, "YAH_CODEX_MODEL")
 	var args []string
 	if reuse {
-		args = []string{"exec", "resume", "--json"}
+		args = []string{"-c", "project_doc_max_bytes=0", "exec", "resume", "--json"}
 		if model != "" {
 			args = append(args, "--model", model)
 		}
 		args = append(args, prevSession, "-")
 	} else {
-		args = []string{"exec", "--json"}
+		args = []string{"-c", "project_doc_max_bytes=0", "exec", "--json"}
 		if req.Dispatched && os.Getenv("YAH_CODEX_FULL_AUTO") != "0" {
 			sandbox := strings.TrimSpace(os.Getenv("YAH_CODEX_SANDBOX"))
 			if sandbox == "" {
