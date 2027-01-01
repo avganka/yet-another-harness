@@ -7,6 +7,12 @@
 
 ### Добавлено
 
+- **Head + Tail preview при spill-to-file (`internal/ext/output.go`):** при превышении `MaxOutputBytes` inline-превью в `data` теперь формируется как ~80% head + ~20% tail по границам UTF-8 рун с маркером `\n[elided: bytes X..Y, full output in <path>]\n`, строгим соблюдением `len(data) <= limit` и безопасным fallback на head-only при малом лимите.
+
+- **Версионирование промптов и Context Recovery Pointer (`internal/agentrt`, `internal/plugins/freshcontext.go`):**
+  - `writePromptArtifact` сохраняет промпт каждого раунда в отдельный файл `<git-dir>/yah-<slug>-<role>-r<N>-prompt.md` (`0600`) без перезаписи предыдущих раундов во всех рантаймах, включая `OrcaRuntime`.
+  - `FreshContextPlugin` добавляет в `PromptDynamic` (не затрагивая `PromptStatic`) компактный Context Recovery Pointer для `builder` (`Fresh` и `Fallback`) и `reviewer` (`Fallback`) со списком `docs/features/<slug>/*.md`, прошлых промптов и логов фичи (путь, байты, диапазон строк) и исключением секретных/служебных файлов (`yah-<slug>.json`, `yah-ext-out/*`, симлинки и др.).
+
 - **Opt-in `.worktreeinclude` и мост `CLAUDE.md` → `@AGENTS.md` в `yah install` / `yah sync`:**
   - В `internal/installer` экспортирован статический автодетект имён локальных файлов `DetectWorktreeIncludeHints` (без чтения содержимого), добавлены `EnsureWorktreeInclude` (create-if-absent, никогда не перезаписывает существующий файл), `InspectClaudeBridge` / `EnsureClaudeBridge` (неразрушающее добавление `@AGENTS.md` с сохранением пользовательского текста и UTF-8 BOM, идемпотентный no-op и защита от не-обычных файлов) и поля `CreateWorktreeInclude` / `EnableClaudeBridge` в `SyncUpgradeInput`.
   - В интерактивном `yah install` (`internal/wizard`) оба пункта добавлены в конец меню `2. Настроить опции` (без сдвига нумерации `1..7` и без показа в self-host) с отображением в карточке и включением в единый автокоммит; при `1. Установить/Обновить (Enter)` и `yah install --yes` файлы `.worktreeinclude` и `CLAUDE.md` не создаются и не изменяются.
