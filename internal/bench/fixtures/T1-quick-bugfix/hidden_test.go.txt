@@ -1,0 +1,12 @@
+package bugfix
+
+import "testing"
+
+func TestClampUpperBoundary(t *testing.T) {
+	if got := Clamp(10, 0, 10); got != 10 {
+		t.Fatalf("Clamp(10, 0, 10) = %d, want 10", got)
+	}
+	if got := Clamp(15, 0, 10); got != 10 {
+		t.Fatalf("Clamp(15, 0, 10) = %d, want 10", got)
+	}
+}

@@ -1,0 +1,27 @@
+{
+  "max_prompt_static_bytes": {
+    "planner": 27500,
+    "builder": 13500,
+    "reviewer": 15200,
+    "researcher": 13000
+  },
+  "max_prompt_static_tokens": {
+    "planner": 7000,
+    "builder": 3400,
+    "reviewer": 3800,
+    "researcher": 3300
+  },
+  "max_prompt_static_with_pack_bytes": 35000,
+  "max_role_file_bytes": 16000,
+  "max_skill_file_bytes": 12000,
+  "skill_allowlist": [
+    "migrate"
+  ],
+  "max_reference_file_bytes": 8000,
+  "slop_allow_files": [
+    "de-slop/SKILL.md",
+    "ui-design/references/signs.md"
+  ],
+  "baseline_version": "",
+  "max_regression_pct": 10
+}

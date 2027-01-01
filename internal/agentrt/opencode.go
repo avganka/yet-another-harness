@@ -151,8 +151,10 @@ func resolveRuntimeModel(cfg core.GateConfig, roleName string, quick bool, envVa
 		}
 		for _, key := range keys {
 			if rm, ok := cfg.RuntimeModels[key]; ok {
-				if m := strings.TrimSpace(rm.Model); m != "" {
-					return m, strings.TrimSpace(rm.Effort)
+				m := strings.TrimSpace(rm.Model)
+				e := strings.TrimSpace(rm.Effort)
+				if m != "" || e != "" {
+					return m, e
 				}
 			}
 		}

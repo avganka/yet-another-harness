@@ -41,6 +41,14 @@ func parseClaudeUsage(raw string) core.TokenUsage {
 			CacheWriteTokens: asInt64(uMap["cache_creation_input_tokens"]),
 			OutputTokens:     asInt64(uMap["output_tokens"]),
 		}
+		if details, ok := uMap["output_tokens_details"].(map[string]any); ok {
+			if thinking := asInt64(details["thinking_tokens"]); thinking > 0 {
+				u.ReasoningTokens = thinking
+				if u.OutputTokens >= thinking {
+					u.OutputTokens -= thinking
+				}
+			}
+		}
 		if !u.IsZero() {
 			u.Turns = int(asInt64(obj["num_turns"]))
 			if u.Turns <= 0 {

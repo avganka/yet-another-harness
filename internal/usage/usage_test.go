@@ -476,3 +476,156 @@ func TestDurationAndMetaFormatting(t *testing.T) {
 		t.Errorf("expected no empty metadata lines when DurationSec/TargetBranch/YahVersion are empty:\n%s", noDurReport)
 	}
 }
+
+func TestExtendedProviderTelemetryAndDiffLines(t *testing.T) {
+	repo := initTestRepo(t)
+	git := core.NewExecGitRunner()
+	wtDir := filepath.Join(t.TempDir(), "ext-feat")
+	runGit(t, repo, "worktree", "add", "-b", "feat/ext-feat", wtDir)
+	if resolved, err := filepath.EvalSymlinks(wtDir); err == nil {
+		wtDir = resolved
+	}
+
+	// Commit a code change (+2 lines) and a docs/features/ext-feat/ file (excluded) in wtDir.
+	baseSHA, err := git.Run(context.Background(), wtDir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "code.go"), []byte("package main\nvar x = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wtDir, "docs", "features", "ext-feat"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "docs", "features", "ext-feat", "spec.md"), []byte("a\nb\nc\nd\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, wtDir, "add", ".")
+	runGit(t, wtDir, "commit", "-m", "add code")
+	if err := core.NewFileStateStore(git).WithLock(context.Background(), wtDir, "ext-feat", func(s *core.FlowState, save func(string) error) error {
+		s.ReviewBase = baseSHA
+		return save("building")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Antigravity: USER_INPUT + ask_question + tool_calls + <truncated N bytes>
+	agyDir := t.TempDir()
+	agyLogDir := filepath.Join(agyDir, "s1", "brain", "c1", ".system_generated", "logs")
+	if err := os.MkdirAll(agyLogDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyLines := strings.Join([]string{
+		`{"type":"USER_INPUT","content":"Ты Planner · ext-feat. Работай только в ` + wtDir + `"}`,
+		`{"type":"PLANNER_RESPONSE","model":"gemini-4","input_tokens":100,"output_tokens":50,"content":"hello","tool_calls":[{"name":"ask_question","args":{}}]}`,
+		`{"type":"PLANNER_RESPONSE","model":"gemini-4","input_tokens":100,"output_tokens":60,"content":"abc<truncated 100 bytes>","truncated_fields":["content"]}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(agyLogDir, "transcript.jsonl"), []byte(agyLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Codex: task_started, function_call with turn_id, assistant message visible_chars
+	codexDir := t.TempDir()
+	codexDayDir := filepath.Join(codexDir, "2027", "01", "01")
+	if err := os.MkdirAll(codexDayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexLines := strings.Join([]string{
+		`{"type":"session_meta","payload":{"session_id":"codex-ext","cwd":"` + wtDir + `"}}`,
+		`{"type":"turn_context","payload":{"cwd":"` + wtDir + `","model":"gpt-6","turn_id":"t1"}}`,
+		`{"type":"event_msg","payload":{"type":"task_started"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"<environment_context>env</environment_context>"},{"text":"Ты Builder · ext-feat"}]}}`,
+		`{"type":"response_item","payload":{"type":"function_call","turn_id":"t1"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"text":"done!"}]}}`,
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":50,"total_tokens":150}}}}`,
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":100,"total_tokens":300}}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(codexDayDir, "rollout.jsonl"), []byte(codexLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Claude: user (!isMeta, non-tool_result vs tool_result), tool_use, text dedup, thinking_tokens
+	claudeDir := t.TempDir()
+	claudeProjDir := filepath.Join(claudeDir, encodeClaudeProjectDir(wtDir))
+	if err := os.MkdirAll(claudeProjDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claudeLines := strings.Join([]string{
+		`{"sessionId":"claude-ext","type":"user","message":{"role":"user","content":"Ты Reviewer · ext-feat"}}`,
+		`{"sessionId":"claude-ext","type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}`,
+		`{"sessionId":"claude-ext","type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}`,
+		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-sonnet","content":[{"type":"tool_use","name":"bash"}],"usage":{"input_tokens":50,"output_tokens":100,"output_tokens_details":{"thinking_tokens":40}}}}`,
+		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m2","role":"assistant","model":"claude-sonnet","content":[{"type":"text","text":"12345"}],"usage":{"input_tokens":50,"output_tokens":60}}}`,
+		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m2","role":"assistant","model":"claude-sonnet","content":[{"type":"text","text":"67890"}],"usage":{"input_tokens":50,"output_tokens":80}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(claudeProjDir, "claude-ext.jsonl"), []byte(claudeLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. OpenCode (if sqlite3 available)
+	openCodeDB := filepath.Join(t.TempDir(), "none.db")
+	if _, err := exec.LookPath("sqlite3"); err == nil {
+		openCodeDB = filepath.Join(t.TempDir(), "oc.db")
+		sql := fmt.Sprintf(`
+CREATE TABLE session_v2 (id TEXT, directory TEXT, title TEXT, model TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER);
+CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER);
+CREATE TABLE session_part (id TEXT, session_id TEXT, message_id TEXT, type TEXT, data TEXT);
+INSERT INTO session_v2 VALUES ('oc-ext', '%s', 'Researcher · ext-feat', 'oc/model', 100, 50, 10, 0, 0);
+INSERT INTO session_message VALUES ('u1','oc-ext','user',1), ('a1','oc-ext','assistant',2), ('a2','oc-ext','assistant',3);
+INSERT INTO session_part VALUES ('p1','oc-ext','a1','tool','{}'), ('p2','oc-ext','a2','text','{"text":"abcdef"}');
+`, strings.ReplaceAll(wtDir, "'", "''"))
+		if out, err := exec.Command("sqlite3", openCodeDB, sql).CombinedOutput(); err != nil {
+			t.Fatalf("sqlite3 init: %v (%s)", err, out)
+		}
+	}
+
+	rep, err := Collect(context.Background(), git, repo, Options{
+		Slug:              "ext-feat",
+		Worktree:          wtDir,
+		AgySessionsDir:    agyDir,
+		CodexSessionsDir:  codexDir,
+		ClaudeProjectsDir: claudeDir,
+		OpenCodeDBPath:    openCodeDB,
+	})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	if rep.DiffLines != 2 {
+		t.Errorf("DiffLines = %d, want 2", rep.DiffLines)
+	}
+	if agy := rep.ByRole["planner"]; agy.UserTurns != 2 || agy.ToolTurns != 1 || agy.VisibleChars != 129 {
+		t.Errorf("unexpected planner (agy) usage: %+v", agy)
+	}
+	if codex := rep.ByRole["builder"]; codex.UserTurns != 1 || codex.ToolTurns != 1 || codex.VisibleChars != 5 {
+		t.Errorf("unexpected builder (codex) usage: %+v", codex)
+	}
+	if claude := rep.ByRole["reviewer"]; claude.UserTurns != 1 || claude.ToolTurns != 1 || claude.VisibleChars != 10 || claude.OutputTokens != 140 || claude.ReasoningTokens != 40 {
+		t.Errorf("unexpected reviewer (claude) usage: %+v", claude)
+	}
+	if _, err := exec.LookPath("sqlite3"); err == nil {
+		if oc := rep.ByRole["researcher"]; oc.Turns != 2 || oc.UserTurns != 1 || oc.ToolTurns != 1 || oc.VisibleChars != 6 {
+			t.Errorf("unexpected researcher (opencode) usage: %+v", oc)
+		}
+	}
+
+	out := FormatReport(rep)
+	for _, want := range []string{"Out/t:", "Out/Diff:", "tool:", "user:", "visible:", "diff (строк):     2", "Turns", "Vis"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("FormatReport missing %q:\n%s", want, out)
+		}
+	}
+
+	allOut := FormatAllSummaries([]TaskSummary{{
+		Slug:      "ext-feat",
+		Event:     "merged",
+		Timestamp: 1700000000,
+		DiffLines: 2,
+		Usage:     rep.ToMetricsSnapshot(),
+	}})
+	for _, want := range []string{"Turns", "Out/t", "Vis", "Out/L"} {
+		if !strings.Contains(allOut, want) {
+			t.Errorf("FormatAllSummaries missing %q:\n%s", want, allOut)
+		}
+	}
+}
