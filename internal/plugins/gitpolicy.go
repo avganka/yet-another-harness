@@ -625,7 +625,7 @@ func parseGitmodulesPaths(raw string) map[string]bool {
 		}
 		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 			header := strings.ToLower(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
-			inSubmodule = strings.HasPrefix(header, "submodule ") || header == "submodule"
+			inSubmodule = strings.HasPrefix(header, "submodule ") || strings.HasPrefix(header, "submodule\t") || header == "submodule"
 			continue
 		}
 		if !inSubmodule {
@@ -635,7 +635,13 @@ func parseGitmodulesPaths(raw string) map[string]bool {
 			key := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
 			if key == "path" {
 				val := strings.TrimSpace(trimmed[idx+1:])
-				val = strings.Trim(val, `"'`)
+				if strings.HasPrefix(val, `"`) && strings.HasSuffix(val, `"`) && len(val) >= 2 {
+					val = val[1 : len(val)-1]
+				} else if strings.HasPrefix(val, `'`) && strings.HasSuffix(val, `'`) && len(val) >= 2 {
+					val = val[1 : len(val)-1]
+				} else if cIdx := strings.IndexAny(val, "#;"); cIdx >= 0 {
+					val = strings.TrimSpace(val[:cIdx])
+				}
 				val = filepath.ToSlash(strings.TrimPrefix(val, "./"))
 				val = strings.TrimSuffix(val, "/")
 				if val != "" {

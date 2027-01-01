@@ -569,16 +569,39 @@ func TestPreCommitBlocksAccidentalGitlinkAndAllowsSubmoduleAndDeletion(t *testin
 		t.Fatalf("expected stderr to mention accidental-sub and YAH_ALLOW_GITLINK=1, got: %q", stderr)
 	}
 
-	// Declared in .gitmodules -> allowed.
-	gitmodules := "[submodule \"accidental-sub\"]\n\tpath = accidental-sub\n\turl = https://example.com/sub.git\n"
+	// Declared in .gitmodules (including submodule name/path with spaces) -> allowed.
+	gitmodules := "[submodule \"accidental-sub\"]\n\tpath = accidental-sub\n\turl = https://example.com/sub.git\n" +
+		"[submodule \"my spaced sub\"]\n\tpath = nested sub\n\turl = https://example.com/spaced.git\n"
 	if err := os.WriteFile(filepath.Join(dir, ".gitmodules"), []byte(gitmodules), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := git.Run(ctx, dir, "add", ".gitmodules"); err != nil {
+	spacedSub := filepath.Join(dir, "nested sub")
+	if err := os.MkdirAll(spacedSub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, stderr, code, err := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "add declared submodule"); err != nil || code != 0 {
-		t.Fatalf("expected declared submodule in .gitmodules to be allowed, code=%d err=%v stderr=%q", code, err, stderr)
+	if _, err := git.Run(ctx, spacedSub, "init"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, spacedSub, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, spacedSub, "config", "user.name", "Test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spacedSub, "s.txt"), []byte("s\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, spacedSub, "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, spacedSub, "commit", "-m", "spaced"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.Run(ctx, dir, "add", ".gitmodules", "nested sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code, err := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "add declared submodules"); err != nil || code != 0 {
+		t.Fatalf("expected declared submodules (including spaces) in .gitmodules to be allowed, code=%d err=%v stderr=%q", code, err, stderr)
 	}
 
 	// Remove .gitmodules and add another accidental gitlink via YAH_ALLOW_GITLINK=1, then verify deletion is allowed.

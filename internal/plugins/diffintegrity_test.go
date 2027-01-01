@@ -326,6 +326,34 @@ func TestConfigGuardBlocksProtectedChangesAndRespectsSpecAllowlist(t *testing.T)
 	if err == nil {
 		t.Fatal("expected config guard to block invalid JSON in .yah.json")
 	}
+
+	// 6. Case-insensitive JSON key bypass ("Routine_Checks") and duplicate-case keys are blocked,
+	// and overly broad globs ("**/", "**/**", "././*") do not bypass the guard.
+	caseBypassEnd := commitFiles(t, dir, map[string]string{
+		".yah.json": `{"routine_checks":["true"],"Routine_Checks":["false"]}`,
+	})
+	writeSpec("**/, **/**, ././*")
+	err = newContext().Hooks.EmitValidateDone(ctx, newContext(), &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", BaseSHA: nonPolicyEnd, EndSHA: caseBypassEnd,
+		State: &core.FlowState{Stage: "building", Rev: nonPolicyEnd, End: caseBypassEnd},
+	})
+	if err == nil {
+		t.Fatal("expected config guard to block case-insensitive JSON key bypass and reject **/** masks")
+	}
+
+	// 7. Case-insensitive config path (.Githooks/pre-commit) is also blocked.
+	casePathEnd := commitFiles(t, dir, map[string]string{
+		".yah.json":            `{"routine_checks":["true"],"preview_url":"http://localhost:4000"}`,
+		".Githooks/pre-commit": "#!/bin/sh\nexit 0\n",
+	})
+	writeSpec("")
+	err = newContext().Hooks.EmitValidateDone(ctx, newContext(), &core.TransitionEvent{
+		Slug: "demo", FromStage: "building", NextStage: "ready", BaseSHA: nonPolicyEnd, EndSHA: casePathEnd,
+		State: &core.FlowState{Stage: "building", Rev: nonPolicyEnd, End: casePathEnd},
+	})
+	if err == nil || !strings.Contains(err.Error(), ".Githooks/pre-commit") {
+		t.Fatalf("expected config guard to block .Githooks/pre-commit, got: %v", err)
+	}
 }
 
 func TestCheckConfigGuardStandalone(t *testing.T) {

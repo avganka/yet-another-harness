@@ -200,11 +200,12 @@ if [[ "${YAH_ALLOW_GITLINK:-0}" != "1" ]]; then
     bad_gitlinks=()
     sub_paths=$'\n'
     if [[ -f "$top_dir/.gitmodules" ]]; then
-        while IFS= read -r sub_p; do
+        while IFS= read -r -d '' cfg_entry; do
+            sub_p="${cfg_entry#*$'\n'}"
             sub_p="${sub_p#./}"
             sub_p="${sub_p%%/}"
             [[ -n "$sub_p" ]] && sub_paths+="$sub_p"$'\n'
-        done < <(git config -f "$top_dir/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null | sed -E 's/^[^ ]+ //' || true)
+        done < <(git config -f "$top_dir/.gitmodules" --get-regexp -z '^submodule\..*\.path$' 2>/dev/null || true)
     fi
     while IFS= read -r -d '' meta; do
         IFS= read -r -d '' gpath || break

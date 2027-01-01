@@ -122,7 +122,7 @@ var checkConfigPatterns = []string{
 }
 
 func isCheckConfigPath(relPath string) (isCheckCfg bool, isYahCfg bool) {
-	norm := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
+	norm := strings.ToLower(filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./")))
 	if yahConfigPaths[norm] {
 		return true, true
 	}
@@ -320,13 +320,19 @@ type configAllowPattern struct {
 }
 
 func isOverlyBroadConfigPattern(pat string) bool {
-	norm := strings.TrimSpace(strings.TrimPrefix(filepath.ToSlash(pat), "./"))
+	norm := path.Clean(filepath.ToSlash(strings.TrimSpace(pat)))
+	norm = strings.TrimPrefix(norm, "./")
 	norm = strings.TrimPrefix(norm, "/")
-	switch norm {
-	case "", "*", "**", "**/*":
+	norm = strings.TrimSuffix(norm, "/")
+	if norm == "" || norm == "." || norm == ".." || strings.HasPrefix(norm, "../") {
 		return true
 	}
-	return false
+	for _, seg := range strings.Split(norm, "/") {
+		if seg != "*" && seg != "**" {
+			return false
+		}
+	}
+	return true
 }
 
 func loadAllowedConfigPatterns(root, slug string) []configAllowPattern {
@@ -394,15 +400,29 @@ func parseJSONObject(raw string) (map[string]any, bool) {
 	return obj, true
 }
 
-func canonicalPolicyBytes(obj map[string]any) []byte {
+var yahPolicyKeySet = map[string]bool{
+	"routine_checks":  true,
+	"timeout_seconds": true,
+	"hooks":           true,
+	"git":             true,
+	"auto":            true,
+}
+
+func canonicalPolicyBytes(obj map[string]any) ([]byte, bool) {
 	sub := make(map[string]any, len(yahPolicyKeys))
-	for _, k := range yahPolicyKeys {
-		if v, ok := obj[k]; ok {
-			sub[k] = v
+	seenLower := make(map[string]bool, len(obj))
+	for k, v := range obj {
+		lk := strings.ToLower(k)
+		if seenLower[lk] {
+			return nil, false
+		}
+		seenLower[lk] = true
+		if yahPolicyKeySet[lk] {
+			sub[lk] = v
 		}
 	}
 	b, _ := json.Marshal(sub)
-	return b
+	return b, true
 }
 
 func isYahConfigPolicyChanged(ctx context.Context, git core.GitRunner, repoPath, baseSHA, endSHA, status, relPath string) (bool, string) {
@@ -417,18 +437,26 @@ func isYahConfigPolicyChanged(ctx context.Context, git core.GitRunner, repoPath,
 	if !ok {
 		return true, "невалидный или не-объектный JSON"
 	}
+	endCanon, endValid := canonicalPolicyBytes(endObj)
+	if !endValid {
+		return true, "дублирующиеся ключи JSON в разном регистре"
+	}
 	baseRaw, _, baseCode, baseErr := git.RunWithEnv(ctx, repoPath, nil, "", "show", baseSHA+":"+relPath)
-	var baseObj map[string]any
+	var baseCanon []byte
 	if baseErr != nil || baseCode != 0 {
-		baseObj = map[string]any{}
+		baseCanon, _ = canonicalPolicyBytes(map[string]any{})
 	} else {
-		var baseOK bool
-		baseObj, baseOK = parseJSONObject(baseRaw)
+		baseObj, baseOK := parseJSONObject(baseRaw)
 		if !baseOK {
 			return true, "изменён (невалидный JSON в базовом коммите)"
 		}
+		var baseValid bool
+		baseCanon, baseValid = canonicalPolicyBytes(baseObj)
+		if !baseValid {
+			return true, "изменён (дублирующиеся ключи JSON в базовом коммите)"
+		}
 	}
-	if !bytes.Equal(canonicalPolicyBytes(baseObj), canonicalPolicyBytes(endObj)) {
+	if !bytes.Equal(baseCanon, endCanon) {
 		return true, "изменены policy-секции (routine_checks, timeout_seconds, hooks, git, auto)"
 	}
 	return false, ""
@@ -515,7 +543,7 @@ func (p *DiffIntegrityPlugin) checkConfigGuard(ctx context.Context, hctx *core.C
 var allowConfigTrailerRe = regexp.MustCompile(`(?i)^yah-allow-config\s*:\s*(.+)$`)
 
 func hasAllowConfigTrailer(ctx context.Context, git core.GitRunner, root, baseSHA, endSHA, relPath string) bool {
-	out, _, code, err := git.RunWithEnv(ctx, root, nil, "", "log", "-z", "--format=%B", baseSHA+".."+endSHA, "--", relPath)
+	out, _, code, err := git.RunWithEnv(ctx, root, nil, "", "log", "-n", "1", "-z", "--format=%B", baseSHA+".."+endSHA, "--", relPath)
 	if err != nil || code != 0 {
 		return false
 	}
