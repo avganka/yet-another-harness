@@ -22,9 +22,9 @@ func TestDetectZeroTestsRan_RunnersAndANSI(t *testing.T) {
 			wantZero: true,
 		},
 		{
-			name:     "go test warning no tests to run",
+			name:     "go test warning with passed package",
 			output:   "testing: warning: no tests to run\nPASS\nok  \tyah/pkg\t0.010s\n",
-			wantZero: false, // wait: "ok yah/pkg 0.010s" without [no tests to run] -> let's check!
+			wantZero: false,
 		},
 		{
 			name:     "go test warning only with no tests to run",
@@ -85,12 +85,6 @@ func TestDetectZeroTestsRan_RunnersAndANSI(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "go test warning only with no tests to run" || tc.name == "go test warning no tests to run" {
-				// Note: Go prints "testing: warning: no tests to run\nPASS\nok  pkg 0.01s" OR "[no tests to run]" depending on Go version.
-				// Let's test the exact spec condition:
-				// "ok <pkg> ... [no tests to run]" / "? <pkg> [no test files]" / "testing: warning: no tests to run"
-				// AND zero "ok <pkg>" without [no tests to run] and zero "--- PASS:".
-			}
 			_, got := detectZeroTestsRan(tc.output)
 			if got != tc.wantZero {
 				t.Fatalf("detectZeroTestsRan(%q) = %v, want %v", tc.output, got, tc.wantZero)
@@ -184,5 +178,10 @@ func TestProjectGatesPlugin_CodeSlopGate(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "forwarding-functions") {
 		t.Fatalf("expected tamper block error, got %v", err)
+	}
+
+	// 4. Flag-like ref in CheckCodeSlop is rejected.
+	if err := CheckCodeSlop(ctx, git, dir, "--output=/tmp/evil", endTamper); err == nil {
+		t.Fatal("expected flag-like baseSHA to be rejected")
 	}
 }

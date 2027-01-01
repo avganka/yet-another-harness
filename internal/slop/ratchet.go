@@ -21,6 +21,7 @@ type CodeRatchetOptions struct {
 	Paths          []string
 	ExplicitRules  *ProjectRules
 	NoProjectRules bool
+	RulesOnly      bool
 }
 
 // CategoryRatchet describes a single code-slop category that exceeded its base ceiling.
@@ -59,11 +60,21 @@ func CheckCodeRatchet(ctx context.Context, git core.GitRunner, opts CodeRatchetO
 	}
 
 	if strings.TrimSpace(opts.BaseRef) == "" {
-		rules, err := resolveCurrentRules(ctx, git, absRoot, opts)
+		endSHA := ""
+		if strings.TrimSpace(opts.EndRef) != "" {
+			endSHA, err = ResolveCommitRef(ctx, git, absRoot, opts.EndRef)
+			if err != nil {
+				return CodeRatchetResult{}, err
+			}
+		}
+		rules, err := resolveCurrentRules(ctx, git, absRoot, endSHA, opts)
 		if err != nil {
 			return CodeRatchetResult{}, err
 		}
-		currFiles, err := collectCurrentGoFiles(ctx, git, absRoot, opts.EndRef, filters)
+		if opts.RulesOnly {
+			return CodeRatchetResult{Passed: true}, nil
+		}
+		currFiles, err := collectCurrentGoFiles(ctx, git, absRoot, endSHA, filters)
 		if err != nil {
 			return CodeRatchetResult{}, err
 		}
@@ -92,18 +103,23 @@ func CheckCodeRatchet(ctx context.Context, git core.GitRunner, opts CodeRatchetO
 		}, nil
 	}
 
-	if git == nil {
-		return CodeRatchetResult{}, fmt.Errorf("CheckCodeRatchet requires GitRunner when BaseRef is set")
-	}
-	if _, err := git.Run(ctx, absRoot, "rev-parse", "--verify", opts.BaseRef+"^{commit}"); err != nil {
-		return CodeRatchetResult{}, fmt.Errorf("некорректная базовая ревизия %q: %w", opts.BaseRef, err)
-	}
-
-	baseRules, err := loadRulesFromGitRef(ctx, git, absRoot, opts.BaseRef)
+	baseSHA, err := ResolveCommitRef(ctx, git, absRoot, opts.BaseRef)
 	if err != nil {
 		return CodeRatchetResult{}, err
 	}
-	currRules, err := resolveCurrentRules(ctx, git, absRoot, opts)
+	endSHA := ""
+	if strings.TrimSpace(opts.EndRef) != "" {
+		endSHA, err = ResolveCommitRef(ctx, git, absRoot, opts.EndRef)
+		if err != nil {
+			return CodeRatchetResult{}, err
+		}
+	}
+
+	baseRules, err := loadRulesFromGitRef(ctx, git, absRoot, baseSHA)
+	if err != nil {
+		return CodeRatchetResult{}, err
+	}
+	currRules, err := resolveCurrentRules(ctx, git, absRoot, endSHA, opts)
 	if err != nil {
 		return CodeRatchetResult{}, err
 	}
@@ -114,6 +130,9 @@ func CheckCodeRatchet(ctx context.Context, git core.GitRunner, opts CodeRatchetO
 			}
 		}
 	}
+	if opts.RulesOnly {
+		return CodeRatchetResult{Passed: true}, nil
+	}
 
 	activeRules := currRules
 	if opts.NoProjectRules {
@@ -122,7 +141,7 @@ func CheckCodeRatchet(ctx context.Context, git core.GitRunner, opts CodeRatchetO
 		activeRules = opts.ExplicitRules
 	}
 
-	baseFiles, err := collectGitGoFiles(ctx, git, absRoot, opts.BaseRef, filters)
+	baseFiles, err := collectGitGoFiles(ctx, git, absRoot, baseSHA, filters)
 	if err != nil {
 		return CodeRatchetResult{}, err
 	}
@@ -132,7 +151,7 @@ func CheckCodeRatchet(ctx context.Context, git core.GitRunner, opts CodeRatchetO
 	}
 	baseCounts := countByCategory(baseFindings)
 
-	currFiles, err := collectCurrentGoFiles(ctx, git, absRoot, opts.EndRef, filters)
+	currFiles, err := collectCurrentGoFiles(ctx, git, absRoot, endSHA, filters)
 	if err != nil {
 		return CodeRatchetResult{}, err
 	}
@@ -183,18 +202,31 @@ func countByCategory(findings []CodeFinding) map[string]int {
 	return counts
 }
 
-func resolveCurrentRules(ctx context.Context, git core.GitRunner, absRoot string, opts CodeRatchetOptions) (*ProjectRules, error) {
+// ResolveCommitRef validates a git ref against flag injection and resolves it to a commit SHA.
+func ResolveCommitRef(ctx context.Context, git core.GitRunner, absRoot, ref string) (string, error) {
+	if git == nil {
+		return "", fmt.Errorf("GitRunner is required to resolve ref %q", ref)
+	}
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" || strings.HasPrefix(trimmed, "-") {
+		return "", fmt.Errorf("некорректная ревизия %q", ref)
+	}
+	sha, err := git.Run(ctx, absRoot, "rev-parse", "--verify", "--end-of-options", trimmed+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("некорректная ревизия %q: %w", ref, err)
+	}
+	return sha, nil
+}
+
+func resolveCurrentRules(ctx context.Context, git core.GitRunner, absRoot, endSHA string, opts CodeRatchetOptions) (*ProjectRules, error) {
 	if opts.NoProjectRules {
 		return &ProjectRules{}, nil
 	}
 	if opts.ExplicitRules != nil {
 		return opts.ExplicitRules, nil
 	}
-	if strings.TrimSpace(opts.EndRef) != "" {
-		if git == nil {
-			return nil, fmt.Errorf("CheckCodeRatchet requires GitRunner when EndRef is set")
-		}
-		return loadRulesFromGitRef(ctx, git, absRoot, opts.EndRef)
+	if endSHA != "" {
+		return loadRulesFromGitRef(ctx, git, absRoot, endSHA)
 	}
 	rulesPath := filepath.Join(absRoot, DefaultRulesRelPath)
 	return LoadRules(rulesPath)
@@ -262,9 +294,6 @@ func normalizeCodeFilters(absRoot string, rawPaths []string) ([]pathFilter, erro
 			return nil, fmt.Errorf("путь %q выходит за пределы корня %s", raw, absRoot)
 		}
 		isFile := strings.HasSuffix(slashRel, ".go")
-		if slashRel == "." {
-			recursive = true
-		}
 		filters = append(filters, pathFilter{
 			rel:       slashRel,
 			recursive: recursive,
@@ -278,7 +307,7 @@ func normalizeCodeFilters(absRoot string, rawPaths []string) ([]pathFilter, erro
 }
 
 func matchesCodeFilters(slash string, filters []pathFilter) bool {
-	if !strings.HasSuffix(slash, ".go") || isIgnoredGoPath(slash) {
+	if !strings.HasSuffix(slash, ".go") || IsIgnoredGoPath(slash) {
 		return false
 	}
 	for _, f := range filters {

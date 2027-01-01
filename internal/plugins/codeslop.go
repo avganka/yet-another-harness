@@ -40,7 +40,18 @@ func CheckCodeSlop(ctx context.Context, git core.GitRunner, root, baseSHA, endSH
 	if git == nil || baseSHA == "" || endSHA == "" || baseSHA == endSHA {
 		return nil
 	}
-	changed, err := git.Lines(ctx, root, "diff", "--name-only", baseSHA+".."+endSHA)
+	resolvedBase, err := slop.ResolveCommitRef(ctx, git, root, baseSHA)
+	if err != nil {
+		return fmt.Errorf("Code-slop гейт: %w", err)
+	}
+	resolvedEnd, err := slop.ResolveCommitRef(ctx, git, root, endSHA)
+	if err != nil {
+		return fmt.Errorf("Code-slop гейт: %w", err)
+	}
+	if resolvedBase == resolvedEnd {
+		return nil
+	}
+	changed, err := git.Lines(ctx, root, "diff", "--name-only", resolvedBase+".."+resolvedEnd, "--")
 	if err != nil {
 		return err
 	}
@@ -57,7 +68,7 @@ func CheckCodeSlop(ctx context.Context, git core.GitRunner, root, baseSHA, endSH
 			rulesChanged = true
 			continue
 		}
-		if !strings.HasSuffix(slash, ".go") || isIgnoredPluginGoPath(slash) {
+		if !strings.HasSuffix(slash, ".go") || slop.IsIgnoredGoPath(slash) {
 			continue
 		}
 		dir := path.Dir(slash)
@@ -71,17 +82,12 @@ func CheckCodeSlop(ctx context.Context, git core.GitRunner, root, baseSHA, endSH
 		return nil
 	}
 
-	scanPaths := affectedDirs
-	if len(scanPaths) == 0 {
-		// Trigger only the .yah/slop.json anti-tamper check without scanning Go files.
-		scanPaths = []string{"__yah_rules_only__.go"}
-	}
-
 	res, err := slop.CheckCodeRatchet(ctx, git, slop.CodeRatchetOptions{
-		Root:    root,
-		BaseRef: baseSHA,
-		EndRef:  endSHA,
-		Paths:   scanPaths,
+		Root:      root,
+		BaseRef:   resolvedBase,
+		EndRef:    resolvedEnd,
+		Paths:     affectedDirs,
+		RulesOnly: len(affectedDirs) == 0,
 	})
 	if err != nil {
 		return fmt.Errorf("Code-slop гейт: %w", err)
@@ -107,13 +113,4 @@ func CheckCodeSlop(ctx context.Context, git core.GitRunner, root, baseSHA, endSH
 		fmt.Fprintf(&b, "\n  ... и ещё %d", len(res.Findings)-limit)
 	}
 	return fmt.Errorf("%s", b.String())
-}
-
-func isIgnoredPluginGoPath(slash string) bool {
-	for _, part := range strings.Split(slash, "/") {
-		if part == "vendor" || part == "testdata" {
-			return true
-		}
-	}
-	return false
 }

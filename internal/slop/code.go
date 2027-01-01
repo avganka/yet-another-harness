@@ -157,7 +157,7 @@ func ScanGoFiles(files map[string][]byte, rules *ProjectRules) ([]CodeFinding, e
 
 	for _, origPath := range paths {
 		slash := filepath.ToSlash(origPath)
-		if !strings.HasSuffix(slash, ".go") || isIgnoredGoPath(slash) {
+		if !strings.HasSuffix(slash, ".go") || IsIgnoredGoPath(slash) {
 			continue
 		}
 		src := files[origPath]
@@ -248,7 +248,8 @@ func ScanGoFiles(files map[string][]byte, rules *ProjectRules) ([]CodeFinding, e
 	return findings, nil
 }
 
-func isIgnoredGoPath(slash string) bool {
+// IsIgnoredGoPath reports whether a slash-separated path resides in vendor/ or testdata/.
+func IsIgnoredGoPath(slash string) bool {
 	parts := strings.Split(slash, "/")
 	for _, p := range parts {
 		if p == "vendor" || p == "testdata" {
@@ -510,7 +511,8 @@ func analyzeTestBody(pg *pkgGroup, pf *parsedGoFile, body *ast.BlockStmt, visite
 		return false, false
 	}
 	var calledHelpers []string
-	ast.Inspect(body, func(n ast.Node) bool {
+	var visit func(n ast.Node) bool
+	visit = func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
 			if xIdent, ok := node.X.(*ast.Ident); ok {
@@ -529,15 +531,9 @@ func analyzeTestBody(pg *pkgGroup, pf *parsedGoFile, body *ast.BlockStmt, visite
 					touchesProd = true
 				}
 			}
-			// Continue inspecting node.X (e.g. chained calls like NewService().Run()).
-			ast.Inspect(node.X, func(inner ast.Node) bool {
-				if id, ok := inner.(*ast.Ident); ok {
-					if pg.prodFuncs[id.Name] || pg.prodTypes[id.Name] || pg.prodVars[id.Name] {
-						touchesProd = true
-					}
-				}
-				return true
-			})
+			// Continue inspecting node.X with the full visitor so chained calls
+			// like helper().Do() or pkg.New().Do() are also analyzed.
+			ast.Inspect(node.X, visit)
 			return false
 		case *ast.Ident:
 			name := node.Name
@@ -561,7 +557,8 @@ func analyzeTestBody(pg *pkgGroup, pf *parsedGoFile, body *ast.BlockStmt, visite
 			}
 		}
 		return true
-	})
+	}
+	ast.Inspect(body, visit)
 
 	for _, hName := range calledHelpers {
 		if visited[hName] {

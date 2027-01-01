@@ -152,6 +152,21 @@ func TestMockPlusProdTransitiveHelper(t *testing.T) {
 	}
 }
 
+type chainedRunner struct{}
+
+func (chainedRunner) Do() int { return 1 }
+
+func helperReturningRunner() chainedRunner {
+	_ = Compute(1)
+	return chainedRunner{}
+}
+
+func TestMockPlusChainedHelperAndImport(t *testing.T) {
+	_ = &mockRepo{}
+	_ = helperReturningRunner().Do()
+	_ = core.NewExecGitRunner().Run
+}
+
 func TestMockPlusInternalModuleImport(t *testing.T) {
 	_ = &mockRepo{}
 	_ = core.BytesDigest([]byte("hi"))
@@ -434,12 +449,27 @@ func NewForward(x int) int {
 	// 3. Tampering with .yah/slop.json to disable forwarding-functions (which was enabled in base) -> blocked.
 	_ = os.Remove(filepath.Join(dir, "pkg/b.go"))
 	writeTestRepoFile(t, dir, ".yah/slop.json", `{"disable_categories": ["forwarding-functions"]}`+"\n")
-	res, err = slop.CheckCodeRatchet(ctx, git, slop.CodeRatchetOptions{
+	_, err = slop.CheckCodeRatchet(ctx, git, slop.CodeRatchetOptions{
 		Root:    dir,
 		BaseRef: baseSHA,
 	})
-	if err == nil && res.Passed {
-		t.Fatal("expected error or failure when disabling a code category enabled in base")
+	if err == nil || !strings.Contains(err.Error(), "forwarding-functions") {
+		t.Fatalf("expected error blocking disabling forwarding-functions, got %v", err)
+	}
+
+	// 4. Flag injection via BaseRef or EndRef -> rejected.
+	if _, err := slop.CheckCodeRatchet(ctx, git, slop.CodeRatchetOptions{
+		Root:    dir,
+		BaseRef: "--output=/tmp/evil",
+	}); err == nil {
+		t.Fatal("expected flag-like BaseRef to be rejected")
+	}
+	if _, err := slop.CheckCodeRatchet(ctx, git, slop.CodeRatchetOptions{
+		Root:    dir,
+		BaseRef: baseSHA,
+		EndRef:  "--help",
+	}); err == nil {
+		t.Fatal("expected flag-like EndRef to be rejected")
 	}
 
 	// 4. Without BaseRef -> strict 0 ceiling fails on ExistingForward.
