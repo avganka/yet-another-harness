@@ -12,7 +12,7 @@ import (
 	"yah/internal/installer"
 )
 
-func TestRunSyncUpgradeFullFlowAndEmbeddedCleanup(t *testing.T) {
+func TestRunSyncUpgradeFullFlow(t *testing.T) {
 	dir := t.TempDir()
 	git := core.NewExecGitRunner()
 	ctx := context.Background()
@@ -34,23 +34,12 @@ func TestRunSyncUpgradeFullFlowAndEmbeddedCleanup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/app\n\ngo 1.22\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Modify one managed file and add a custom skill so EmbeddedCleanupCommand excludes them.
-	if err := os.WriteFile(filepath.Join(dir, "docs", "agent-workflow", "roles.md"), []byte("custom modified roles\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, ".agents", "skills", "custom-skill"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".agents", "skills", "custom-skill", "SKILL.md"), []byte("custom\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
 	// Inputs:
 	// 1. gitflow: "1" (trunk), ticket: "n"
 	// 2. council: "1" (enable)
-	// 3. embedded_docs: "2" (true)
-	// 4. routine_checks: "1" (yes)
-	input := strings.NewReader("1\nn\n1\n2\n1\n")
+	// 3. routine_checks: "1" (yes)
+	input := strings.NewReader("1\nn\n1\n1\n")
 	var out, errOut bytes.Buffer
 	rep, err := RunSyncUpgrade(ctx, SyncUpgradeOptions{
 		Target: dir,
@@ -79,25 +68,8 @@ func TestRunSyncUpgradeFullFlowAndEmbeddedCleanup(t *testing.T) {
 	if cfg.ConfigVersion != core.CurrentConfigVersion {
 		t.Fatalf("expected config_version=%d, got %d", core.CurrentConfigVersion, cfg.ConfigVersion)
 	}
-	if !cfg.EmbeddedDocs || cfg.Council == nil || len(cfg.Council.Members) != 2 || len(cfg.RoutineChecks) == 0 || cfg.Git == nil || cfg.Git.DefaultBranch != "main" {
+	if cfg.Council == nil || len(cfg.Council.Members) != 2 || len(cfg.RoutineChecks) == 0 || cfg.Git == nil || cfg.Git.DefaultBranch != "main" {
 		t.Fatalf("unexpected upgraded config: %+v", cfg)
-	}
-
-	// AGENTS.md managed block updated to embedded_docs entrypoint.
-	agBytes, _ := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
-	if !strings.Contains(string(agBytes), "yah doc orchestrator") {
-		t.Fatalf("expected AGENTS.md updated to yah doc entrypoint, got:\n%s", string(agBytes))
-	}
-
-	// Cleanup command uses git rm, includes unmodified files, excludes modified roles.md and custom-skill.
-	if !strings.HasPrefix(rep.EmbeddedCleanupCmd, "git rm -- ") {
-		t.Fatalf("expected git rm cleanup command, got: %q", rep.EmbeddedCleanupCmd)
-	}
-	if strings.Contains(rep.EmbeddedCleanupCmd, "roles.md") || strings.Contains(rep.EmbeddedCleanupCmd, "custom-skill") || strings.Contains(rep.EmbeddedCleanupCmd, "AGENTS.md") {
-		t.Fatalf("cleanup command must exclude modified/custom/AGENTS.md files, got: %s", rep.EmbeddedCleanupCmd)
-	}
-	if !strings.Contains(rep.EmbeddedCleanupCmd, "ADR-FORMAT.md") {
-		t.Fatalf("cleanup command should include unmodified ADR-FORMAT.md, got: %s", rep.EmbeddedCleanupCmd)
 	}
 
 	// Idempotent: second RunSyncUpgrade should have no pending steps.
@@ -143,10 +115,8 @@ func TestRunSyncUpgradeMultiRepoAndPartialSkip(t *testing.T) {
 	}
 
 	// Inputs:
-	// 1. gitflow: "1" (trunk), ticket: "n", per-service overrides: "y", api: "3" (release)
-	// 2. council: skipped because LookPath finds < 2 CLIs
-	// 3. embedded_docs: "3" (Skip later)
-	input := strings.NewReader("1\nn\ny\n3\n3\n")
+	// 1. gitflow: "5" (Skip later)
+	input := strings.NewReader("5\n")
 	var out, errOut bytes.Buffer
 	rep, err := RunSyncUpgrade(ctx, SyncUpgradeOptions{
 		Target: wsDir,
@@ -165,16 +135,13 @@ func TestRunSyncUpgradeMultiRepoAndPartialSkip(t *testing.T) {
 		t.Fatalf("RunSyncUpgrade failed: %v", err)
 	}
 	if rep.CompletedAll {
-		t.Fatalf("expected CompletedAll=false when embedded_docs skipped")
+		t.Fatalf("expected CompletedAll=false when gitflow skipped")
 	}
-	if len(rep.SkippedSteps) != 1 || rep.SkippedSteps[0].ID != "embedded_docs" {
-		t.Fatalf("expected embedded_docs in SkippedSteps, got: %+v", rep.SkippedSteps)
-	}
-	if len(rep.ServiceGitReminders) == 0 {
-		t.Fatalf("expected service git reminder for repos/api/.yah.json")
+	if len(rep.SkippedSteps) != 1 || rep.SkippedSteps[0].ID != installer.StepIDGitFlow {
+		t.Fatalf("expected gitflow in SkippedSteps, got: %+v", rep.SkippedSteps)
 	}
 
-	// Root config_version must remain 0, while root git.branches was saved.
+	// Root config_version must remain 0 when a step was skipped.
 	rootCfg, err := core.LoadGateConfig(wsDir)
 	if err != nil {
 		t.Fatal(err)
@@ -182,8 +149,63 @@ func TestRunSyncUpgradeMultiRepoAndPartialSkip(t *testing.T) {
 	if rootCfg.ConfigVersion != 0 {
 		t.Fatalf("expected config_version=0 after partial skip, got %d", rootCfg.ConfigVersion)
 	}
+}
+
+func TestRunSyncUpgradeMultiRepoServiceOverrides(t *testing.T) {
+	wsDir := t.TempDir()
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	for _, repo := range []string{wsDir, filepath.Join(wsDir, "repos", "api")} {
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, repo, "init", "-b", "main"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, repo, "config", "user.email", "test@example.com"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, repo, "config", "user.name", "Test User"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "workspace.json"), []byte(`{"repos":{"api":{"path":"repos/api","kind":"backend"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".yah.json"), []byte(`{"packs":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. gitflow: "1" (trunk), ticket: "n", per-service overrides: "y", api: "3" (release)
+	input := strings.NewReader("1\nn\ny\n3\n")
+	var out, errOut bytes.Buffer
+	rep, err := RunSyncUpgrade(ctx, SyncUpgradeOptions{
+		Target:   wsDir,
+		In:       input,
+		Out:      &out,
+		Err:      &errOut,
+		Git:      git,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+	})
+	if err != nil {
+		t.Fatalf("RunSyncUpgrade failed: %v", err)
+	}
+	if !rep.CompletedAll {
+		t.Fatalf("expected CompletedAll=true, got %+v", rep)
+	}
+	if len(rep.ServiceGitReminders) == 0 {
+		t.Fatalf("expected service git reminder for repos/api/.yah.json")
+	}
+
+	rootCfg, err := core.LoadGateConfig(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rootCfg.ConfigVersion != core.CurrentConfigVersion {
+		t.Fatalf("expected config_version=%d, got %d", core.CurrentConfigVersion, rootCfg.ConfigVersion)
+	}
 	if rootCfg.Git == nil || rootCfg.Git.DefaultBranch != "main" {
-		t.Fatalf("expected root git.default_branch=main saved even after later skip, got: %+v", rootCfg.Git)
+		t.Fatalf("expected root git.default_branch=main, got: %+v", rootCfg.Git)
 	}
 
 	// Service api/.yah.json got release branches, and service git status is dirty (not committed by root).
@@ -198,7 +220,7 @@ func TestRunSyncUpgradeMultiRepoAndPartialSkip(t *testing.T) {
 
 func TestRunSyncUpgradeTicketEnforcement(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"embedded_docs":false}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// gitflow: "2" (release), ticket: "y"

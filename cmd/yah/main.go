@@ -1949,7 +1949,6 @@ Multi-repo режим и наличие хуков определяются ав
 		}
 		rep.PendingSteps = nil
 		rep.SkippedSteps = upRep.SkippedSteps
-		rep.EmbeddedCleanupCmd = upRep.EmbeddedCleanupCmd
 		rep.ServiceGitReminders = append(rep.ServiceGitReminders, upRep.ServiceGitReminders...)
 		rep.Hints = append(rep.Hints, upRep.Hints...)
 		rep.Warnings = append(rep.Warnings, upRep.Warnings...)

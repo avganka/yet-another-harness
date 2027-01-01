@@ -476,7 +476,6 @@ const CurrentConfigVersion = 1
 // .yah.json or docs/agent-workflow/config.json.
 type GateConfig struct {
 	ConfigVersion     int                          `json:"config_version,omitempty"`
-	EmbeddedDocs      bool                         `json:"embedded_docs,omitempty"`
 	Packs             []string                     `json:"packs,omitempty"` // e.g. ["backend"], ["backend","frontend"], ["auto"], or [] to disable auto-detection
 	RoutineChecks     []string                     `json:"routine_checks,omitempty"`
 	TimeoutSeconds      int                          `json:"timeout_seconds,omitempty"`
@@ -793,7 +792,6 @@ func ConfigSchema() map[string]any {
 				"current":     CurrentConfigVersion,
 				"description": "Версия схемы конфигурации yah (0/отсутствует — legacy; актуальная версия: 1).",
 			},
-			"embedded_docs": map[string]any{"type": "boolean", "default": false, "description": "Использовать встроенные инструкции без копирования в проект."},
 			"runtime": map[string]any{
 				"type":    "string",
 				"default": "auto",

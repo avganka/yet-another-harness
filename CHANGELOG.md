@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### Удалено
+
+- **Пользовательский режим `embedded_docs` (`internal/core`, `internal/installer`, `internal/wizard`, `cmd/yah`, `.yah.json`, шаблоны и документация):**
+  - Удалены `GateConfig.EmbeddedDocs`, схема/запрос `embedded_docs` (`ConfigSchema`, `QueryConfig`), шаг мастера `StepIDEmbeddedDocs`, `EmbeddedAgentsEntry()`, `EmbeddedCleanupCommand()`, все ветвления `embedded_docs` в `installer`/`migrate`/`wizard` и ключ `"embedded_docs"` из корневого `.yah.json`.
+  - Сохранены режим self-host самого репозитория YAH (`isSelfHost`), `FallbackReadDoc`, `readLocalOrEmbedded`, CLI `yah doc <name>` и маркер `"yah doc orchestrator"` в `instructions_audit.go`.
+  - Для обратной совместимости `LoadGateConfig` продолжает игнорировать устаревший ключ `"embedded_docs"` в существующих конфигах, а `yah sync` и `yah migrate` во внешних проектах с `"embedded_docs": true` переводят проект на стандартные локальные шаблоны и управляемый блок `AGENTS.md` с явным предупреждением (без молчаливого удаления ключа из конфига).
+
 ### Добавлено
 
 - **Усиление брифа Оркестратора и `$retro` (`internal/templates`):**

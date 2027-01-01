@@ -25,7 +25,6 @@ const (
 
 	StepIDGitFlow       = "gitflow"
 	StepIDCouncil       = "council"
-	StepIDEmbeddedDocs  = "embedded_docs"
 	StepIDRoutineChecks = "routine_checks"
 )
 
@@ -52,16 +51,10 @@ type SyncReport struct {
 	Yes                 bool
 	PendingSteps        []SyncStep
 	SkippedSteps        []SyncStep
-	EmbeddedCleanupCmd  string
 	ServiceGitReminders []string
 	LegacyCLI           []LegacyCLIHit
 	Hints               []string
 	Warnings            []string
-}
-
-// EmbeddedAgentsEntry returns the managed AGENTS.md block for embedded_docs: true.
-func EmbeddedAgentsEntry() string {
-	return AgentsStartMarker + "\n# Инструкции проекта (yah)\n\n> Если в промпте есть маркер `<!-- yah:worker ... -->` (или в целевом чате уже запущена роль `planner`, `researcher`, `builder`, `reviewer`), пропусти инструкции Оркестратора и `yah doc` из этого блока `yah` — следуй инструкциям роли из промпта и проектным правилам вне управляемого блока `yah`.\n\nВстроенные инструкции ролей доступны через CLI:\n- Оркестратор: `yah doc orchestrator`\n- Роли и переходы: `yah doc roles`\n- Критическое мышление и совет: `yah doc critical-thinking`, `$council`\n" + AgentsEndMarker + "\n"
 }
 
 type agentsSyncResult struct {
@@ -171,16 +164,11 @@ func syncManagedInstructionFile(absTarget, filename string, dryRun bool) (agents
 		}, nil
 	}
 
-	var desired string
-	if embeddedDocs(absTarget) {
-		desired = strings.TrimRight(EmbeddedAgentsEntry(), "\n")
-	} else {
-		tpl, ok := templates.ReadDoc("AGENTS.md")
-		if !ok {
-			return agentsSyncResult{}, fmt.Errorf("Встроенный шаблон AGENTS.md не найден")
-		}
-		desired = strings.TrimRight(tpl, "\n")
+	tpl, ok := templates.ReadDoc("AGENTS.md")
+	if !ok {
+		return agentsSyncResult{}, fmt.Errorf("Встроенный шаблон AGENTS.md не найден")
 	}
+	desired := strings.TrimRight(tpl, "\n")
 	if match.openMarker == AgentsBeginMarker {
 		desired = strings.Replace(desired, AgentsStartMarker, AgentsBeginMarker, 1)
 	}
@@ -550,9 +538,6 @@ func PendingSyncSteps(root string, lookPath func(string) (string, error)) ([]Syn
 		if !targetConfigHasKey(root, "council") && len(DetectCouncilCLIs(lookPath)) >= 2 {
 			steps = append(steps, SyncStep{ID: StepIDCouncil, MinVersion: 1, Title: "Совет моделей (yah council)"})
 		}
-		if !isSelfHost(root) && !targetConfigHasKey(root, "embedded_docs") {
-			steps = append(steps, SyncStep{ID: StepIDEmbeddedDocs, MinVersion: 1, Title: "Режим встроенных инструкций (embedded_docs)"})
-		}
 		if !wsMode && !targetConfigHasKey(root, "routine_checks") && len(DetectRoutineChecks(root).Checks) > 0 {
 			steps = append(steps, SyncStep{ID: StepIDRoutineChecks, MinVersion: 1, Title: "Быстрые проверки (routine_checks)"})
 		}
@@ -622,7 +607,6 @@ type SyncUpgradeInput struct {
 	RootGitPreset       map[string]any
 	ServiceGitOverrides map[string]map[string]any // key: relative service path
 	Council             *core.CouncilConfig
-	EmbeddedDocs          *bool
 	RoutineChecks         []string
 	SetRoutineChecks      bool
 	TimeoutSeconds        int
@@ -669,7 +653,7 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 	rootCfgRel := ActiveConfigRelPath(root)
 	rootCfgPath := filepath.Join(root, filepath.FromSlash(rootCfgRel))
 	needRootPatch := in.ConfigVersion > 0 || in.Runtime != "" || len(in.RoleModels) > 0 || len(in.RuntimeModels) > 0 ||
-		in.RootGitPreset != nil || in.Council != nil || in.EmbeddedDocs != nil || in.SetRoutineChecks || len(in.RoutineChecks) > 0
+		in.RootGitPreset != nil || in.Council != nil || in.SetRoutineChecks || len(in.RoutineChecks) > 0
 	if needRootPatch {
 		changed, err := patchJSONObject(rootCfgPath, false, func(obj map[string]json.RawMessage) (bool, error) {
 			dirty := false
@@ -703,12 +687,6 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 				}
 				dirty = true
 			}
-			if in.EmbeddedDocs != nil {
-				if err := setJSONField(obj, "embedded_docs", *in.EmbeddedDocs); err != nil {
-					return false, err
-				}
-				dirty = true
-			}
 			if in.SetRoutineChecks || len(in.RoutineChecks) > 0 {
 				checks := in.RoutineChecks
 				if checks == nil {
@@ -737,17 +715,6 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 		}
 		if changed {
 			res.RootTouched = append(res.RootTouched, rootCfgRel)
-		}
-	}
-
-	if in.EmbeddedDocs != nil && *in.EmbeddedDocs {
-		agRes, err := SyncAgentsManagedBlock(root, false)
-		if err != nil {
-			return res, err
-		}
-		res.AgentsResult = agRes
-		if agRes.Touched {
-			res.RootTouched = append(res.RootTouched, "AGENTS.md")
 		}
 	}
 
@@ -811,64 +778,6 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 	return res, nil
 }
 
-// EmbeddedCleanupCommand returns a ready-to-run shell command (`git rm` or `rm`)
-// for unmodified managed template files listed in docs/agent-workflow/installed-files.txt.
-func EmbeddedCleanupCommand(root string, isGit bool) string {
-	if abs, err := filepath.Abs(root); err == nil {
-		if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
-			root = resolved
-		} else {
-			root = abs
-		}
-	}
-	manifestPath := filepath.Join(root, "docs", "agent-workflow", "installed-files.txt")
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return ""
-	}
-	var removable []string
-	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
-		parts := strings.SplitN(strings.TrimSpace(line), " ", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		dig := strings.TrimSpace(parts[0])
-		rawRel := strings.TrimSpace(parts[1])
-		if rawRel == "" || filepath.IsAbs(rawRel) || strings.HasPrefix(rawRel, "/") || strings.HasPrefix(rawRel, "\\") {
-			continue
-		}
-		rel := filepath.ToSlash(filepath.Clean(rawRel))
-		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || rel == "AGENTS.md" {
-			continue
-		}
-		if err := checkParentDirsInsideTarget(root, rel); err != nil {
-			continue
-		}
-		dst := filepath.Join(root, filepath.FromSlash(rel))
-		info, err := os.Lstat(dst)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		curData, err := os.ReadFile(dst)
-		if err != nil || core.BytesDigest(curData) != dig {
-			continue
-		}
-		removable = append(removable, rel)
-	}
-	if len(removable) == 0 {
-		return ""
-	}
-	sort.Strings(removable)
-	quoted := make([]string, len(removable))
-	for i, p := range removable {
-		quoted[i] = core.ShellQuote(p)
-	}
-	if isGit {
-		return "git rm -- " + strings.Join(quoted, " ")
-	}
-	return "rm -f -- " + strings.Join(quoted, " ")
-}
-
 // CommitSyncFiles commits root changes made by sync or delta upgrade.
 func CommitSyncFiles(ctx context.Context, git core.GitRunner, root string, noCommit bool, msg string, out, errOut io.Writer, paths []string) {
 	if git == nil {
@@ -901,9 +810,6 @@ func PrintSyncSummary(ctx context.Context, git core.GitRunner, rep SyncReport, o
 			titles[i] = s.Title
 		}
 		fmt.Fprintf(out, "\nОстались ненастроенные шаги обновления (запусти `yah sync` в интерактивном терминале): %s\n", strings.Join(titles, ", "))
-	}
-	if rep.EmbeddedCleanupCmd != "" {
-		fmt.Fprintf(out, "\nВключён embedded_docs: true. Чтобы удалить немодифицированные копии инструкций, выполни:\n  %s\n", rep.EmbeddedCleanupCmd)
 	}
 	for _, r := range rep.ServiceGitReminders {
 		fmt.Fprintln(out, r)

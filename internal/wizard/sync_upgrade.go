@@ -29,7 +29,6 @@ type SyncUpgradeReport struct {
 	RootTouched         []string
 	ServiceTouched      []string
 	SkippedSteps        []installer.SyncStep
-	EmbeddedCleanupCmd  string
 	ServiceGitReminders []string
 	Hints               []string
 	Warnings            []string
@@ -116,18 +115,6 @@ func RunSyncUpgrade(ctx context.Context, opts SyncUpgradeOptions) (SyncUpgradeRe
 				completedAll = false
 			}
 
-		case installer.StepIDEmbeddedDocs:
-			_, skip, err := askEmbeddedDocsStep(u, &upgradeIn, &skipped, step, true)
-			if err != nil {
-				completedAll = false
-				interrupted = true
-				skipped = append(skipped, step)
-				continue
-			}
-			if skip {
-				completedAll = false
-			}
-
 		case installer.StepIDRoutineChecks:
 			_, skip, err := askRoutineChecksStep(targetAbs, u, &upgradeIn, &skipped, step, true)
 			if err != nil {
@@ -162,10 +149,6 @@ func RunSyncUpgrade(ctx context.Context, opts SyncUpgradeOptions) (SyncUpgradeRe
 	}
 	if applyRes.AgentsResult.Warning != "" {
 		rep.Warnings = append(rep.Warnings, applyRes.AgentsResult.Warning)
-	}
-	if upgradeIn.EmbeddedDocs != nil && *upgradeIn.EmbeddedDocs {
-		isGit := workspace.IsGitRepo(ctx, git, targetAbs)
-		rep.EmbeddedCleanupCmd = installer.EmbeddedCleanupCommand(targetAbs, isGit)
 	}
 	if len(applyRes.ServiceTouched) > 0 {
 		for _, svcPath := range applyRes.ServiceTouched {
@@ -324,40 +307,6 @@ func askCouncilStep(
 		return true, false, nil
 	case "no":
 		upgradeIn.Council = &core.CouncilConfig{}
-		return true, false, nil
-	case "skip":
-		*skipped = append(*skipped, step)
-		return false, true, nil
-	}
-	return false, false, nil
-}
-
-func askEmbeddedDocsStep(
-	u *ui,
-	upgradeIn *installer.SyncUpgradeInput,
-	skipped *[]installer.SyncStep,
-	step installer.SyncStep,
-	allowSkip bool,
-) (done bool, wasSkipped bool, err error) {
-	opts := []choiceOption{
-		{Value: "false", Label: "Нет — хранить копии в проекте", Desc: "docs/agent-workflow/ и .agents/skills/"},
-		{Value: "true", Label: "Да — встроенные инструкции (embedded_docs: true)", Desc: "чтение через yah doc <name>"},
-	}
-	if allowSkip {
-		opts = append(opts, choiceOption{Value: "skip", Label: "Пропустить позже", Desc: "вернуться при следующем yah sync"})
-	}
-	choice, err := u.askChoice("Хранить инструкции внутри бинарника yah (embedded_docs)?", opts, 0)
-	if err != nil {
-		return false, false, err
-	}
-	switch choice {
-	case "true":
-		v := true
-		upgradeIn.EmbeddedDocs = &v
-		return true, false, nil
-	case "false":
-		v := false
-		upgradeIn.EmbeddedDocs = &v
 		return true, false, nil
 	case "skip":
 		*skipped = append(*skipped, step)

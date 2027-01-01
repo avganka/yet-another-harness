@@ -19,8 +19,6 @@ func QueryConfig(cfg GateConfig, key string) (any, bool, error) {
 	switch parts[0] {
 	case "config_version":
 		return queryLeaf(key, parts[1:], cfg.ConfigVersion, true)
-	case "embedded_docs":
-		return queryLeaf(key, parts[1:], cfg.EmbeddedDocs, true)
 	case "runtime":
 		return queryLeaf(key, parts[1:], effectiveStr(cfg.Runtime, "auto"), true)
 	case "packs":
