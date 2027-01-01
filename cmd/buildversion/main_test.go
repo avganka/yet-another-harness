@@ -5,7 +5,12 @@ import (
 	"path/filepath"
 	"testing"
 	"yah/internal/core"
+	"yah/internal/testutil"
 )
+
+func TestMain(m *testing.M) {
+	os.Exit(testutil.RunWithIsolatedHome(m))
+}
 
 func TestSourceVersions(t *testing.T) {
 	dir := t.TempDir()

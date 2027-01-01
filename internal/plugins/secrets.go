@@ -13,14 +13,6 @@ import (
 const AllowSecretMarker = "gate:allow-secret"
 
 var (
-	forbiddenSecretFiles = []*regexp.Regexp{
-		regexp.MustCompile(`(?:^|/)\.env(?:\.[^/]+)?$`),
-		regexp.MustCompile(`(?:^|/)(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)$`),
-		regexp.MustCompile(`(?i)\.(?:pem|key|p12|pfx)$`),
-		regexp.MustCompile(`(?i)(?:^|/)credentials\.json$`),
-	}
-	allowedEnvExamples = regexp.MustCompile(`(?i)(?:^|/)\.env(?:\.[^/]+)*\.(?:example|sample|template|dist)$`)
-
 	secretPatterns = []struct {
 		label string
 		rx    *regexp.Regexp
@@ -81,20 +73,14 @@ func (p *SecretsPlugin) validate(ctx context.Context, hctx *core.Context, ev *co
 
 // CheckSecrets fails if forbidden secret files or high-confidence secret patterns appear in baseSHA..endSHA.
 func CheckSecrets(ctx context.Context, git core.GitRunner, root, baseSHA, endSHA string) error {
-	changed, err := git.Lines(ctx, root, "diff", "--name-only", baseSHA+".."+endSHA)
+	changed, err := git.Lines(ctx, root, "diff", "--name-only", "--diff-filter=ACMR", baseSHA+".."+endSHA)
 	if err != nil {
 		return err
 	}
 	var badFiles []string
 	for _, rel := range changed {
-		if allowedEnvExamples.MatchString(rel) {
-			continue
-		}
-		for _, rx := range forbiddenSecretFiles {
-			if rx.MatchString(rel) {
-				badFiles = append(badFiles, rel)
-				break
-			}
+		if core.IsSecretPath(rel) {
+			badFiles = append(badFiles, rel)
 		}
 	}
 	if len(badFiles) > 0 {
