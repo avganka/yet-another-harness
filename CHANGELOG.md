@@ -14,6 +14,11 @@
 
 ### Добавлено
 
+- **Усиление брифа Оркестратора и `$retro` (`internal/templates`):**
+  - В шаблон брифа `yah role planner` в `role-orchestrator.md` добавлен условный раздел `Отвергнутые варианты / тупики (если были):` для переноса проверенных и отброшенных гипотез из обсуждения в `main`.
+  - В скилл `$retro` (`.agents/skills/retro/SKILL.md`) добавлен условный 4-й вопрос «Постановка задачи (Prompt post-mortem)» с разбором недостающих вводных/ограничений/критериев готовности и 1–2 конкретными фразами без банальностей при сохранении общего лимита 1–3 улучшений.
+  - В `internal/templates/previous-workflow.txt` добавлены предыдущие SHA-256 хеши обновлённых шаблонов для чистого `yah sync`.
+
 - **Упрощённое локальное завершение фичи (`internal/finish`, `internal/flow`, `cmd/yah`, `role-planner.md`):**
   - В `internal/finish` добавлены единые хелперы `EffectiveCommitArtifacts` и `SummaryOptional`: `docs/features/<slug>/summary.md` стал опциональным при `git.finish_mode == "local-merge"` и `commit_artifacts == false` (single-repo и multi-repo), при наличии на диске он валидируется и включается в `files`/исключения `checkClean`.
   - `MergeWithOptions` и `publish` сохраняют подтверждённые хеши `files` в `state.Merged["files"]`, а `finish.Cleanup` при `!commit_artifacts` сверяет удаляемые незакоммиченные артефакты по SHA-256 (с обратной совместимостью для legacy `state.Merged` без `files`).
