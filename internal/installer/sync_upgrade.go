@@ -420,17 +420,22 @@ func DetectCouncilCLIs(lookPath func(string) (string, error)) []string {
 		lookPath = exec.LookPath
 	}
 	candidates := []struct {
-		agent string
-		bin   string
+		agent  string
+		bin    string
+		envVar string
 	}{
-		{"claude", "claude"},
-		{"codex", "codex"},
-		{"antigravity", "agy"},
-		{"opencode", "opencode"},
+		{"claude", "claude", "YAH_CLAUDE_BIN"},
+		{"codex", "codex", "YAH_CODEX_BIN"},
+		{"antigravity", "agy", "YAH_AGY_BIN"},
+		{"opencode", "opencode", "YAH_OPENCODE_BIN"},
 	}
 	var found []string
 	for _, c := range candidates {
-		if _, err := lookPath(c.bin); err == nil {
+		bin := c.bin
+		if v := strings.TrimSpace(os.Getenv(c.envVar)); v != "" {
+			bin = v
+		}
+		if _, err := lookPath(bin); err == nil {
 			found = append(found, c.agent)
 		}
 	}

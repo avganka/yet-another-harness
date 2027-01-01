@@ -134,6 +134,9 @@ func TestLoadGateConfigRejectsInvalidCouncilAndRuntimeModels(t *testing.T) {
 		`{"runtime_models":{"builder":{"model":""}}}`,
 		`{"runtime_models":{"builder":{"model":"-bad"}}}`,
 		`{"runtime_models":{"builder":{"model":"gpt-5","effort":"-bad"}}}`,
+		`{"role_models":{"builder":[{"agent":"-bad","model":"gpt-5"}]}}`,
+		`{"role_models":{"builder":[{"agent":"codex","model":"-bad"}]}}`,
+		`{"role_models":{"builder":[{"agent":"codex","model":"gpt-5","effort":"-bad"}]}}`,
 	}
 	for _, raw := range badConfigs {
 		dir := t.TempDir()

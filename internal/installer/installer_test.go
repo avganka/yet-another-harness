@@ -572,4 +572,15 @@ func TestApplySyncUpgradeLegacyConfigAndRuntimeFields(t *testing.T) {
 	if len(gotCLIs) != 2 || gotCLIs[0] != "codex" || gotCLIs[1] != "antigravity" {
 		t.Fatalf("DetectCouncilCLIs = %v, want [codex antigravity]", gotCLIs)
 	}
+
+	t.Setenv("YAH_AGY_BIN", "/custom/bin/agy-dev")
+	gotEnvCLIs := DetectCouncilCLIs(func(bin string) (string, error) {
+		if bin == "/custom/bin/agy-dev" {
+			return bin, nil
+		}
+		return "", os.ErrNotExist
+	})
+	if len(gotEnvCLIs) != 1 || gotEnvCLIs[0] != "antigravity" {
+		t.Fatalf("DetectCouncilCLIs with YAH_AGY_BIN = %v, want [antigravity]", gotEnvCLIs)
+	}
 }

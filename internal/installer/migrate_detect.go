@@ -562,9 +562,6 @@ func buildAgentAnalyzeChecklist(r *migrationReport, isWS bool) []string {
 		}
 	}
 
-	if len(r.NormalizedFields) > 0 {
-		tasks = append(tasks, "normalized_fields: в .yah.json найдены legacy-идентификаторы ("+strings.Join(r.NormalizedFields, ", ")+"); после --apply проверь обновлённые секции")
-	}
 	if !r.ConfigOnly {
 		hasBranches := cfg.Git != nil && len(cfg.Git.Branches) > 0
 		if !hasBranches && r.ConfigSource != "" {

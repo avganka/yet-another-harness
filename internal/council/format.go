@@ -3,6 +3,8 @@ package council
 import (
 	"fmt"
 	"strings"
+
+	"yah/internal/core"
 )
 
 func extractVerdict(response string) string {
@@ -160,10 +162,7 @@ func inferModelFamily(model string) string {
 }
 
 func memberFamily(m Member) string {
-	agent := strings.ToLower(strings.TrimSpace(m.Agent))
-	if agent == "agy" {
-		agent = "antigravity"
-	}
+	agent := core.NormalizeAgentID(m.Agent)
 	model := strings.ToLower(strings.TrimSpace(m.Model))
 	if fam := inferModelFamily(model); fam != "" {
 		return fam

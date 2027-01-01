@@ -114,6 +114,20 @@ type RoleModelConfig struct {
 	Effort string `json:"effort,omitempty"`
 }
 
+// Validate checks that RoleModelConfig fields do not contain flag-injection characters.
+func (r RoleModelConfig) Validate() error {
+	if !ValidFlagValue(r.Agent) {
+		return fmt.Errorf("role_models: некорректное значение agent: %q", r.Agent)
+	}
+	if !ValidFlagValue(r.Model) {
+		return fmt.Errorf("role_models: некорректное значение model: %q", r.Model)
+	}
+	if !ValidFlagValue(r.Effort) {
+		return fmt.Errorf("role_models: некорректное значение effort: %q", r.Effort)
+	}
+	return nil
+}
+
 // UnmarshalJSON decodes RoleModelConfig and normalizes agent, model, and effort.
 func (r *RoleModelConfig) UnmarshalJSON(data []byte) error {
 	type alias RoleModelConfig
@@ -123,7 +137,7 @@ func (r *RoleModelConfig) UnmarshalJSON(data []byte) error {
 	}
 	r.Agent = NormalizeAgentID(raw.Agent)
 	r.Model, r.Effort = NormalizeModelEffort(r.Agent, raw.Model, raw.Effort)
-	return nil
+	return r.Validate()
 }
 
 // RuntimeModelConfig specifies a model (and optional reasoning effort) override
@@ -1082,6 +1096,13 @@ func LoadGateConfig(root string) (GateConfig, error) {
 		for roleName, rm := range cfg.RuntimeModels {
 			if err := rm.Validate(); err != nil {
 				return cfg, fmt.Errorf("runtime_models.%s: %w", roleName, err)
+			}
+		}
+		for roleName, list := range cfg.RoleModels {
+			for i, entry := range list {
+				if err := entry.Validate(); err != nil {
+					return cfg, fmt.Errorf("role_models.%s[%d]: %w", roleName, i, err)
+				}
 			}
 		}
 		if cfg.Auto != nil {

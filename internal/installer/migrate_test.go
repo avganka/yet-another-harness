@@ -981,8 +981,8 @@ func TestMigrateNormalizesLegacyAgentAndModelIDsIdempotently(t *testing.T) {
 	if len(r1.Warnings) == 0 || !strings.Contains(strings.Join(r1.Warnings, "\n"), "устаревшие идентификаторы") {
 		t.Fatalf("expected warning about legacy IDs, got %v", r1.Warnings)
 	}
-	if !strings.Contains(strings.Join(r1.AgentAnalyze, "\n"), "normalized_fields:") {
-		t.Fatalf("expected normalized_fields in agent_analyze, got %v", r1.AgentAnalyze)
+	if count := strings.Count(strings.Join(r1.AgentAnalyze, "\n"), "normalized_fields:"); count != 1 {
+		t.Fatalf("expected exactly 1 normalized_fields entry in agent_analyze, got %d: %v", count, r1.AgentAnalyze)
 	}
 	if r1.Fingerprint == "" {
 		t.Fatal("expected non-empty fingerprint")
