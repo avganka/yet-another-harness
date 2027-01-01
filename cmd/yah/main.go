@@ -766,7 +766,7 @@ func cmdGates(ctx context.Context, args []string) error {
 	const usage = `Использование:
   yah gates install-hooks [--only-current]   Установить/обновить bash git-гардрейлы (автоматически обновляет устаревшие # orca-git-guardrail)
   yah gates check [base] [end]               Проверить git-политику, секреты и routine_checks (по умолчанию base=HEAD, end=HEAD)
-  yah gates slop (<files...> | learn | rules)  Проверить тексты на AI-slop (RU/EN) и вести правила проекта (.yah/slop.json)`
+  yah gates slop (<files...> | --code [--base <ref>] [paths...] | learn | rules)  Проверить тексты/Go-код на AI-slop и вести правила проекта (.yah/slop.json)`
 	if len(args) == 0 {
 		fmt.Println(usage)
 		return nil
@@ -818,6 +818,11 @@ func cmdGates(ctx context.Context, args []string) error {
 		}
 		if err := plugins.CheckSecrets(ctx, git, root, baseSHA, endSHA); err != nil {
 			return err
+		}
+		if baseSHA != endSHA {
+			if err := plugins.CheckCodeSlop(ctx, git, root, baseSHA, endSHA); err != nil {
+				return err
+			}
 		}
 		if err := plugins.CheckProjectGate(ctx, root, nil, 120); err != nil {
 			return err

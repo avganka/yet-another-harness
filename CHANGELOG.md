@@ -7,6 +7,12 @@
 
 ### Добавлено
 
+- **Детектор code/test slop на `go/ast` с динамическим base-commit ratchet и защита от нулевых прогонов тестов (`non-zero tests ran`):**
+  - В `internal/slop` добавлен детерминированный `go/ast`-сканер (`ScanGoFiles`, `BuiltinCodeCategories`) для 5 категорий (`mock-only-tests`, `skipped-tests`, `duplicate-test-bodies`, `identical-functions`, `forwarding-functions`) в консервативном low-FP профиле (0 внешних зависимостей) и динамический ratchet `CheckCodeRatchet` через `core.GitRunner` с чтением `.yah/slop.json` из базового коммита и блокировкой отключения уже включённых правил.
+  - В CLI добавлен режим `yah gates slop --code [--base <ref>] [--rules <path> | --no-project-rules] [paths...]` и поддержка 5 code-категорий в `yah gates slop learn --disable/--enable`.
+  - В `ProjectGatesPlugin` (`OnValidateDone`) и `yah gates check <base> <end>` добавлен автоматический блокирующий гейт `CheckCodeSlop` (`internal/plugins/codeslop.go`) для Go-диффов и `.yah/slop.json` (в single-repo и multi-repo).
+  - В `CheckProjectGateWithCount` (`internal/plugins/projectgates.go`) добавлен мультираннерный детектор нулевых прогонов тестов (`go test`, `cargo test`, `pytest`, `jest`/`vitest`) со снятием ANSI-кодов и агрегацией по пакетам/сьютам; обновлены шаблоны `role-builder.md` и `role-reviewer.md`.
+
 - **Унификация идентификаторов агентов, моделей и `effort` (`internal/core`, `internal/council`, `internal/agentrt`, `internal/role`, `internal/installer`, `internal/wizard`):**
   - В `internal/core` добавлены `NormalizeAgentID` (`"agy"` → `"antigravity"`) и `NormalizeModelEffort` (отделение legacy-суффиксов `-low`/`-medium`/`-high`/`-xhigh` строго для `antigravity` без повреждения базовых моделей вроде `gemini-pro-orchestrator-neon` или `opencode-go/qwen3.8-max`, а также разбор `provider/model#variant` для `opencode`).
   - `CouncilMemberConfig` переведён на каноническое поле `"agent"` (с обратной совместимостью legacy `"cli"` и `"agy"` при загрузке и ошибкой при их конфликте), `GateConfig.RuntimeModels` переведён на `RuntimeModelConfig` (`"<model>"` или `{"model", "effort?"}` с компактным маршалингом и поддержкой в `QueryConfig`), обновлена `ConfigSchema()`.

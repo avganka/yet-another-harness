@@ -156,6 +156,11 @@ func IsBuiltinCategory(cat string) bool {
 			return true
 		}
 	}
+	for _, c := range BuiltinCodeCategories() {
+		if c == target {
+			return true
+		}
+	}
 	return false
 }
 
