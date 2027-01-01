@@ -19,25 +19,29 @@ import (
 
 // SessionUsage records normalized token usage for a single agent session.
 type SessionUsage struct {
-	Provider  string          `json:"provider"`   // "antigravity" | "codex" | "claude" | "opencode"
+	Provider  string          `json:"provider"` // "antigravity" | "codex" | "claude" | "opencode"
 	SessionID string          `json:"session_id"`
-	Role      string          `json:"role"`       // "planner" | "builder" | "reviewer" | "researcher" | "unknown"
+	Role      string          `json:"role"` // "planner" | "builder" | "reviewer" | "researcher" | "unknown"
 	Model     string          `json:"model,omitempty"`
-	Source    string          `json:"source"`     // "local_log" | "cli_dispatch"
+	Source    string          `json:"source"` // "local_log" | "cli_dispatch"
 	Usage     core.TokenUsage `json:"usage"`
 }
 
 // TaskReport aggregates token usage for one feature slug across all sessions.
 type TaskReport struct {
-	Slug       string                     `json:"slug"`
-	Worktree   string                     `json:"worktree,omitempty"`
-	Source     string                     `json:"source"` // "live" | "metrics_history"
-	Total      core.TokenUsage            `json:"total"`
-	CacheHit   float64                    `json:"cache_hit_pct"`
-	ByRole     map[string]core.TokenUsage `json:"by_role,omitempty"`
-	ByProvider map[string]core.TokenUsage `json:"by_provider,omitempty"`
-	ByModel    map[string]core.TokenUsage `json:"by_model,omitempty"`
-	Sessions   []SessionUsage             `json:"sessions,omitempty"`
+	Slug         string                     `json:"slug"`
+	Worktree     string                     `json:"worktree,omitempty"`
+	Source       string                     `json:"source"` // "live" | "metrics_history"
+	DurationSec  int64                      `json:"duration_sec,omitempty"`
+	YahVersion   string                     `json:"yah_version,omitempty"`
+	TargetBranch string                     `json:"target_branch,omitempty"`
+	DiffLines    int                        `json:"diff_lines,omitempty"`
+	Total        core.TokenUsage            `json:"total"`
+	CacheHit     float64                    `json:"cache_hit_pct"`
+	ByRole       map[string]core.TokenUsage `json:"by_role,omitempty"`
+	ByProvider   map[string]core.TokenUsage `json:"by_provider,omitempty"`
+	ByModel      map[string]core.TokenUsage `json:"by_model,omitempty"`
+	Sessions     []SessionUsage             `json:"sessions,omitempty"`
 }
 
 // MetricsSnapshot is the compact usage block embedded into yah-metrics.jsonl.
@@ -52,12 +56,16 @@ type MetricsSnapshot struct {
 
 // TaskSummary represents one task row read from yah-metrics.jsonl for `yah usage --all`.
 type TaskSummary struct {
-	Slug      string          `json:"slug"`
-	Event     string          `json:"event"`
-	Timestamp int64           `json:"ts"`
-	Fixes     int             `json:"fixes"`
-	Fallbacks int             `json:"fallbacks"`
-	Usage     MetricsSnapshot `json:"usage"`
+	Slug         string          `json:"slug"`
+	Event        string          `json:"event"`
+	Timestamp    int64           `json:"ts"`
+	DurationSec  int64           `json:"duration_sec,omitempty"`
+	YahVersion   string          `json:"yah_version,omitempty"`
+	TargetBranch string          `json:"target_branch,omitempty"`
+	DiffLines    int             `json:"diff_lines,omitempty"`
+	Fixes        int             `json:"fixes"`
+	Fallbacks    int             `json:"fallbacks"`
+	Usage        MetricsSnapshot `json:"usage"`
 }
 
 // Options configures usage collection and allows overriding local log directories in tests.
@@ -69,6 +77,8 @@ type Options struct {
 	ClaudeProjectsDir string
 	OpenCodeDBPath    string
 	DisableLocalScan  bool
+	Now               func() time.Time
+	YahVersion        string
 }
 
 // DispatchUsageRecord describes one headless CLI dispatch usage measurement.
@@ -105,8 +115,12 @@ func (r TaskReport) ToMetricsSnapshot() MetricsSnapshot {
 
 // RecordDispatchUsage appends one headless CLI dispatch usage record into <git-dir>/yah-<slug>-usage.jsonl.
 func RecordDispatchUsage(ctx context.Context, git core.GitRunner, root string, rec DispatchUsageRecord) error {
-	if rec.Usage.IsZero() || strings.TrimSpace(rec.Slug) == "" {
+	slug := strings.TrimSpace(rec.Slug)
+	if rec.Usage.IsZero() || slug == "" {
 		return nil
+	}
+	if !core.ValidSlug(slug) {
+		return fmt.Errorf("некорректный slug %q", rec.Slug)
 	}
 	if git == nil {
 		git = core.NewExecGitRunner()
@@ -117,7 +131,7 @@ func RecordDispatchUsage(ctx context.Context, git core.GitRunner, root string, r
 	}
 	entry := dispatchUsageEntry{
 		TS:        time.Now().Unix(),
-		Slug:      rec.Slug,
+		Slug:      slug,
 		Role:      normalizeRole(rec.Role),
 		Provider:  strings.ToLower(strings.TrimSpace(rec.Provider)),
 		SessionID: strings.TrimSpace(rec.SessionID),
@@ -128,7 +142,7 @@ func RecordDispatchUsage(ctx context.Context, git core.GitRunner, root string, r
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(gitDir, fmt.Sprintf("yah-%s-usage.jsonl", rec.Slug))
+	path := filepath.Join(gitDir, fmt.Sprintf("yah-%s-usage.jsonl", slug))
 	fh, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
@@ -147,6 +161,9 @@ func Collect(ctx context.Context, git core.GitRunner, root string, opts Options)
 		git = core.NewExecGitRunner()
 	}
 	slug := strings.TrimSpace(opts.Slug)
+	if slug != "" && !core.ValidSlug(slug) {
+		return TaskReport{}, fmt.Errorf("некорректный slug %q", opts.Slug)
+	}
 	explicitWorktree := strings.TrimSpace(opts.Worktree) != ""
 	wtRoot, mainRoot := resolveWorktreeForSlug(ctx, git, root, slug, opts.Worktree)
 
@@ -155,6 +172,9 @@ func Collect(ctx context.Context, git core.GitRunner, root string, opts Options)
 	}
 	if slug == "" {
 		return TaskReport{}, errors.New("укажи slug задачи: yah usage <slug> (или yah usage --all)")
+	}
+	if !core.ValidSlug(slug) {
+		return TaskReport{}, fmt.Errorf("некорректный slug %q", slug)
 	}
 
 	// If the feature worktree no longer exists (e.g. after `finish cleanup`), prefer the
@@ -204,6 +224,19 @@ func Collect(ctx context.Context, git core.GitRunner, root string, opts Options)
 
 	sessions := deduplicateSessions(rawSessions)
 	report := buildReport(slug, wtRoot, "live", sessions)
+	report.YahVersion = strings.TrimSpace(opts.YahVersion)
+	if startedAt, targetBranch := loadLiveFlowMeta(ctx, git, slug, wtRoot, root); startedAt > 0 || targetBranch != "" {
+		report.TargetBranch = targetBranch
+		if startedAt > 0 {
+			nowFn := opts.Now
+			if nowFn == nil {
+				nowFn = time.Now
+			}
+			if nowUnix := nowFn().Unix(); nowUnix >= startedAt {
+				report.DurationSec = nowUnix - startedAt
+			}
+		}
+	}
 
 	// 3. Fallback to yah-metrics.jsonl if no live sessions were found.
 	if report.Total.IsZero() {
@@ -211,6 +244,8 @@ func Collect(ctx context.Context, git core.GitRunner, root string, opts Options)
 			return hist, nil
 		}
 	}
+
+	report.DiffLines = computeLiveDiffLines(ctx, git, slug, wtRoot, root)
 
 	return report, nil
 }
@@ -241,23 +276,31 @@ func LoadMetricsSummaries(ctx context.Context, git core.GitRunner, root string) 
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			var row struct {
-				TS        int64            `json:"ts"`
-				Slug      string           `json:"slug"`
-				Event     string           `json:"event"`
-				Fixes     int              `json:"fixes"`
-				Fallbacks int              `json:"fallbacks"`
-				Usage     *MetricsSnapshot `json:"usage"`
+				TS           int64            `json:"ts"`
+				Slug         string           `json:"slug"`
+				Event        string           `json:"event"`
+				DurationSec  int64            `json:"duration_sec"`
+				YahVersion   string           `json:"yah_version"`
+				TargetBranch string           `json:"target_branch"`
+				DiffLines    int              `json:"diff_lines"`
+				Fixes        int              `json:"fixes"`
+				Fallbacks    int              `json:"fallbacks"`
+				Usage        *MetricsSnapshot `json:"usage"`
 			}
 			if json.Unmarshal(line, &row) == nil && row.Slug != "" && row.Usage != nil && row.Usage.TotalTokens > 0 {
 				prev, exists := bySlug[row.Slug]
 				if !exists || row.TS >= prev.Timestamp {
 					bySlug[row.Slug] = TaskSummary{
-						Slug:      row.Slug,
-						Event:     row.Event,
-						Timestamp: row.TS,
-						Fixes:     row.Fixes,
-						Fallbacks: row.Fallbacks,
-						Usage:     *row.Usage,
+						Slug:         row.Slug,
+						Event:        row.Event,
+						Timestamp:    row.TS,
+						DurationSec:  row.DurationSec,
+						YahVersion:   row.YahVersion,
+						TargetBranch: row.TargetBranch,
+						DiffLines:    row.DiffLines,
+						Fixes:        row.Fixes,
+						Fallbacks:    row.Fallbacks,
+						Usage:        *row.Usage,
 					}
 				}
 			}
@@ -292,13 +335,17 @@ func loadMetricsHistoryForSlug(ctx context.Context, git core.GitRunner, root, sl
 		if s.Slug == slug {
 			total := s.Usage.TokenUsage
 			return TaskReport{
-				Slug:       slug,
-				Source:     "metrics_history",
-				Total:      total,
-				CacheHit:   total.CacheHitPercent(),
-				ByRole:     s.Usage.ByRole,
-				ByProvider: s.Usage.ByProvider,
-				ByModel:    s.Usage.ByModel,
+				Slug:         slug,
+				Source:       "metrics_history",
+				DurationSec:  s.DurationSec,
+				YahVersion:   s.YahVersion,
+				TargetBranch: s.TargetBranch,
+				DiffLines:    s.DiffLines,
+				Total:        total,
+				CacheHit:     total.CacheHitPercent(),
+				ByRole:       s.Usage.ByRole,
+				ByProvider:   s.Usage.ByProvider,
+				ByModel:      s.Usage.ByModel,
 			}, true
 		}
 	}
@@ -411,7 +458,8 @@ func deduplicateSessions(in []SessionUsage) []SessionUsage {
 			// while preserving a known role/model from either source.
 			winner := prev
 			loser := s
-			if s.Usage.TotalTokens() > prev.Usage.TotalTokens() {
+			if s.Usage.TotalTokens() > prev.Usage.TotalTokens() ||
+				(s.Usage.TotalTokens() == prev.Usage.TotalTokens() && s.Source == "local_log" && prev.Source != "local_log") {
 				winner = s
 				loser = prev
 			}
@@ -420,6 +468,18 @@ func deduplicateSessions(in []SessionUsage) []SessionUsage {
 			}
 			if winner.Model == "" && loser.Model != "" {
 				winner.Model = loser.Model
+			}
+			if winner.Usage.Turns == 0 && loser.Usage.Turns > 0 {
+				winner.Usage.Turns = loser.Usage.Turns
+			}
+			if winner.Usage.UserTurns == 0 && loser.Usage.UserTurns > 0 {
+				winner.Usage.UserTurns = loser.Usage.UserTurns
+			}
+			if winner.Usage.ToolTurns == 0 && loser.Usage.ToolTurns > 0 {
+				winner.Usage.ToolTurns = loser.Usage.ToolTurns
+			}
+			if winner.Usage.VisibleChars == 0 && loser.Usage.VisibleChars > 0 {
+				winner.Usage.VisibleChars = loser.Usage.VisibleChars
 			}
 			best[k] = winner
 		} else {
@@ -488,6 +548,108 @@ func buildReport(slug, wtRoot, source string, sessions []SessionUsage) TaskRepor
 		report.ByModel = nil
 	}
 	return report
+}
+
+func loadLiveFlowMeta(ctx context.Context, git core.GitRunner, slug, wtRoot, root string) (int64, string) {
+	store := core.NewFileStateStore(git)
+	for _, dir := range []string{wtRoot, root} {
+		if dir == "" {
+			continue
+		}
+		if stPath, err := store.StatePath(ctx, dir, slug); err == nil {
+			if st, err := store.Load(stPath); err == nil && (st.StartedAt > 0 || st.TargetBranch != "") {
+				defaultBranch := "main"
+				if cfg, cerr := core.LoadGateConfig(dir); cerr == nil {
+					if db := strings.TrimSpace(cfg.EffectiveGit().DefaultBranch); db != "" {
+						defaultBranch = db
+					}
+				}
+				return st.StartedAt, strings.TrimSpace(st.Target(defaultBranch))
+			}
+		}
+	}
+	return 0, ""
+}
+
+var reAnalysisBaseSHA = regexp.MustCompile(`(?m)^-\s*Базовый SHA всей фичи\s*[—:-]\s*` + "`?" + `([0-9a-fA-F]{7,64})` + "`?")
+
+func computeLiveDiffLines(ctx context.Context, git core.GitRunner, slug, wtRoot, root string) int {
+	exclude := "docs/features/" + slug + "/"
+	store := core.NewFileStateStore(git)
+	var state *core.FlowState
+	for _, dir := range []string{wtRoot, root} {
+		if dir == "" {
+			continue
+		}
+		if stPath, err := store.StatePath(ctx, dir, slug); err == nil {
+			if st, err := store.Load(stPath); err == nil {
+				state = &st
+				break
+			}
+		}
+	}
+
+	if state != nil && len(state.Repos) > 0 && wtRoot != "" {
+		total := 0
+		for repoName, rs := range state.Repos {
+			if strings.TrimSpace(rs.Base) == "" {
+				continue
+			}
+			repoDir := wtRoot
+			if repoName != "" && repoName != "workspace" {
+				cand := filepath.Join(wtRoot, repoName)
+				if info, err := os.Stat(cand); err == nil && info.IsDir() {
+					repoDir = cand
+				}
+			}
+			endSHA := strings.TrimSpace(state.ReposEnd[repoName])
+			if endSHA == "" {
+				endSHA = "HEAD"
+			}
+			if n, err := core.CountDiffLines(ctx, git, repoDir, rs.Base, endSHA, exclude); err == nil {
+				total += n
+			}
+		}
+		return total
+	}
+
+	repoDir := wtRoot
+	if repoDir == "" {
+		repoDir = root
+	}
+	if repoDir == "" {
+		return 0
+	}
+	baseSHA := ""
+	endSHA := "HEAD"
+	if state != nil {
+		baseSHA = strings.TrimSpace(state.ReviewBase)
+		if strings.TrimSpace(state.End) != "" {
+			endSHA = strings.TrimSpace(state.End)
+		}
+	}
+	if baseSHA == "" {
+		for _, dir := range []string{wtRoot, root} {
+			if dir == "" {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "docs", "features", slug, "analysis.md"))
+			if err == nil {
+				if m := reAnalysisBaseSHA.FindSubmatch(data); len(m) == 2 {
+					baseSHA = string(m[1])
+					break
+				}
+			}
+		}
+	}
+	if baseSHA == "" {
+		return 0
+	}
+	n, err := core.CountDiffLines(ctx, git, repoDir, baseSHA, endSHA, exclude)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 func resolveAbsGitDir(ctx context.Context, git core.GitRunner, root string) (string, error) {
@@ -629,7 +791,7 @@ func branchMatchesSlug(branch, slug string) bool {
 
 func normalizeRole(r string) string {
 	switch strings.ToLower(strings.TrimSpace(r)) {
-	case "planner", "builder", "reviewer", "researcher":
+	case "planner", "builder", "reviewer", "researcher", "subagent":
 		return strings.ToLower(strings.TrimSpace(r))
 	default:
 		return "unknown"
@@ -646,8 +808,10 @@ func roleSortOrder(r string) int {
 		return 2
 	case "reviewer":
 		return 3
-	default:
+	case "subagent":
 		return 4
+	default:
+		return 5
 	}
 }
 

@@ -53,6 +53,7 @@ type migrationReport struct {
 	ConfigTarget     string              `json:"config_target,omitempty"`
 	AddFields        []string            `json:"add_fields,omitempty"`
 	AutoFields       []string            `json:"auto_fields,omitempty"`
+	NormalizedFields []string            `json:"normalized_fields,omitempty"`
 	KeepFields       []string            `json:"keep_target_fields,omitempty"`
 	ManualFields     []string            `json:"manual_fields,omitempty"`
 	Fingerprint      string              `json:"fingerprint,omitempty"`
@@ -86,17 +87,20 @@ func Migrate(opts MigrationOptions, out io.Writer) error {
 	var bundle string
 	r.ConfigOnly = opts.ConfigOnly
 	r.Workspace = opts.Workspace || workspace.IsWorkspace(r.Target)
-	if !opts.ConfigOnly && !embeddedDocs(r.Target) {
+	if hasLegacyEmbeddedDocsTrue(r.Target) {
+		r.Warnings = append(r.Warnings, `Предупреждение: режим "embedded_docs": true удалён — используются стандартные локальные шаблоны (docs/agent-workflow/, .agents/skills/). Ключ "embedded_docs" в конфиге игнорируется; удалите его вручную при необходимости.`)
+	}
+	if !opts.ConfigOnly && !isSelfHost(r.Target) {
 		var err error
 		plan, err = planTemplates(r.Target, r.Workspace)
 		if err != nil {
 			return err
 		}
 		for _, a := range plan.actions {
-			if r.Source == r.Target && (a.Action == unchangedTemplate || a.Action == updateTemplate || a.Action == removeLegacy) {
+			if r.Source == r.Target && (a.Action == unchangedTemplate || a.Action == updateTemplate) {
 				managed[a.Path] = true
 			}
-			if a.modifies() || a.Action == keepLegacy {
+			if a.modifies() {
 				r.Templates = append(r.Templates, a)
 			}
 		}
@@ -279,12 +283,12 @@ func (r *migrationReport) inspectMissing(workspaceHint bool) {
 			if data, err := os.ReadFile(filepath.Join(r.Target, "AGENTS.md")); err == nil {
 				body := string(data)
 				hasDocLinks := strings.Contains(body, "docs/agent-workflow/roles.md") && strings.Contains(body, "role-orchestrator.md")
-				hasYahDoc := strings.Contains(body, "yah doc") && (strings.Contains(body, "orchestrator") || strings.Contains(body, "roles"))
+				hasYahDoc := isSelfHost(r.Target) && strings.Contains(body, "yah doc") && (strings.Contains(body, "orchestrator") || strings.Contains(body, "roles"))
 				if !hasDocLinks && !hasYahDoc {
 					missing = append(missing, "agents_entrypoint")
 				}
 			}
-		} else if embeddedDocs(r.Target) {
+		} else if isSelfHost(r.Target) {
 			missing = append(missing, "agents_entrypoint")
 		}
 	}
@@ -376,6 +380,11 @@ func findNestedRepos(root string) ([]string, int) {
 		return all[:maxNested], total
 	}
 	return all, total
+}
+
+// TargetConfigHasKey reports whether the active config file in root explicitly defines want.
+func TargetConfigHasKey(root, want string) bool {
+	return targetConfigHasKey(root, want)
 }
 
 func targetConfigHasKey(root, want string) bool {
@@ -502,9 +511,6 @@ func (r *migrationReport) configChange() (configEdit, error) {
 			if r.Detected.Runtime != "" {
 				addAuto("runtime", r.Detected.Runtime)
 			}
-			if len(r.Detected.RoleModels) > 0 {
-				addAuto("role_models", r.Detected.RoleModels)
-			}
 			if r.Detected.FreshBuilder != "" {
 				addAuto("fresh_builder_on_fix", r.Detected.FreshBuilder)
 			}
@@ -539,8 +545,50 @@ func (r *migrationReport) configChange() (configEdit, error) {
 		}
 		sort.Strings(r.AutoFields)
 	}
+	if !r.ConfigOnly && !present["config_version"] {
+		if b, merr := marshalJSONNoEscape(core.CurrentConfigVersion); merr == nil {
+			additions["config_version"] = json.RawMessage(b)
+			present["config_version"] = true
+			r.AutoFields = append(r.AutoFields, "config_version")
+			sort.Strings(r.AutoFields)
+		}
+	}
 
-	if hasLegacySource || len(additions) > 0 || gitModifiedExisting {
+	var (
+		updatedExistingCouncil    json.RawMessage
+		councilModifiedExisting   bool
+		updatedExistingRoleModels json.RawMessage
+		roleModelsModified        bool
+		normFields                []string
+	)
+	if rawCouncil, ok := target[targetKeyByLower["council"]]; ok {
+		if upd, fields, changed := normalizeTargetCouncil(rawCouncil); changed {
+			updatedExistingCouncil = upd
+			councilModifiedExisting = true
+			normFields = append(normFields, fields...)
+		}
+	}
+	if rawRoles, ok := target[targetKeyByLower["role_models"]]; ok {
+		if upd, fields, changed := normalizeTargetRoleModels(rawRoles); changed {
+			updatedExistingRoleModels = upd
+			roleModelsModified = true
+			normFields = append(normFields, fields...)
+		}
+	}
+	if len(normFields) > 0 {
+		seenNorm := map[string]bool{}
+		for _, f := range normFields {
+			if !seenNorm[f] {
+				seenNorm[f] = true
+				r.NormalizedFields = append(r.NormalizedFields, f)
+			}
+		}
+		sort.Strings(r.NormalizedFields)
+		r.Warnings = append(r.Warnings, "В .yah.json обнаружены устаревшие идентификаторы агентов/моделей (cli/agy/суффиксы reasoning); при --apply они будут нормализованы in-place.")
+	}
+
+	modifiedExisting := gitModifiedExisting || councilModifiedExisting || roleModelsModified
+	if hasLegacySource || len(additions) > 0 || modifiedExisting {
 		if dst == "" {
 			dst = ".yah.json"
 			mode = 0o644
@@ -549,14 +597,22 @@ func (r *migrationReport) configChange() (configEdit, error) {
 		edit.mode = mode
 	}
 
-	if len(additions) > 0 || gitModifiedExisting {
+	if len(additions) > 0 || modifiedExisting {
 		var data []byte
-		if gitModifiedExisting {
+		if modifiedExisting {
 			merged := make(map[string]json.RawMessage, len(target)+len(additions))
 			for k, v := range target {
 				merged[k] = v
 			}
-			merged[targetKeyByLower["git"]] = updatedExistingGit
+			if gitModifiedExisting {
+				merged[targetKeyByLower["git"]] = updatedExistingGit
+			}
+			if councilModifiedExisting {
+				merged[targetKeyByLower["council"]] = updatedExistingCouncil
+			}
+			if roleModelsModified {
+				merged[targetKeyByLower["role_models"]] = updatedExistingRoleModels
+			}
 			for k, v := range additions {
 				merged[k] = v
 			}
@@ -580,6 +636,105 @@ func (r *migrationReport) configChange() (configEdit, error) {
 		edit.digest += core.BytesDigest(edit.data)
 	}
 	return edit, nil
+}
+
+func normalizeTargetCouncil(raw json.RawMessage) (json.RawMessage, []string, bool) {
+	var probe map[string]json.RawMessage
+	if json.Unmarshal(raw, &probe) != nil || probe == nil {
+		return nil, nil, false
+	}
+	membersRaw, ok := probe["members"]
+	if !ok {
+		return nil, nil, false
+	}
+	var rawMembers []map[string]json.RawMessage
+	if json.Unmarshal(membersRaw, &rawMembers) != nil {
+		return nil, nil, false
+	}
+	var cc core.CouncilConfig
+	if json.Unmarshal(raw, &cc) != nil || cc.Validate() != nil || len(cc.Members) != len(rawMembers) {
+		return nil, nil, false
+	}
+	var fields []string
+	changed := false
+	for i, rm := range rawMembers {
+		nm := cc.Members[i]
+		if _, hasCLI := rm["cli"]; hasCLI {
+			fields = append(fields, "council.members[].cli")
+			changed = true
+		}
+		if rawAgentJSON, hasAgent := rm["agent"]; hasAgent {
+			var rawAgent string
+			if json.Unmarshal(rawAgentJSON, &rawAgent) == nil && strings.TrimSpace(rawAgent) != nm.Agent {
+				fields = append(fields, "council.members[].agent")
+				changed = true
+			}
+		}
+		if rawModelJSON, hasModel := rm["model"]; hasModel {
+			var rawModel string
+			if json.Unmarshal(rawModelJSON, &rawModel) == nil && strings.TrimSpace(rawModel) != nm.Model {
+				fields = append(fields, "council.members[].model")
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil, nil, false
+	}
+	b, err := marshalJSONNoEscape(cc.Members)
+	if err != nil {
+		return nil, nil, false
+	}
+	probe["members"] = b
+	out, err := marshalJSONNoEscape(probe)
+	if err != nil {
+		return nil, nil, false
+	}
+	return out, fields, true
+}
+
+func normalizeTargetRoleModels(raw json.RawMessage) (json.RawMessage, []string, bool) {
+	var rawRoles map[string][]map[string]json.RawMessage
+	if json.Unmarshal(raw, &rawRoles) != nil || rawRoles == nil {
+		return nil, nil, false
+	}
+	var normRoles map[string][]core.RoleModelConfig
+	if json.Unmarshal(raw, &normRoles) != nil || normRoles == nil {
+		return nil, nil, false
+	}
+	var fields []string
+	changed := false
+	for roleName, rawList := range rawRoles {
+		normList := normRoles[roleName]
+		if len(rawList) != len(normList) {
+			return nil, nil, false
+		}
+		for i, rm := range rawList {
+			nm := normList[i]
+			if rawAgentJSON, hasAgent := rm["agent"]; hasAgent {
+				var rawAgent string
+				if json.Unmarshal(rawAgentJSON, &rawAgent) == nil && strings.TrimSpace(rawAgent) != nm.Agent {
+					fields = append(fields, "role_models."+roleName+"[].agent")
+					changed = true
+				}
+			}
+			if rawModelJSON, hasModel := rm["model"]; hasModel {
+				var rawModel string
+				if json.Unmarshal(rawModelJSON, &rawModel) == nil && strings.TrimSpace(rawModel) != nm.Model {
+					fields = append(fields, "role_models."+roleName+"[].model")
+					changed = true
+				}
+			}
+		}
+	}
+	if !changed {
+		return nil, nil, false
+	}
+	out, err := marshalJSONNoEscape(normRoles)
+	if err != nil {
+		return nil, nil, false
+	}
+	return out, fields, true
 }
 
 func gitConfigPayload(det *detectedGit) *detectedGit {
@@ -726,12 +881,12 @@ func compatible(key string, raw json.RawMessage) bool {
 		}
 		return false
 	case "runtime_models":
-		var m map[string]string
+		var m map[string]core.RuntimeModelConfig
 		if json.Unmarshal(raw, &m) != nil || m == nil {
 			return false
 		}
-		for k, v := range m {
-			if !core.ValidRole(k) || strings.TrimSpace(v) == "" {
+		for k := range m {
+			if !core.ValidRole(k) {
 				return false
 			}
 		}
@@ -752,9 +907,9 @@ func compatible(key string, raw json.RawMessage) bool {
 			}
 		}
 		return true
-	case "embedded_docs":
-		var b bool
-		return json.Unmarshal(raw, &b) == nil
+	case "config_version":
+		var ver int
+		return json.Unmarshal(raw, &ver) == nil && ver >= 0
 	case "council":
 		var probe map[string]json.RawMessage
 		if json.Unmarshal(raw, &probe) != nil || probe == nil {

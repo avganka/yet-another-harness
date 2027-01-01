@@ -11,10 +11,12 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"yah/internal/core"
 )
 
-func resolveCLIBinary(cli string) string {
-	switch cli {
+func resolveCLIBinary(agent string) string {
+	switch core.NormalizeAgentID(agent) {
 	case "claude":
 		if v := strings.TrimSpace(os.Getenv("YAH_CLAUDE_BIN")); v != "" {
 			return v
@@ -25,7 +27,7 @@ func resolveCLIBinary(cli string) string {
 			return v
 		}
 		return "codex"
-	case "agy":
+	case "antigravity":
 		if v := strings.TrimSpace(os.Getenv("YAH_AGY_BIN")); v != "" {
 			return v
 		}
@@ -36,7 +38,7 @@ func resolveCLIBinary(cli string) string {
 		}
 		return "opencode"
 	default:
-		return cli
+		return agent
 	}
 }
 
@@ -119,11 +121,27 @@ func cutUTF8Suffix(s string, maxBytes int) string {
 	return s[start:]
 }
 
+func normalizeAndValidateMember(m *Member) error {
+	m.Agent = core.NormalizeAgentID(m.Agent)
+	m.Model, m.Effort = core.NormalizeModelEffort(m.Agent, m.Model, m.Effort)
+	if m.Model != "" && !core.ValidFlagValue(m.Model) {
+		return fmt.Errorf("некорректная модель %q", m.Model)
+	}
+	if m.Effort != "" && !core.ValidFlagValue(m.Effort) {
+		return fmt.Errorf("некорректный effort %q", m.Effort)
+	}
+	return nil
+}
+
 func runMemberCLI(ctx context.Context, dir string, m Member, prompt string, execFn ExecFunc, lookPath LookPathFunc) (string, error) {
-	bin := resolveCLIBinary(m.CLI)
+	if err := normalizeAndValidateMember(&m); err != nil {
+		return "", err
+	}
+	agent := m.Agent
+	bin := resolveCLIBinary(agent)
 	if lookPath != nil {
 		if _, err := lookPath(bin); err != nil {
-			return "", fmt.Errorf("CLI %q (%s) не найден в PATH", m.CLI, bin)
+			return "", fmt.Errorf("CLI %q (%s) не найден в PATH", agent, bin)
 		}
 	}
 
@@ -131,7 +149,7 @@ func runMemberCLI(ctx context.Context, dir string, m Member, prompt string, exec
 	stdin := prompt
 	var cleanup func()
 
-	switch m.CLI {
+	switch agent {
 	case "claude":
 		args = []string{
 			"-p",
@@ -163,14 +181,16 @@ func runMemberCLI(ctx context.Context, dir string, m Member, prompt string, exec
 		}
 		args = append(args, "-")
 
-	case "agy":
-		// In agy CLI, -p=<prompt> takes the prompt as its flag value and must not
-		// be paired with --disable-slash-commands (which disables --mode plan).
-		// --sandbox enforces terminal restrictions alongside --mode plan.
+	case "antigravity":
+		// Disable slash commands (avoids /plan injecting implementation_plan.md) and pass
+		// explicit read-only sandbox + tool permissions so non-interactive -p runs can inspect
+		// the repo without triggering CancelCascadeInvocation on soft-denied confirmations.
+		const agyReadOnlySettings = `{"enableTerminalSandbox":true,"toolPermission":"request-review","permissions":{"deny":["write_file(*)","mcp(*)","read_url(*)","execute_url(*)"],"allow":["command(rg)","command(grep)","command(ls)","command(find)","command(cat)","command(head)","command(tail)","command(wc)","command(tree)","command(git status)","command(git diff)","command(git log)","command(git show)","command(git ls-files)","command(git rev-parse)"]}}`
 		args = []string{
-			"--mode", "plan",
+			"--disable-slash-commands",
 			"--sandbox",
 			"--output-format", "json",
+			"--settings", agyReadOnlySettings,
 		}
 		if m.Model != "" {
 			args = append(args, "--model", m.Model)
@@ -204,13 +224,17 @@ func runMemberCLI(ctx context.Context, dir string, m Member, prompt string, exec
 			"--archived",
 			"--file", tmpPath,
 		}
-		if m.Model != "" {
-			args = append(args, "--model", m.Model)
+		modelArg := m.Model
+		if modelArg != "" && m.Effort != "" && !strings.Contains(modelArg, "#") {
+			modelArg += "#" + m.Effort
+		}
+		if modelArg != "" {
+			args = append(args, "--model", modelArg)
 		}
 		args = append(args, "Выполни read-only анализ строго по инструкциям из прикреплённого файла. Не изменяй файлы в репозитории.")
 
 	default:
-		return "", fmt.Errorf("неподдерживаемый CLI консилиума: %s", m.CLI)
+		return "", fmt.Errorf("неподдерживаемый агент консилиума: %s", agent)
 	}
 
 	if cleanup != nil {
@@ -220,10 +244,10 @@ func runMemberCLI(ctx context.Context, dir string, m Member, prompt string, exec
 	stdout, stderr, err := execFn(ctx, dir, bin, args, stdin)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", fmt.Errorf("%s превысил таймаут", m.CLI)
+			return "", fmt.Errorf("%s превысил таймаут", agent)
 		}
-		if _, perr := extractCLIResponse(m.CLI, stdout); perr != nil {
-			return "", fmt.Errorf("%s завершился с ошибкой (%v): %s", m.CLI, err, perr.Error())
+		if _, perr := extractCLIResponse(agent, stdout); perr != nil {
+			return "", fmt.Errorf("%s завершился с ошибкой (%v): %s", agent, err, perr.Error())
 		}
 		detail := strings.TrimSpace(stderr)
 		if detail == "" {
@@ -233,37 +257,37 @@ func runMemberCLI(ctx context.Context, dir string, m Member, prompt string, exec
 			detail = cutUTF8Prefix(detail, 600) + "..."
 		}
 		if detail != "" {
-			return "", fmt.Errorf("%s завершился с ошибкой (%v): %s", m.CLI, err, detail)
+			return "", fmt.Errorf("%s завершился с ошибкой (%v): %s", agent, err, detail)
 		}
-		return "", fmt.Errorf("%s завершился с ошибкой: %w", m.CLI, err)
+		return "", fmt.Errorf("%s завершился с ошибкой: %w", agent, err)
 	}
 
-	text, perr := extractCLIResponse(m.CLI, stdout)
+	text, perr := extractCLIResponse(agent, stdout)
 	if perr != nil {
-		return "", fmt.Errorf("%s вернул ошибку: %w", m.CLI, perr)
+		return "", fmt.Errorf("%s вернул ошибку: %w", agent, perr)
 	}
 	if strings.TrimSpace(text) == "" {
-		return "", fmt.Errorf("%s вернул пустой ответ", m.CLI)
+		return "", fmt.Errorf("%s вернул пустой ответ", agent)
 	}
 	return text, nil
 }
 
 // extractCLIResponse parses structured JSON/JSONL output from claude, codex, agy, and opencode,
 // detects provider-level error envelopes even when exit code is 0, and falls back to trimmed raw stdout.
-func extractCLIResponse(cli, raw string) (string, error) {
+func extractCLIResponse(agent, raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", nil
 	}
 
-	switch cli {
+	switch core.NormalizeAgentID(agent) {
 	case "claude":
 		return parseClaudeResponse(trimmed)
 	case "codex":
 		return parseCodexResponse(trimmed)
 	case "opencode":
 		return parseOpenCodeResponse(trimmed)
-	case "agy":
+	case "antigravity":
 		return parseAgyResponse(trimmed)
 	}
 	return trimmed, nil

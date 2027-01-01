@@ -611,3 +611,322 @@ func TestCleanupUntrackedFeatureArtifactsWhenCommitArtifactsFalse(t *testing.T) 
 		t.Fatalf("expected feature/demo ref deleted, got %q", refs)
 	}
 }
+
+type cleanupRuntimeStub struct {
+	*agentrt.ManualRuntime
+	removeFn func(ctx context.Context, root string, wt core.WorktreeInfo, deleteBranch bool) (map[string]any, error)
+}
+
+func (r *cleanupRuntimeStub) RemoveWorktree(ctx context.Context, root string, wt core.WorktreeInfo, deleteBranch bool) (map[string]any, error) {
+	return r.removeFn(ctx, root, wt, deleteBranch)
+}
+
+func TestCleanupDetachesHeadAndDeletesRefBeforeAsyncRemoveWorktree(t *testing.T) {
+	ctx := t.Context()
+	mainDir, wtDir, base, endSHA, s, h := setupAcceptedFeature(t)
+	if _, err := h.Git.Run(ctx, mainDir, "update-ref", "refs/remotes/origin/release/v4", base); err != nil {
+		t.Fatal(err)
+	}
+	s.TargetBranch = "release/v4"
+	s.WorkType = "feature"
+	h.Config.Git = &core.GitConfig{
+		CommitArtifacts: "never",
+		Branches: map[string]core.BranchConfig{
+			"feature": {Branch: "feature/{slug}", Into: "release"},
+			"release": {Branch: "release/v*"},
+		},
+	}
+
+	var called bool
+	h.Runtime = &cleanupRuntimeStub{
+		ManualRuntime: agentrt.NewManualRuntime(h.Git),
+		removeFn: func(ctx context.Context, root string, wt core.WorktreeInfo, deleteBranch bool) (map[string]any, error) {
+			called = true
+			if deleteBranch {
+				t.Fatalf("expected deleteBranch=false when removeRef=true")
+			}
+			if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+				t.Fatalf("expected feature/demo ref already deleted before RemoveWorktree, got %q", refs)
+			}
+			if sym, err := h.Git.Run(ctx, wtDir, "symbolic-ref", "-q", "HEAD"); err == nil {
+				t.Fatalf("expected detached HEAD before RemoveWorktree, got symbolic-ref %q", sym)
+			}
+			head, err := h.Git.Run(ctx, wtDir, "rev-parse", "HEAD")
+			if err != nil || head != endSHA {
+				t.Fatalf("expected detached HEAD at %s, got %q (err=%v)", endSHA, head, err)
+			}
+			st, err := h.Git.Run(ctx, wtDir, "status", "--porcelain")
+			if err != nil || st != "" {
+				t.Fatalf("expected clean git status before RemoveWorktree, got %q (err=%v)", st, err)
+			}
+			return map[string]any{"removing": true, "stopsCaller": true}, nil
+		},
+	}
+
+	plan, err := finish.Plan(ctx, h, "demo", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := finish.Fingerprint(plan)
+	res, err := finish.Merge(ctx, h, "demo", s, fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitSHA, _ := res["commit"].(string)
+	s.Stage = "merged"
+	s.Merged = res
+
+	out, err := finish.Cleanup(ctx, h, "demo", s, commitSHA)
+	if err != nil {
+		t.Fatalf("Cleanup failed: %v", err)
+	}
+	if !called {
+		t.Fatal("expected RemoveWorktree to be called")
+	}
+	if removing, _ := out["removing"].(bool); !removing {
+		t.Fatalf("expected async removing=true result, got %#v", out)
+	}
+	if _, err := h.Git.Run(ctx, mainDir, "worktree", "remove", wtDir); err != nil {
+		t.Fatalf("expected subsequent git worktree remove without --force to succeed: %v", err)
+	}
+}
+
+func TestCleanupRollsBackRefAndHeadOnSyncRemoveWorktreeError(t *testing.T) {
+	ctx := t.Context()
+	mainDir, wtDir, base, endSHA, s, h := setupAcceptedFeature(t)
+	if _, err := h.Git.Run(ctx, mainDir, "update-ref", "refs/remotes/origin/release/v4", base); err != nil {
+		t.Fatal(err)
+	}
+	s.TargetBranch = "release/v4"
+	s.WorkType = "feature"
+	h.Config.Git = &core.GitConfig{
+		CommitArtifacts: "never",
+		Branches: map[string]core.BranchConfig{
+			"feature": {Branch: "feature/{slug}", Into: "release"},
+			"release": {Branch: "release/v*"},
+		},
+	}
+
+	manual := agentrt.NewManualRuntime(h.Git)
+	var attempts int
+	h.Runtime = &cleanupRuntimeStub{
+		ManualRuntime: manual,
+		removeFn: func(ctx context.Context, root string, wt core.WorktreeInfo, deleteBranch bool) (map[string]any, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, context.DeadlineExceeded
+			}
+			return manual.RemoveWorktree(ctx, root, wt, deleteBranch)
+		},
+	}
+
+	plan, err := finish.Plan(ctx, h, "demo", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := finish.Fingerprint(plan)
+	res, err := finish.Merge(ctx, h, "demo", s, fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitSHA, _ := res["commit"].(string)
+	s.Stage = "merged"
+	s.Merged = res
+
+	if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+		t.Fatal("expected first Cleanup call to fail on RemoveWorktree error")
+	}
+	if gotBranch, err := h.Git.Run(ctx, wtDir, "branch", "--show-current"); err != nil || gotBranch != "feature/demo" {
+		t.Fatalf("expected HEAD restored to feature/demo after rollback, got %q (err=%v)", gotBranch, err)
+	}
+	if gotRef, err := h.Git.Run(ctx, mainDir, "rev-parse", "refs/heads/feature/demo"); err != nil || gotRef != endSHA {
+		t.Fatalf("expected refs/heads/feature/demo restored to %s after rollback, got %q (err=%v)", endSHA, gotRef, err)
+	}
+
+	if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+		t.Fatalf("expected retry Cleanup after rollback to succeed: %v", err)
+	}
+	if refs, _ := h.Git.Run(ctx, mainDir, "for-each-ref", "refs/heads/feature/demo"); refs != "" {
+		t.Fatalf("expected feature/demo ref deleted after retry, got %q", refs)
+	}
+	if _, err := os.Stat(wtDir); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree directory removed after retry, stat err=%v", err)
+	}
+}
+
+func TestSummaryOptionalAndArtifactHashVerification(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("local-merge without commit_artifacts allows missing summary.md and cleans up", func(t *testing.T) {
+		mainDir, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		if finish.EffectiveCommitArtifacts(h) {
+			t.Fatal("expected EffectiveCommitArtifacts=false")
+		}
+		if !finish.SummaryOptional(h) {
+			t.Fatal("expected SummaryOptional=true")
+		}
+		if err := os.Remove(filepath.Join(wtDir, "docs/features/demo/summary.md")); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("Plan without summary.md failed: %v", err)
+		}
+		files, ok := plan["files"].(map[string]string)
+		if !ok || len(files) != 4 {
+			t.Fatalf("expected 4 files in plan, got %#v", plan["files"])
+		}
+		if _, exists := files["docs/features/demo/summary.md"]; exists {
+			t.Fatal("did not expect absent summary.md in plan[files]")
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatalf("Merge failed: %v", err)
+		}
+		mergedFiles, ok := res["files"].(map[string]string)
+		if !ok || len(mergedFiles) != 4 {
+			t.Fatalf("expected 4 files in merged result, got %#v", res["files"])
+		}
+		s.Stage = "merged"
+		s.Merged = res
+		commitSHA, _ := res["commit"].(string)
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("Cleanup failed: %v", err)
+		}
+		if _, err := os.Stat(wtDir); !os.IsNotExist(err) {
+			t.Fatalf("expected worktree removed, got stat err=%v", err)
+		}
+		if head, _ := h.Git.Run(ctx, mainDir, "rev-parse", "HEAD"); head != commitSHA {
+			t.Fatalf("expected main HEAD=%s, got %s", commitSHA, head)
+		}
+	})
+
+	t.Run("local-merge without commit_artifacts validates present summary.md and rejects empty or symlink", func(t *testing.T) {
+		_, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("Plan with valid summary.md failed: %v", err)
+		}
+		files := plan["files"].(map[string]string)
+		if _, ok := files["docs/features/demo/summary.md"]; !ok {
+			t.Fatal("expected present summary.md to be included in plan[files]")
+		}
+
+		// Empty summary.md must be rejected.
+		sumPath := filepath.Join(wtDir, "docs/features/demo/summary.md")
+		_ = os.WriteFile(sumPath, []byte("   \n"), 0o644)
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+			t.Fatal("expected empty summary.md to be rejected")
+		}
+
+		// Symlink summary.md must be rejected.
+		_ = os.Remove(sumPath)
+		if err := os.Symlink(filepath.Join(wtDir, "docs/features/demo/spec.md"), sumPath); err == nil {
+			if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+				t.Fatal("expected symlink summary.md to be rejected")
+			}
+		}
+	})
+
+	t.Run("commit_artifacts=true and manual require summary.md", func(t *testing.T) {
+		_, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		_ = os.Remove(filepath.Join(wtDir, "docs/features/demo/summary.md"))
+
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "always"}
+		if finish.SummaryOptional(h) {
+			t.Fatal("expected SummaryOptional=false for commit_artifacts=always")
+		}
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+			t.Fatal("expected missing summary.md to fail when commit_artifacts=always")
+		}
+
+		h.Config.Git = &core.GitConfig{FinishMode: "manual", CommitArtifacts: "never"}
+		if finish.SummaryOptional(h) {
+			t.Fatal("expected SummaryOptional=false for finish_mode=manual")
+		}
+		if _, err := finish.Plan(ctx, h, "demo", s); err == nil {
+			t.Fatal("expected missing summary.md to fail for finish_mode=manual")
+		}
+	})
+
+	t.Run("Cleanup rejects modified or newly added untracked artifacts and supports legacy Merged", func(t *testing.T) {
+		_, wtDir, _, _, s, h := setupAcceptedFeature(t)
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+		sumPath := filepath.Join(wtDir, "docs/features/demo/summary.md")
+		_ = os.Remove(sumPath)
+
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp, _ := finish.Fingerprint(plan)
+		res, err := finish.Merge(ctx, h, "demo", s, fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Stage = "merged"
+		s.Merged = res
+		commitSHA := res["commit"].(string)
+
+		// Case 1: summary.md created after merge.
+		_ = os.WriteFile(sumPath, []byte("# late summary\n"), 0o644)
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+			t.Fatal("expected Cleanup to reject newly created summary.md after merge")
+		}
+		if _, err := os.Stat(wtDir); err != nil {
+			t.Fatalf("expected worktree preserved on Cleanup failure: %v", err)
+		}
+		_ = os.Remove(sumPath)
+
+		// Case 2: analysis.md modified after merge.
+		analysisPath := filepath.Join(wtDir, "docs/features/demo/analysis.md")
+		origAnalysis, _ := os.ReadFile(analysisPath)
+		_ = os.WriteFile(analysisPath, append(origAnalysis, []byte("\nmodified\n")...), 0o644)
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err == nil {
+			t.Fatal("expected Cleanup to reject modified analysis.md after merge")
+		}
+		if _, err := os.Stat(analysisPath); err != nil {
+			t.Fatalf("expected modified analysis.md preserved on Cleanup failure: %v", err)
+		}
+
+		// Case 3: legacy Merged without "files" still cleans up.
+		delete(s.Merged, "files")
+		if _, err := finish.Cleanup(ctx, h, "demo", s, commitSHA); err != nil {
+			t.Fatalf("expected legacy Cleanup without files map to succeed, got %v", err)
+		}
+	})
+
+	t.Run("Plan local-merge is not blocked by ignored .yah/research report in target checkout", func(t *testing.T) {
+		mainDir, _, _, _, s, h := setupAcceptedFeature(t)
+		h.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}
+		h.Runtime = agentrt.NewManualRuntime(h.Git)
+
+		commonDir, err := core.GitCommonDir(ctx, h.Git, mainDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := core.EnsureIgnoreLines(filepath.Join(commonDir, "info", "exclude"), core.ResearchGitignoreEntry); err != nil {
+			t.Fatal(err)
+		}
+		researchReport := filepath.Join(mainDir, core.ResearchDirRel, "spike-on-main.md")
+		if err := os.MkdirAll(filepath.Dir(researchReport), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(researchReport, []byte("# Research\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		plan, err := finish.Plan(ctx, h, "demo", s)
+		if err != nil {
+			t.Fatalf("expected finish.Plan to ignore .yah/research report in target checkout, got: %v", err)
+		}
+		if _, err := finish.Fingerprint(plan); err != nil {
+			t.Fatalf("expected valid finish plan fingerprint, got: %v", err)
+		}
+	})
+}

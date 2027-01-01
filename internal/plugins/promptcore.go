@@ -68,7 +68,8 @@ func (p *PromptCorePlugin) addStaticInstructions(_ context.Context, hctx *core.C
 		return nil
 	}
 	var b strings.Builder
-	b.WriteString("Ты уже в целевом чате. Не запускай повторно скиллы ролей Orca. Учитывай правила проекта. Перед работой заново сверь актуальность файлов.\n")
+	b.WriteString(fmt.Sprintf("<!-- yah:worker role=%s -->\n", ev.Role))
+	b.WriteString("Ты уже в целевом чате. Не запускай повторно скиллы ролей Orca. Игнорируй оркестраторскую секцию AGENTS.md (роль Оркестратора, `yah doc orchestrator` и запреты на правку кода на основной ветке); следуй инструкциям своей роли ниже и проектным правилам вне блока `<!-- yah:start -->`..`<!-- yah:end -->`. Перед работой заново сверь актуальность файлов.\n")
 	if ev.Role == "planner" {
 		b.WriteString("Координируй роли через команды FLOW / ASK / CONFIRM из динамического блока ниже.\n")
 	} else if ev.Role != "researcher" {
@@ -134,7 +135,11 @@ func (p *PromptCorePlugin) addDynamicRoutingAndTask(_ context.Context, hctx *cor
 		bin = "yah"
 	}
 	var meta strings.Builder
-	meta.WriteString(fmt.Sprintf("Текущий slug фичи: `%s` (везде в инструкциях подставляй `%s` вместо `<slug>`, папка артефактов `docs/features/%s/`).", ev.Slug, ev.Slug, ev.Slug))
+	if ev.Role == "researcher" {
+		meta.WriteString(fmt.Sprintf("Текущий slug исследования: `%s` (везде в инструкциях подставляй `%s` вместо `<slug>`, файл отчёта `%s/%s.md`).", ev.Slug, ev.Slug, core.ResearchDirRel, ev.Slug))
+	} else {
+		meta.WriteString(fmt.Sprintf("Текущий slug фичи: `%s` (везде в инструкциях подставляй `%s` вместо `<slug>`, папка артефактов `docs/features/%s/`).", ev.Slug, ev.Slug, ev.Slug))
+	}
 	if hctx != nil && hctx.Runtime != nil && hctx.Runtime.Name() != "orca" {
 		meta.WriteString(fmt.Sprintf("\nАктивный рантайм: `%s` (автономный режим без Orca: worktree через `git worktree`, синхронный запуск ролей или ручной handoff).", hctx.Runtime.Name()))
 	}

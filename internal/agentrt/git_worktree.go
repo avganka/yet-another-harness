@@ -11,10 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"yah/internal/core"
 	"yah/internal/workspace"
@@ -296,9 +298,21 @@ func cliSessionPath(ctx context.Context, git core.GitRunner, root string) string
 	return filepath.Join(gitDir, "yah-cli-sessions.json")
 }
 
+func validCLISessionID(sid string) bool {
+	if sid == "" || !core.ValidFlagValue(sid) {
+		return false
+	}
+	for _, r := range sid {
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
 func loadCLISession(ctx context.Context, git core.GitRunner, root, key string) string {
 	p := cliSessionPath(ctx, git, root)
-	if p == "" {
+	if p == "" || key == "" {
 		return ""
 	}
 	data, err := os.ReadFile(p)
@@ -309,12 +323,19 @@ func loadCLISession(ctx context.Context, git core.GitRunner, root, key string) s
 	if json.Unmarshal(data, &m) != nil {
 		return ""
 	}
-	return m[key]
+	sid := m[key]
+	if !validCLISessionID(sid) {
+		return ""
+	}
+	return sid
 }
 
 func saveCLISession(ctx context.Context, git core.GitRunner, root, key, sessionID string) {
 	p := cliSessionPath(ctx, git, root)
 	if p == "" || key == "" {
+		return
+	}
+	if sessionID != "" && !validCLISessionID(sessionID) {
 		return
 	}
 	m := map[string]string{}
@@ -333,14 +354,36 @@ func saveCLISession(ctx context.Context, git core.GitRunner, root, key, sessionI
 	_ = core.WriteFileAtomic(p, encoded, 0o600)
 }
 
-// writePromptArtifact saves a role's full assembled prompt under <git-dir>/orca-<slug>-<role>-prompt.md.
+// writePromptArtifact saves a role's full assembled prompt under <git-dir>/yah-<slug>-<role>-r<N>-prompt.md
+// without overwriting previous rounds.
 func writePromptArtifact(ctx context.Context, git core.GitRunner, root, slug, roleName, prompt string) (string, error) {
 	gitDir, err := git.Run(ctx, root, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(gitDir, fmt.Sprintf("yah-%s-%s-prompt.md", slug, roleName))
-	if err := os.WriteFile(path, []byte(prompt), 0o644); err != nil {
+	prefix := fmt.Sprintf("yah-%s-%s-r", slug, roleName)
+	const suffix = "-prompt.md"
+	maxRound := 0
+	if entries, err := os.ReadDir(gitDir); err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+				continue
+			}
+			numStr := strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix)
+			if n, err := strconv.Atoi(numStr); err == nil && n > maxRound {
+				maxRound = n
+			}
+		}
+	}
+	path := filepath.Join(gitDir, fmt.Sprintf("%s%d%s", prefix, maxRound+1, suffix))
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := io.WriteString(file, prompt)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(path)
 		return "", err
 	}
 	return path, nil
@@ -492,12 +535,12 @@ func extractJSONSessionID(raw string) string {
 			continue
 		}
 		for _, k := range []string{"session_id", "sessionID", "sessionId", "thread_id", "threadId"} {
-			if s, _ := obj[k].(string); s != "" {
+			if s, _ := obj[k].(string); validCLISessionID(s) {
 				return s
 			}
 		}
 		if part, ok := obj["part"].(map[string]any); ok {
-			if s, _ := part["sessionID"].(string); s != "" {
+			if s, _ := part["sessionID"].(string); validCLISessionID(s) {
 				return s
 			}
 		}

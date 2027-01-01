@@ -117,35 +117,14 @@ func resolveServiceBranchForRegister(ctx context.Context, git core.GitRunner, re
 	return branch, writeToWorkspaceJSON
 }
 
-// EnsureGitignore ensures repos/ and workspace.local.json are ignored in .gitignore.
+// EnsureGitignore ensures repos/, workspace.local.json, and .yah/research/ are ignored in .gitignore.
 func EnsureGitignore(workspaceRoot string) ([]string, error) {
-	gitignore := filepath.Join(workspaceRoot, ".gitignore")
-	var existing []string
-	existingSet := map[string]bool{}
-	if data, err := os.ReadFile(gitignore); err == nil {
-		for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
-			existing = append(existing, line)
-			existingSet[line] = true
-		}
-		if len(existing) > 0 && existing[len(existing)-1] == "" {
-			existing = existing[:len(existing)-1]
-		}
-	}
-	want := []string{DefaultReposDir + "/", LocalConfigName}
-	var added []string
-	for _, entry := range want {
-		if !existingSet[entry] {
-			added = append(added, entry)
-		}
-	}
-	if len(added) > 0 {
-		all := append(existing, added...)
-		body := strings.TrimLeft(strings.Join(all, "\n"), "\n") + "\n"
-		if err := os.WriteFile(gitignore, []byte(body), 0o644); err != nil {
-			return nil, err
-		}
-	}
-	return added, nil
+	return core.EnsureIgnoreLines(
+		filepath.Join(workspaceRoot, ".gitignore"),
+		DefaultReposDir+"/",
+		LocalConfigName,
+		core.ResearchGitignoreEntry,
+	)
 }
 
 func syncServiceSkills(workspaceRoot, name, repoPath string) ([]string, error) {
@@ -432,6 +411,11 @@ func renderDetailedServicesDoc(idx Index) []string {
 			} else if r.Kind == "backend" {
 				lines = append(lines, "- Тип сервиса — `backend`")
 			}
+			if r.Kind == "backend" || core.HasPack(r.Packs, "backend") {
+				if skill, ok := core.PackSkill("backend"); ok {
+					lines = append(lines, fmt.Sprintf("- Бэкенд-скиллы — `$%s`", skill))
+				}
+			}
 			filesText := "нет"
 			if len(r.ProfileFiles) > 0 {
 				wrapped := make([]string, len(r.ProfileFiles))
@@ -614,10 +598,28 @@ func AddRepo(ctx context.Context, git core.GitRunner, workspaceRoot, repoPath st
 		return nil, err
 	}
 	var recommended []string
-	if sctx.IsFrontend {
-		recommended = append(recommended, "ui-design", "de-slop")
+	seenRec := map[string]bool{}
+	addRec := func(skill string) {
+		if skill == "" || seenRec[skill] {
+			return
+		}
+		seenRec[skill] = true
+		recommended = append(recommended, skill)
 	}
-	recommended = append(recommended, syncedSkills...)
+	if sctx.IsFrontend {
+		if skill, ok := core.PackSkill("frontend"); ok {
+			addRec(skill)
+		}
+		addRec("de-slop")
+	}
+	if sctx.Kind == "backend" || core.HasPack(sctx.Packs, "backend") {
+		if skill, ok := core.PackSkill("backend"); ok {
+			addRec(skill)
+		}
+	}
+	for _, sk := range syncedSkills {
+		addRec(sk)
+	}
 	out := map[string]any{
 		"name":               repoName,
 		"path":               rel,
@@ -882,22 +884,32 @@ func SyncWorkspace(ctx context.Context, git core.GitRunner, workspaceRoot string
 			continue
 		}
 		synced[name] = map[string]any{
-			"status":         "ok",
-			"kind":           r.Kind,
-			"is_frontend":    r.IsFrontend,
-			"ui_stack":       r.UIStack,
-			"has_design_doc": r.HasDesignDoc,
-			"languages":      r.Languages,
-			"contracts":      r.Contracts,
-			"profile_files":  r.ProfileFiles,
-			"routine_checks": r.RoutineChecks,
-			"synced_skills":  r.SyncedSkills,
+			"status":            "ok",
+			"kind":              r.Kind,
+			"is_frontend":       r.IsFrontend,
+			"ui_stack":          r.UIStack,
+			"has_design_doc":    r.HasDesignDoc,
+			"languages":         r.Languages,
+			"contracts":         r.Contracts,
+			"profile_files":     r.ProfileFiles,
+			"routine_checks":    r.RoutineChecks,
+			"synced_skills":     r.SyncedSkills,
+			"instruction_files": r.InstructionFiles,
+		}
+	}
+	nestedFindings := AuditWorkspaceInstructions(resolved, cfg, idx)
+	conflictCount := 0
+	for _, f := range nestedFindings {
+		if f.Conflict {
+			conflictCount++
 		}
 	}
 	return map[string]any{
-		"services_doc":        doc,
-		"mount_mode":          cfg.EffectiveMountMode(),
-		"prompt_mode":         cfg.EffectivePromptMode(),
+		"services_doc":          doc,
+		"mount_mode":            cfg.EffectiveMountMode(),
+		"prompt_mode":           cfg.EffectivePromptMode(),
+		"nested_instructions":   nestedFindings,
+		"instruction_conflicts": conflictCount,
 		"sync_service_skills": doSyncSkills,
 		"repos":               synced,
 	}, nil
@@ -1203,7 +1215,7 @@ func MigrateSingleRepo(ctx context.Context, git core.GitRunner, workspaceRoot, s
 		isDir  bool
 	}
 	var artifactsPlan []artifactItem
-	for _, subdir := range []string{"docs/features", "docs/research"} {
+	for _, subdir := range []string{"docs/features", core.LegacyResearchDirRel, core.ResearchDirRel} {
 		srcBase := filepath.Join(source, subdir)
 		entries, err := os.ReadDir(srcBase)
 		if err != nil {
@@ -1291,7 +1303,7 @@ func MigrateSingleRepo(ctx context.Context, git core.GitRunner, workspaceRoot, s
 			pruneEmptyDirs(filepath.Dir(targetFile), source)
 		}
 	}
-	for _, relDir := range []string{"docs/features", "docs/research", "docs/agent-workflow", "docs", ".agents/skills", ".agents"} {
+	for _, relDir := range []string{"docs/features", core.LegacyResearchDirRel, core.ResearchDirRel, ".yah", "docs/agent-workflow", "docs", ".agents/skills", ".agents"} {
 		cand := filepath.Join(source, relDir)
 		if entries, err := os.ReadDir(cand); err == nil && len(entries) == 0 {
 			_ = os.Remove(cand)

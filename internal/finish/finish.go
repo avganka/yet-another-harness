@@ -181,7 +181,7 @@ func planSingle(ctx context.Context, hctx *core.Context, slug string, state *cor
 		return nil, errors.New("Основной checkout принадлежит другому репозиторию.")
 	}
 
-	files, err := verifyAcceptedArtifacts(root, slug, state)
+	files, err := verifyAcceptedArtifacts(root, slug, state, SummaryOptional(hctx))
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +316,7 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 		return nil, errors.New("Основной checkout принадлежит другому репозиторию.")
 	}
 
-	files, err := verifyAcceptedArtifacts(root, slug, state)
+	files, err := verifyAcceptedArtifacts(root, slug, state, SummaryOptional(hctx))
 	if err != nil {
 		return nil, err
 	}
@@ -596,14 +596,37 @@ func planWorkspace(ctx context.Context, hctx *core.Context, slug string, state *
 	return wsPlan, nil
 }
 
-func verifyAcceptedArtifacts(root, slug string, state *core.FlowState) (map[string]string, error) {
+// EffectiveCommitArtifacts reports whether feature artifacts should be committed
+// for the given context (single-repo or multi-repo workspace).
+func EffectiveCommitArtifacts(hctx *core.Context) bool {
+	if hctx == nil {
+		return true
+	}
+	g := hctx.Config.EffectiveGit()
+	isWS := hctx.Scope != nil && hctx.Scope.IsWorkspace()
+	return g.ShouldCommitArtifacts(g.FinishMode) || (isWS && g.CommitArtifacts == "local-only")
+}
+
+// SummaryOptional reports whether docs/features/<slug>/summary.md is optional
+// (only when finish_mode == "local-merge" and EffectiveCommitArtifacts is false).
+func SummaryOptional(hctx *core.Context) bool {
+	if hctx == nil {
+		return false
+	}
+	return hctx.Config.EffectiveGit().FinishMode == "local-merge" && !EffectiveCommitArtifacts(hctx)
+}
+
+func verifyAcceptedArtifacts(root, slug string, state *core.FlowState, summaryOptional bool) (map[string]string, error) {
 	folderRel := filepath.ToSlash(filepath.Join("docs", "features", slug))
 	files := make(map[string]string, 5)
 	for _, name := range []string{"analysis", "spec", "implementation", "review", "summary"} {
 		rel := folderRel + "/" + name + ".md"
 		full := filepath.Join(root, rel)
 		info, err := os.Lstat(full)
-		if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if name == "summary" && summaryOptional && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || info.IsDir() || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("Проверь %s.", rel)
 		}
 		data, err := os.ReadFile(full)
@@ -981,6 +1004,13 @@ func MergeWithOptions(ctx context.Context, hctx *core.Context, slug string, stat
 	result["default_branch"] = info["default_branch"]
 	result["merge_strategy"] = info["merge_strategy"]
 	result["commit_artifacts"] = info["commit_artifacts"]
+	if curFiles, ok := current["files"].(map[string]string); ok && len(curFiles) > 0 {
+		filesCopy := make(map[string]string, len(curFiles))
+		for k, v := range curFiles {
+			filesCopy[k] = v
+		}
+		result["files"] = filesCopy
+	}
 	return result, nil
 }
 
@@ -1039,6 +1069,9 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 	var untrackedArtifacts []string
 	if !commitArtifacts {
 		untrackedArtifacts = findUntrackedFeatureArtifacts(ctx, git, root, slug)
+		if err := verifyUntrackedArtifactHashes(root, untrackedArtifacts, state.Merged); err != nil {
+			return nil, err
+		}
 	}
 	if err := checkClean(ctx, git, root, excludeLiteralArgsFromList(untrackedArtifacts)...); err != nil {
 		return nil, err
@@ -1110,6 +1143,17 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 		mainBranch, _ := git.Run(ctx, mainPath, "branch", "--show-current")
 		removeRef = state.TargetBranch != "" || mainBranch != targetBranch
 	}
+	if removeRef {
+		// Detach HEAD before deleting the branch ref so an async worktree removal
+		// does not see a dangling HEAD and dirty index ("all files A").
+		if _, err := git.Run(ctx, root, "update-ref", "--no-deref", "HEAD", mergedSource); err != nil {
+			return nil, err
+		}
+		if err := core.VerifyAndDeleteMergedRefForRemote(ctx, git, mainPath, mergedBranch, targetBranch, remote, mergedSource, expectedCommit, mergeStrategy); err != nil {
+			_, _ = git.Run(ctx, root, "symbolic-ref", "HEAD", "refs/heads/"+mergedBranch)
+			return nil, err
+		}
+	}
 	var res map[string]any
 	if hctx.Runtime != nil {
 		res, err = hctx.Runtime.RemoveWorktree(ctx, root, wtInfo, canDeleteBranch && !removeRef)
@@ -1121,12 +1165,13 @@ func Cleanup(ctx context.Context, hctx *core.Context, slug string, state *core.F
 		res, err = hctx.Orca.JSON(ctx, root, args...)
 	}
 	if err != nil {
-		return nil, err
-	}
-	if removeRef {
-		if err := core.VerifyAndDeleteMergedRefForRemote(ctx, git, mainPath, mergedBranch, targetBranch, remote, mergedSource, expectedCommit, mergeStrategy); err != nil {
-			return nil, err
+		if removeRef {
+			if _, statErr := os.Stat(root); statErr == nil {
+				_, _ = git.Run(ctx, mainPath, "update-ref", "refs/heads/"+mergedBranch, mergedSource, "")
+				_, _ = git.Run(ctx, root, "symbolic-ref", "HEAD", "refs/heads/"+mergedBranch)
+			}
 		}
+		return nil, err
 	}
 	ev.Result = res
 	_ = hctx.Hooks.EmitAfterCleanup(ctx, hctx, ev)
@@ -1156,6 +1201,52 @@ func pathWithinRoot(root, target string) bool {
 	cleanTarget := filepath.Clean(target)
 	rel, err := filepath.Rel(cleanRoot, cleanTarget)
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func mergedArtifactFiles(merged map[string]any) (map[string]string, bool) {
+	if merged == nil {
+		return nil, false
+	}
+	raw, ok := merged["files"]
+	if !ok || raw == nil {
+		return nil, false
+	}
+	switch m := raw.(type) {
+	case map[string]string:
+		return m, true
+	case map[string]any:
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			if s, ok := v.(string); ok {
+				out[k] = s
+			}
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func verifyUntrackedArtifactHashes(root string, untrackedArtifacts []string, merged map[string]any) error {
+	expectedFiles, hasFiles := mergedArtifactFiles(merged)
+	if !hasFiles {
+		return nil
+	}
+	cleanRoot := filepath.Clean(root)
+	for _, rel := range untrackedArtifacts {
+		expectedDigest, ok := expectedFiles[rel]
+		if !ok {
+			return fmt.Errorf("Артефакт %s появился после подтверждения плана. Удали или перенеси его перед FLOW cleanup.", rel)
+		}
+		data, err := os.ReadFile(filepath.Join(cleanRoot, filepath.FromSlash(rel)))
+		if err != nil {
+			return fmt.Errorf("Не удалось проверить артефакт %s перед удалением: %w", rel, err)
+		}
+		if core.BytesDigest(data) != expectedDigest {
+			return fmt.Errorf("Артефакт %s изменился после подтверждения плана. Проверь его перед FLOW cleanup.", rel)
+		}
+	}
+	return nil
 }
 
 func findUntrackedFeatureArtifacts(ctx context.Context, git core.GitRunner, root, slug string) []string {

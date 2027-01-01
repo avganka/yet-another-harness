@@ -10,7 +10,7 @@
 - **Хуки и плагины:** проектные shell-хуки на любом языке в `.yah.json` и Go DI-плагины на `HookBus` ([подробнее](docs/plugins-and-hooks.md)).
 - **GitFlow и безопасность:** `FLOW sync`, `FLOW finish` (`local-merge` / `manual` / `pr`) и role-aware bash git-гардрейлы ([жизненный цикл](docs/lifecycle.md) · [GitFlow](docs/gitflow.md)).
 - **Защита правок и диагностика:** `EditGuard` сохраняет ручные правки между этапами, `FLOW dismiss` фиксирует принятые замечания ревью, `.worktreeinclude` переносит локальные файлы в worktree, а `yah dump` собирает диагностический `.tar.gz` архив с маскированием секретов (`core.Redact`).
-- **Анти-поддакивание и консилиум моделей:** постоянный протокол критического разбора (`critical-thinking.md` в `Orchestrator` и `Planner`, правило гипотез в `Researcher`) + независимый read-only консилиум `yah council` / `$council` с обезличенной подачей и параллельным запуском `claude`, `codex`, `agy`, `opencode` под разными линзами (`critic`, `minimalist`, `architect`).
+- **Анти-поддакивание и консилиум моделей:** постоянный протокол критического разбора (`critical-thinking.md` в `Orchestrator` и `Planner`, правило гипотез в `Researcher`) + независимый read-only консилиум `yah council` / `$council` с обезличенной подачей и параллельным запуском `claude`, `codex`, `antigravity` (CLI `agy`), `opencode` под разными линзами (`critic`, `minimalist`, `architect`).
 
 ## Установка и обновление
 
@@ -45,11 +45,11 @@ irm https://raw.githubusercontent.com/avganka/yet-another-harness/master/install
 ### 2. Настройка проекта и обновления
 
 ```bash
-# Установка и интерактивная настройка проекта (single/multi-repo, рантайм, модели, политики, git-хуки):
+# Установка и интерактивная настройка проекта (карточка автодетекта → 1 Enter или выборочная настройка):
 yah install [путь-к-проекту]
 
-# Неинтерактивная установка (для скриптов/CI — с --yes или флагами):
-yah install [путь-к-проекту] --yes [--git-flow release] [--with-hooks] [--workspace] [--no-commit]
+# Неинтерактивная установка (для скриптов/CI — с --yes, --dry-run, --with-hooks или вне TTY):
+yah install [путь-к-проекту] --yes [--with-hooks] [--workspace] [--no-commit] [--dry-run]
 
 # Обновить сам бинарник yah из GitHub Releases:
 yah update                  # или yah update --check / yah update --version v0.1.0
@@ -58,9 +58,9 @@ yah update                  # или yah update --check / yah update --version v
 yah sync [путь-к-проекту]   # автоопределяет multi-repo workspace и хуки
 ```
 
-Выберите `trunk`, `release`, `gitflow` или `env` в мастере либо через `--git-flow`. Проверить [схему веток](docs/gitflow.md) можно командой `yah info git`.
+Схему веток (`trunk`, `release`, `gitflow` или `env`) можно выбрать в интерактивном `yah install` / `yah sync` или задать в `.yah.json` (`git.branches`). Проверить [схему веток](docs/gitflow.md) можно командой `yah info git`.
 
-В исходниках YAH и проектах с `"embedded_docs": true` инструкции доступны из бинарника через `yah doc orchestrator`, `yah doc roles` и `yah doc planner`. Установка и синхронизация пропускают копирование шаблонов.
+В исходниках YAH (режим self-host) инструкции доступны из бинарника через `yah doc orchestrator`, `yah doc roles` и `yah doc planner`. Установка и синхронизация пропускают копирование шаблонов.
 
 В остальных проектах установщик и `yah sync` добавляют/обновляют `.agents/skills/` и `.md`-инструкции в `docs/agent-workflow/`, сохраняя существующий `AGENTS.md`, и автоматически коммитят только управляемые файлы харнесса (`--no-commit` отключает автокоммит).
 
@@ -76,7 +76,7 @@ yah migrate
 
 ### Оркестратор на основной ветке (`main`)
 
-При обычном диалоге в `main` без указания роли включается режим **Оркестратора** ([AGENTS.md](internal/templates/files/AGENTS.md), [role-orchestrator.md](internal/templates/files/docs/agent-workflow/role-orchestrator.md)): агент ведёт быстрые обсуждения и читает код без правок в `main`, определяет подходящие доменные паки (`--pack`), а перед запуском задачи открывает одно окно выбора режима (`Planner`, `Planner --quick`, `Researcher`). Глубокие исследования и спайки выносятся в `Researcher`, который всегда фиксирует проверенный отчёт в `docs/research/<slug>.md`.
+При обычном диалоге в `main` без указания роли включается режим **Оркестратора** ([AGENTS.md](internal/templates/files/AGENTS.md), [role-orchestrator.md](internal/templates/files/docs/agent-workflow/role-orchestrator.md)): агент ведёт быстрые обсуждения и читает код без правок в `main`, определяет подходящие доменные паки (`--pack`), а перед запуском задачи открывает одно окно выбора режима (`Planner`, `Planner --quick`, `Researcher`). Глубокие исследования и спайки выносятся в `Researcher`, который всегда фиксирует проверенный отчёт в `.yah/research/<slug>.md`.
 
 ### Жизненный цикл одной фичи
 
@@ -101,9 +101,9 @@ yah workspace <subcommand>               # Управление multi-repo works
 yah gates install-hooks | check | slop   # Git-гардрейлы, гейты и детектор AI-slop
 yah ext list|actions|schema|call|doctor|secrets
                                          # Внешние коннекторы (HTTP / exec / MCP) и их секреты
-yah info [runtime|models|config|git]     # Окружение, активный рантайм, модели, схема .yah.json и граф веток
+yah info [runtime|models|config|git]     # Окружение, рантайм, модели, выборочное чтение/схема .yah.json и граф веток
 yah doc <name>                           # Чтение встроенных инструкций (orchestrator, roles, critical-thinking)
-yah council [флаги]                      # Независимый read-only консилиум моделей (claude, codex, agy, opencode)
+yah council [флаги]                      # Независимый read-only консилиум моделей (claude, codex, antigravity/agy, opencode)
 yah usage [<slug>] [--all]               # Статистика токенов и cache hit
 yah dump <slug> [--with-artifacts]       # Диагностический .tar.gz архив (с маскированием секретов)
 
@@ -132,7 +132,7 @@ yah worktree <repo> <slug> [флаги]       # Создание/поиск work
 
 ## Разработка
 
-План дальнейших улучшений — в [ROADMAP.md](ROADMAP.md). Запуск всех тестов с детектором гонок:
+Запуск всех тестов с детектором гонок:
 
 ```bash
 go vet ./...

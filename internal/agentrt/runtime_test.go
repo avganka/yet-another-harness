@@ -122,7 +122,7 @@ func TestOpenCodeCodexClaudeDispatchAndSessionResume(t *testing.T) {
 	}
 
 	cfg := core.DefaultGateConfig()
-	cfg.RuntimeModels = map[string]string{"builder": "opencode-go/glm-5.4"}
+	cfg.RuntimeModels = map[string]core.RuntimeModelConfig{"builder": {Model: "opencode-go/glm-5.4", Effort: "high"}}
 	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, cfg)
 	hctx.Runtime = oc
 
@@ -142,7 +142,7 @@ func TestOpenCodeCodexClaudeDispatchAndSessionResume(t *testing.T) {
 		t.Fatalf("unexpected res1: %+v", res1)
 	}
 	joined1 := strings.Join(calls[0], " ")
-	if !strings.Contains(joined1, "--auto") || !strings.Contains(joined1, "--model opencode-go/glm-5.4") || strings.Contains(joined1, "--session") {
+	if !strings.Contains(joined1, "--auto") || !strings.Contains(joined1, "--model opencode-go/glm-5.4#high") || strings.Contains(joined1, "--session") {
 		t.Fatalf("unexpected opencode args 1: %s", joined1)
 	}
 
@@ -200,6 +200,12 @@ func TestOpenCodeCodexClaudeDispatchAndSessionResume(t *testing.T) {
 	if cxStdins[0] != "REVIEW PROMPT" || !strings.Contains(strings.Join(cxArgs[1], " "), "exec resume --json cx-thread-9 -") {
 		t.Fatalf("unexpected codex invocation: args=%v", cxArgs)
 	}
+	for i, args := range cxArgs {
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "-c project_doc_max_bytes=0") {
+			t.Fatalf("codex call %d missing -c project_doc_max_bytes=0: %v", i, args)
+		}
+	}
 
 	// 3. Claude Code CLI adapter check (--permission-mode acceptEdits + --resume).
 	cl := agentrt.NewClaudeRuntime(git)
@@ -241,7 +247,9 @@ func TestFullFlowEndToEndWithoutOrcaUsingManualRuntime(t *testing.T) {
 
 	var out bytes.Buffer
 	// Notice OrcaClient is explicitly nil — proving ZERO Orca calls anywhere!
-	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, core.DefaultGateConfig())
+	cfg := core.DefaultGateConfig()
+	cfg.RoleModels = map[string][]core.RoleModelConfig{"reviewer": {{Agent: "claude", Model: "sonnet"}}}
+	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, cfg)
 	hctx.Orca = nil
 	hctx.Runtime = rt
 	hctx.Stdout = &out
@@ -350,7 +358,9 @@ func TestHeadlessRuntimeNestedFlowDoneDoesNotDeadlock(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, core.DefaultGateConfig())
+	cfg := core.DefaultGateConfig()
+	cfg.RoleModels = map[string][]core.RoleModelConfig{"reviewer": {{Agent: "claude", Model: "sonnet"}}}
+	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, cfg)
 	hctx.Orca = nil
 	hctx.Runtime = oc
 	hctx.Stdout = &out
@@ -412,5 +422,339 @@ func TestFetchedTicketBranch(t *testing.T) {
 	local, _ := git.Run(ctx, clone, "rev-parse", "HEAD")
 	if wt.Branch != "fix/APP-7-export" || wt.Head != tip || local != base || tip == base {
 		t.Fatalf("%+v %s", wt, local)
+	}
+}
+
+func TestCodexRuntimeDispatchRoleSandboxFlags(t *testing.T) {
+	base := t.TempDir()
+	_, _, git := initTestRepo(t, filepath.Join(base, "codex-repo"))
+	ctx := context.Background()
+	rt := agentrt.NewManualRuntime(git)
+	wt, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{Repository: base + "/codex-repo", Slug: "cx-flags"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := core.DefaultGateConfig()
+	cfg.RoleModels = map[string][]core.RoleModelConfig{"reviewer": {{Agent: "claude", Model: "sonnet"}}}
+	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, cfg)
+
+	var calls [][]string
+	cx := agentrt.NewCodexRuntime(git)
+	cx.Exec = func(_ context.Context, _ string, _ string, args []string, _ string) (string, string, error) {
+		calls = append(calls, args)
+		return `{"thread_id":"t-1"}` + "\n", "", nil
+	}
+
+	// Default: both builder and reviewer get -s workspace-write, never --full-auto or -s read-only.
+	for _, role := range []string{"builder", "reviewer"} {
+		if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+			Role: role, Slug: "cx-flags", Worktree: wt, Dispatched: true, Fresh: true,
+		}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+			t.Fatalf("dispatch %s: %v", role, err)
+		}
+	}
+	for i, role := range []string{"builder", "reviewer"} {
+		joined := strings.Join(calls[i], " ")
+		if strings.Contains(joined, "--full-auto") || strings.Contains(joined, "-s read-only") {
+			t.Fatalf("role %s must not use --full-auto or -s read-only: %v", role, calls[i])
+		}
+		if !strings.Contains(joined, "-s workspace-write") {
+			t.Fatalf("role %s must use -s workspace-write: %v", role, calls[i])
+		}
+	}
+
+	// YAH_CODEX_SANDBOX override.
+	t.Setenv("YAH_CODEX_SANDBOX", "danger-full-access")
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "cx-flags", Worktree: wt, Dispatched: true, Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(calls[2], " "), "-s danger-full-access") {
+		t.Fatalf("expected YAH_CODEX_SANDBOX override, got %v", calls[2])
+	}
+
+	// YAH_CODEX_FULL_AUTO=0 disables -s flag.
+	t.Setenv("YAH_CODEX_FULL_AUTO", "0")
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "cx-flags", Worktree: wt, Dispatched: true, Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(calls[3], " "), " -s ") {
+		t.Fatalf("expected no -s flag when YAH_CODEX_FULL_AUTO=0, got %v", calls[3])
+	}
+}
+
+type fakeOrcaClient struct {
+	handler func(args []string) (map[string]any, error)
+}
+
+func (f *fakeOrcaClient) Executable() (string, error) { return "/fake/orca", nil }
+func (f *fakeOrcaClient) JSON(_ context.Context, _ string, args ...string) (map[string]any, error) {
+	return f.handler(args)
+}
+
+func TestVersionedPromptArtifactsAcrossRuntimes(t *testing.T) {
+	base := t.TempDir()
+	mainDir, _, git := initTestRepo(t, filepath.Join(base, "repo"))
+	ctx := context.Background()
+
+	man := agentrt.NewManualRuntime(git)
+	wt, err := man.PrepareWorktree(ctx, core.WorktreeRequest{Repository: mainDir, Slug: "ver-prompts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitDir, err := git.Run(ctx, wt.Path, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := core.DefaultGateConfig()
+	cfg.RoleModels = map[string][]core.RoleModelConfig{"reviewer": {{Agent: "claude", Model: "sonnet"}}}
+	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, cfg)
+
+	// 1. ManualRuntime saves r1 then r2 without overwriting r1.
+	res1, err := man.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "ver-prompts", Worktree: wt,
+	}, func(bool) (string, error) { return "MANUAL ROUND 1", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2, err := man.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "ver-prompts", Worktree: wt,
+	}, func(bool) (string, error) {
+		// r1 must already exist on disk when r2 prompt is built.
+		if _, statErr := os.Stat(filepath.Join(gitDir, "yah-ver-prompts-builder-r1-prompt.md")); statErr != nil {
+			t.Fatalf("expected r1 prompt to exist before r2: %v", statErr)
+		}
+		return "MANUAL ROUND 2", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(res1.PromptFile) != "yah-ver-prompts-builder-r1-prompt.md" {
+		t.Fatalf("expected r1 prompt file, got %q", res1.PromptFile)
+	}
+	if filepath.Base(res2.PromptFile) != "yah-ver-prompts-builder-r2-prompt.md" {
+		t.Fatalf("expected r2 prompt file, got %q", res2.PromptFile)
+	}
+	b1, _ := os.ReadFile(res1.PromptFile)
+	b2, _ := os.ReadFile(res2.PromptFile)
+	if string(b1) != "MANUAL ROUND 1" || string(b2) != "MANUAL ROUND 2" {
+		t.Fatalf("prompt contents mismatch: r1=%q r2=%q", string(b1), string(b2))
+	}
+
+	// 2. OpenCodeRuntime continues numbering to r3.
+	oc := agentrt.NewOpenCodeRuntime(git)
+	oc.Exec = func(_ context.Context, _ string, _ string, _ []string, _ string) (string, string, error) {
+		return `{"type":"step","sessionID":"oc-1"}` + "\n", "", nil
+	}
+	res3, err := oc.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "ver-prompts", Worktree: wt, Dispatched: true,
+	}, func(bool) (string, error) { return "OPENCODE ROUND 3", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(res3.PromptFile) != "yah-ver-prompts-builder-r3-prompt.md" {
+		t.Fatalf("expected r3 prompt file, got %q", res3.PromptFile)
+	}
+
+	// 3. OrcaRuntime saves r1 (launch) and r2 (reuse) for reviewer without overwriting.
+	var launched bool
+	orca := agentrt.NewOrcaRuntime(git, &fakeOrcaClient{
+		handler: func(args []string) (map[string]any, error) {
+			switch {
+			case len(args) >= 2 && args[0] == "agent" && args[1] == "list":
+				if !launched {
+					return map[string]any{"agents": []any{}}, nil
+				}
+				return map[string]any{"agents": []any{
+					map[string]any{
+						"kind":          "chat",
+						"orcaSessionId": "orca-sess-1",
+						"title":         "Reviewer · ver-prompts",
+						"agent":         "claude",
+						"model":         "sonnet",
+					},
+				}}, nil
+			case len(args) >= 2 && args[0] == "host" && args[1] == "status":
+				return map[string]any{"agents": []any{map[string]any{"name": "claude", "installed": true}}}, nil
+			case len(args) >= 2 && args[0] == "agent" && args[1] == "launch":
+				launched = true
+				return map[string]any{
+					"outcome": map[string]any{
+						"kind":      "structured",
+						"sessionId": "orca-sess-1",
+					},
+				}, nil
+			case len(args) >= 2 && args[0] == "agent" && args[1] == "send":
+				return map[string]any{"ok": true}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	orcaRes1, err := orca.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "reviewer", Slug: "ver-prompts", Worktree: wt, Title: "Reviewer · ver-prompts",
+	}, func(bool) (string, error) { return "ORCA ROUND 1", nil })
+	if err != nil {
+		t.Fatalf("orca launch: %v", err)
+	}
+	if filepath.Base(orcaRes1.PromptFile) != "yah-ver-prompts-reviewer-r1-prompt.md" {
+		t.Fatalf("expected orca r1 prompt file, got %q", orcaRes1.PromptFile)
+	}
+	orcaRes2, err := orca.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "reviewer", Slug: "ver-prompts", Worktree: wt, Title: "Reviewer · ver-prompts",
+	}, func(bool) (string, error) { return "ORCA ROUND 2", nil })
+	if err != nil {
+		t.Fatalf("orca send: %v", err)
+	}
+	if filepath.Base(orcaRes2.PromptFile) != "yah-ver-prompts-reviewer-r2-prompt.md" {
+		t.Fatalf("expected orca r2 prompt file, got %q", orcaRes2.PromptFile)
+	}
+	ob1, _ := os.ReadFile(orcaRes1.PromptFile)
+	ob2, _ := os.ReadFile(orcaRes2.PromptFile)
+	if string(ob1) != "ORCA ROUND 1" || string(ob2) != "ORCA ROUND 2" {
+		t.Fatalf("orca prompt contents mismatch: r1=%q r2=%q", string(ob1), string(ob2))
+	}
+}
+
+func TestRuntimeEffortPropagationAndEnvOverride(t *testing.T) {
+	ctx := context.Background()
+	mainDir, _, git := initTestRepo(t, filepath.Join(t.TempDir(), "repo"))
+	wt := core.WorktreeInfo{Path: mainDir}
+
+	cfg := core.DefaultGateConfig()
+	cfg.RuntimeModels = map[string]core.RuntimeModelConfig{
+		"builder": {Model: "gpt-6.3-astra", Effort: "high"},
+		"planner": {Model: "claude-opus", Effort: "xhigh"},
+	}
+
+	// CodexRuntime passes --model and --effort in exec & exec resume.
+	var codexCalls [][]string
+	cx := agentrt.NewCodexRuntime(git)
+	cx.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		codexCalls = append(codexCalls, append([]string(nil), args...))
+		return `{"thread_id":"cx-1"}` + "\n", "", nil
+	}
+	hctx := core.NewContext(mainDir, git, nil, core.NewSingleRepoScope(mainDir, "main"), nil, cfg)
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "effort-test", Worktree: wt, Title: "Builder",
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("codex exec: %v", err)
+	}
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "effort-test", Worktree: wt, Title: "Builder",
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("codex resume: %v", err)
+	}
+	for i, call := range codexCalls {
+		joined := strings.Join(call, " ")
+		if !strings.Contains(joined, "--model gpt-6.3-astra") || !strings.Contains(joined, "--effort high") {
+			t.Fatalf("codex call %d missing --model/--effort: %s", i, joined)
+		}
+	}
+
+	// ClaudeRuntime passes --model and --effort in -p.
+	var claudeArgs []string
+	cl := agentrt.NewClaudeRuntime(git)
+	cl.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		claudeArgs = append([]string(nil), args...)
+		return `{"session_id":"cl-1","result":"ok"}`, "", nil
+	}
+	if _, err := cl.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "planner", Slug: "effort-test", Worktree: wt, Title: "Planner",
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("claude -p: %v", err)
+	}
+	if joined := strings.Join(claudeArgs, " "); !strings.Contains(joined, "--model claude-opus") || !strings.Contains(joined, "--effort xhigh") {
+		t.Fatalf("claude -p missing --model/--effort: %s", joined)
+	}
+
+	// Env override must NOT leak effort from .yah.json.
+	t.Setenv("YAH_CODEX_MODEL", "gpt-5-mini")
+	codexCalls = nil
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "effort-test", Worktree: wt, Title: "Builder", Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("codex env override: %v", err)
+	}
+	if joined := strings.Join(codexCalls[0], " "); !strings.Contains(joined, "--model gpt-5-mini") || strings.Contains(joined, "--effort") {
+		t.Fatalf("env override leaked effort from .yah.json: %s", joined)
+	}
+}
+
+func TestPlannerQuickRouting(t *testing.T) {
+	ctx := t.Context()
+	mainDir, _, git := initTestRepo(t, filepath.Join(t.TempDir(), "repo"))
+	wt := core.WorktreeInfo{Path: mainDir}
+
+	cfg := core.DefaultGateConfig()
+	cfg.RuntimeModels = map[string]core.RuntimeModelConfig{
+		"planner":       {Model: "claude-opus", Effort: "xhigh"},
+		"planner_quick": {Model: "claude-sonnet", Effort: "medium"},
+	}
+
+	// OpenCodeRuntime uses planner_quick when Quick=true and planner when Quick=false.
+	var ocArgs [][]string
+	oc := agentrt.NewOpenCodeRuntime(git)
+	oc.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		ocArgs = append(ocArgs, append([]string(nil), args...))
+		return `{"sessionID":"oc-1"}`, "", nil
+	}
+	hctx := core.NewContext(mainDir, git, nil, core.NewSingleRepoScope(mainDir, "main"), nil, cfg)
+	if _, err := oc.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "planner", Slug: "q-test", Worktree: wt, Title: "Planner", Quick: true, Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("opencode quick: %v", err)
+	}
+	if _, err := oc.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "planner", Slug: "q-test", Worktree: wt, Title: "Planner", Quick: false, Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("opencode normal: %v", err)
+	}
+	if joined := strings.Join(ocArgs[0], " "); !strings.Contains(joined, "--model claude-sonnet#medium") {
+		t.Fatalf("opencode quick expected claude-sonnet#medium, got %s", joined)
+	}
+	if joined := strings.Join(ocArgs[1], " "); !strings.Contains(joined, "--model claude-opus#xhigh") {
+		t.Fatalf("opencode normal expected claude-opus#xhigh, got %s", joined)
+	}
+
+	// CodexRuntime and ClaudeRuntime fall back to planner when planner_quick is absent.
+	cfgNoQuick := core.DefaultGateConfig()
+	cfgNoQuick.RuntimeModels = map[string]core.RuntimeModelConfig{
+		"planner": {Model: "gpt-5", Effort: "high"},
+	}
+	hctxNoQuick := core.NewContext(mainDir, git, nil, core.NewSingleRepoScope(mainDir, "main"), nil, cfgNoQuick)
+	var codexArgs []string
+	cx := agentrt.NewCodexRuntime(git)
+	cx.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		codexArgs = append([]string(nil), args...)
+		return `{"thread_id":"cx-q"}` + "\n", "", nil
+	}
+	if _, err := cx.DispatchRole(ctx, hctxNoQuick, core.DispatchRequest{
+		Role: "planner", Slug: "q-test", Worktree: wt, Title: "Planner", Quick: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("codex quick fallback: %v", err)
+	}
+	if joined := strings.Join(codexArgs, " "); !strings.Contains(joined, "--model gpt-5") || !strings.Contains(joined, "--effort high") {
+		t.Fatalf("codex quick fallback expected gpt-5/high, got %s", joined)
+	}
+
+	// Env var takes precedence over planner_quick.
+	t.Setenv("YAH_CLAUDE_MODEL", "claude-haiku")
+	var claudeArgs []string
+	cl := agentrt.NewClaudeRuntime(git)
+	cl.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		claudeArgs = append([]string(nil), args...)
+		return `{"session_id":"cl-q","result":"ok"}`, "", nil
+	}
+	if _, err := cl.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "planner", Slug: "q-test", Worktree: wt, Title: "Planner", Quick: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("claude env override: %v", err)
+	}
+	if joined := strings.Join(claudeArgs, " "); !strings.Contains(joined, "--model claude-haiku") {
+		t.Fatalf("claude env override expected claude-haiku, got %s", joined)
 	}
 }

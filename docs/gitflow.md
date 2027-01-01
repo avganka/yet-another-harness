@@ -6,16 +6,16 @@
 
 ## Выбор схемы
 
-В интерактивном `yah install` включите настройку GitFlow и выберите схему. Для скриптов есть те же четыре пресета. В примерах основная ветка называется `master`. Установщик учитывает реальное имя ветки.
+В интерактивном `yah install` (через `2. Настроить опции` → `Схема веток (GitFlow)`) или в `yah sync` выберите одну из четырёх схем. В примерах основная ветка называется `master`. Установщик учитывает реальное имя ветки.
 
-| Команда | Куда попадает задача | Как выпускают изменения |
+| Пресет | Куда попадает задача | Как выпускают изменения |
 | --- | --- | --- |
-| `yah install --git-flow trunk` | `feature/x → master` | Trunk-based, достаточно `default_branch` |
-| `yah install --git-flow release` | `feature/x → release/v0.3.0` | Релиз ответвляют от `master` и сливают обратно |
-| `yah install --git-flow gitflow` | `feature/x → develop` | Релиз от `develop` сливают в `master` и `develop` |
-| `yah install --git-flow env` | `feature/x → dev` | Изменения продвигают по цепочке `dev → stage → master` |
+| `trunk` | `feature/x → master` | Trunk-based, достаточно `default_branch` |
+| `release` | `feature/x → release/v0.3.0` | Релиз ответвляют от `master` и сливают обратно |
+| `gitflow` | `feature/x → develop` | Релиз от `develop` сливают в `master` и `develop` |
+| `env` | `feature/x → dev` | Изменения продвигают по цепочке `dev → stage → master` |
 
-Явный пресет заменяет старую схему и `branch_template`, сохраняя остальные политики. Перед применением можно добавить `--dry-run`. Без флага неинтерактивная установка не меняет настройки Git. Мастер поддерживает тикеты вида `APP-42` и подставляет `{ticket}-{slug}` в шаблоны задач. Команда `yah migrate` предлагает подходящий пресет по найденным веткам.
+Выбор схемы заменяет старую конфигурацию `branches` и `branch_template`, сохраняя остальные политики. Неинтерактивная установка (`yah install --yes`) не меняет настройки Git. Мастер поддерживает тикеты вида `APP-42` и подставляет `{ticket}-{slug}` в шаблоны задач. Команда `yah migrate` предлагает подходящий пресет по найденным веткам.
 
 ## Пример с релизной веткой
 
@@ -62,6 +62,7 @@ yah worktree . urgent --type hotfix
     "protected_branches": ["release/*"],
     "remote": "origin",
     "fetch_before_branch": true,
+    "warn_base_overlap": true,
     "branch_template": "feature/{ticket}-{slug}",
     "branch_pattern": "^(feature|fix)/{ticket}-[a-z0-9-]+$",
     "ticket_pattern": "[A-Z]+-[0-9]+",
@@ -118,4 +119,4 @@ yah worktree . csv-export --ticket APP-42
 
 **Единым источником правды для `default_branch` и остальных правил GitFlow всегда является `.yah.json` (`git.default_branch`)** — и в single-repo, и в multi-repo. В multi-repo сервис наследует `git.default_branch` и общую секцию `git` из корневого `.yah.json` и может переопределить `default_branch`, шаблон ветки, проверки, `remote` и параметры PR в своём `<service>/.yah.json`. Поле `default_branch` в `workspace.json` (если осталось со старых версий) используется только как фолбэк при отсутствии `git.default_branch` в `.yah.json`; приоритет: `workspace.local.json` → `<service>/.yah.json` → `workspace.json` (сервис) → корневой `.yah.json` → `workspace.json` (корень) → `"main"`. Стратегия `sync` и режим завершения (`finish_mode`) остаются общими — см. [lifecycle.md](lifecycle.md).
 
-Полную схему `.yah.json`, значения по умолчанию и допустимые enum-значения можно вывести командой `yah info config`.
+Полную схему `.yah.json`, значения по умолчанию и допустимые enum-значения можно вывести командой `yah info config` (или компактно по секции/полю: `yah info config --schema git`, а текущие эффективные значения — `yah info config git.sync_strategy`). Формат `.yah.json` на диске остаётся JSON (выборочное чтение через CLI устраняет избыточный контекст без потери совместимости и без внешних зависимостей).

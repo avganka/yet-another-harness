@@ -261,7 +261,7 @@ func detectGitPolicy(root string, isWS bool, servicePaths []string, connectors [
 	}
 	if preset != "" {
 		g.RecommendedPreset = preset
-		addSig("Рекомендуемая схема веток — yah install --git-flow " + preset)
+		addSig("Рекомендуемая схема веток: " + preset + " (настраивается в интерактивном `yah install` / `yah sync` или через `git.branches` в .yah.json)")
 	} else {
 		g.RecommendedPreset = "trunk"
 	}

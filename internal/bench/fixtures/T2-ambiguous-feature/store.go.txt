@@ -1,0 +1,6 @@
+package config
+
+// Store holds application settings.
+type Store struct {
+	Values map[string]string
+}

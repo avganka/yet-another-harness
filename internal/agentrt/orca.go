@@ -166,16 +166,18 @@ func (r *OrcaRuntime) DispatchRole(
 
 	var archivedID, fallbackFrom string
 	var candidates []role.ModelCandidate
+	modelKey := role.ModelKey(req.Role, req.Quick)
 
 	if chat != nil {
-		curAgent, _ := chat["agent"].(string)
+		rawAgent, _ := chat["agent"].(string)
+		curAgent := core.NormalizeAgentID(rawAgent)
 		curModel := role.ResolveChatModel(chat, sessions, req.Role)
 		agentMissing := installed != nil && !installed[curAgent]
 		unavailable, peak, _ := role.QuotaUsage(curAgent, curModel, limits, nowMs)
 		exhausted := agentMissing || unavailable || peak >= role.QuotaLimitPercent
 
 		if req.Fresh && !req.Reuse && !req.Fallback && !exhausted {
-			candidates, err = role.SelectCandidates(req.Role, installed, limits, nil, nil, nowMs, hctx.Config)
+			candidates, err = role.SelectCandidates(modelKey, installed, limits, nil, nil, nowMs, hctx.Config)
 			if err != nil {
 				return core.DispatchResult{}, err
 			}
@@ -194,6 +196,7 @@ func (r *OrcaRuntime) DispatchRole(
 					if a, ok := item.(map[string]any); ok {
 						if t, _ := a["title"].(string); strings.HasPrefix(t, prefix) {
 							ag, _ := a["agent"].(string)
+							ag = core.NormalizeAgentID(ag)
 							tried[role.ModelPair{Agent: ag, Model: role.ResolveChatModel(a, sessions, req.Role)}] = true
 						}
 					}
@@ -203,7 +206,7 @@ func (r *OrcaRuntime) DispatchRole(
 			if curModel != "" {
 				exclude[role.ModelPair{Agent: curAgent, Model: curModel}] = true
 			}
-			candidates, err = role.SelectCandidates(req.Role, installed, limits, exclude, tried, nowMs, hctx.Config)
+			candidates, err = role.SelectCandidates(modelKey, installed, limits, exclude, tried, nowMs, hctx.Config)
 			if err != nil {
 				return core.DispatchResult{}, err
 			}
@@ -220,7 +223,7 @@ func (r *OrcaRuntime) DispatchRole(
 			chat = nil
 		}
 	} else {
-		candidates, err = role.SelectCandidates(req.Role, installed, limits, nil, nil, nowMs, hctx.Config)
+		candidates, err = role.SelectCandidates(modelKey, installed, limits, nil, nil, nowMs, hctx.Config)
 		if err != nil {
 			return core.DispatchResult{}, err
 		}
@@ -231,6 +234,7 @@ func (r *OrcaRuntime) DispatchRole(
 	if err != nil {
 		return core.DispatchResult{}, err
 	}
+	promptFile, _ := writePromptArtifact(ctx, r.Git, wtRoot, req.Slug, req.Role, prompt)
 
 	if reuseChat {
 		sid, _ := chat["orcaSessionId"].(string)
@@ -242,6 +246,7 @@ func (r *OrcaRuntime) DispatchRole(
 			Reused:         true,
 			RequestedModel: nil,
 			Delivery:       "sent",
+			PromptFile:     promptFile,
 		}, nil
 	}
 
@@ -252,6 +257,7 @@ func (r *OrcaRuntime) DispatchRole(
 	result.ArchivedID = archivedID
 	result.FallbackFrom = fallbackFrom
 	result.FreshContext = archivedID != "" && fallbackFrom == "" && req.Fresh
+	result.PromptFile = promptFile
 	return result, nil
 }
 

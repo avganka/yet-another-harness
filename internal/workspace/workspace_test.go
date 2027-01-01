@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -94,7 +95,7 @@ func TestWorkspaceRegisterSyncWorktreesScopeAndUnregister(t *testing.T) {
 	if _, _, created, err := InitWorkspaceFile(wsDir, false); err != nil || !created {
 		t.Fatalf("InitWorkspaceFile: created=%v err=%v", created, err)
 	}
-	if added, err := EnsureGitignore(wsDir); err != nil || len(added) != 2 {
+	if added, err := EnsureGitignore(wsDir); err != nil || len(added) != 3 {
 		t.Fatalf("EnsureGitignore: added=%v err=%v", added, err)
 	}
 
@@ -334,6 +335,8 @@ func TestMigrateSingleRepoToWorkspace(t *testing.T) {
 		"docs/agent-workflow/role-builder.md": managedContent,
 		"docs/agent-workflow/custom-local.md": "custom user note\n",
 		"docs/features/feat-1/spec.md":        "# Spec\n",
+		".yah/research/topic-1.md":           "# Topic 1\n",
+		".yah/slop.json":                     `{"rules":[]}` + "\n",
 		"ARCHITECTURE.md":                     "# Billing\nHandles invoices\n",
 		".agents/skills/billing-cli/SKILL.md": "# Custom skill\n",
 	})
@@ -363,6 +366,15 @@ func TestMigrateSingleRepoToWorkspace(t *testing.T) {
 	if isFile(filepath.Join(srcDir, "docs/features/feat-1/spec.md")) {
 		t.Fatalf("feature artifact should be removed from source when keep_artifacts=false")
 	}
+	if !isFile(filepath.Join(wsDir, ".yah/research/topic-1.md")) {
+		t.Fatalf(".yah/research artifact should be moved to workspace")
+	}
+	if isFile(filepath.Join(srcDir, ".yah/research/topic-1.md")) {
+		t.Fatalf(".yah/research artifact should be removed from source when keep_artifacts=false")
+	}
+	if !isFile(filepath.Join(srcDir, ".yah/slop.json")) {
+		t.Fatalf(".yah/slop.json must remain untouched in source")
+	}
 	if skills := ListServiceSkills(wsDir, "billing"); len(skills) != 1 || skills[0] != "billing--billing-cli" {
 		t.Fatalf("expected custom skill synced, got %v", skills)
 	}
@@ -370,7 +382,7 @@ func TestMigrateSingleRepoToWorkspace(t *testing.T) {
 
 func TestListCustomSkillsExcludesCoreSkillsIncludingMigrate(t *testing.T) {
 	dir := t.TempDir()
-	for _, skill := range []string{"builder", "planner", "project-init", "migrate", "custom-api"} {
+	for _, skill := range []string{"builder", "planner", "project-init", "migrate", "backend-safety", "council", "custom-api"} {
 		p := filepath.Join(dir, ".agents", "skills", skill, "SKILL.md")
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -382,6 +394,50 @@ func TestListCustomSkillsExcludesCoreSkillsIncludingMigrate(t *testing.T) {
 	got := ListCustomSkills(dir)
 	if len(got) != 1 || got[0] != "custom-api" {
 		t.Fatalf("expected only custom-api, got %v", got)
+	}
+}
+
+func TestBackendSafetyRecommendationInAddRepoAndServicesDoc(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+	base := t.TempDir()
+	ws := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{"README.md": "ws\n"})
+	if _, _, _, err := InitWorkspaceFile(ws, false); err != nil {
+		t.Fatal(err)
+	}
+
+	apiDir := createGitRepo(t, filepath.Join(base, "api"), "main", map[string]string{
+		"go.mod": "module example.com/api\nrequire github.com/gin-gonic/gin v1.10.0\n",
+	})
+	fullDir := createGitRepo(t, filepath.Join(base, "fullstack"), "main", map[string]string{
+		"package.json": `{"dependencies":{"react":"^19.0.0","express":"^4.21.0"}}`,
+	})
+
+	apiReg, err := AddRepo(ctx, git, ws, apiDir, AddRepoOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiRec, _ := apiReg["recommended_skills"].([]string)
+	if !reflect.DeepEqual(apiRec, []string{"backend-safety"}) {
+		t.Fatalf("api recommended_skills = %v, want [backend-safety]", apiRec)
+	}
+
+	fullReg, err := AddRepo(ctx, git, ws, fullDir, AddRepoOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullRec, _ := fullReg["recommended_skills"].([]string)
+	if !reflect.DeepEqual(fullRec, []string{"ui-design", "de-slop", "backend-safety"}) {
+		t.Fatalf("fullstack recommended_skills = %v, want [ui-design de-slop backend-safety]", fullRec)
+	}
+
+	docBytes, err := os.ReadFile(filepath.Join(ws, ServicesDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(docBytes)
+	if !strings.Contains(doc, "`$backend-safety`") {
+		t.Fatalf("expected $backend-safety in %s:\n%s", ServicesDoc, doc)
 	}
 }
 
@@ -429,5 +485,90 @@ func TestServiceTaskTargets(t *testing.T) {
 	badTarget := core.TaskSelection{WorkType: "feature", RepoTargets: map[string]string{"web": "main"}}
 	if err := ResolveSelection(ctx, git, ws, rootCfg.EffectiveGit(), &badTarget); err == nil {
 		t.Fatal("expected mismatched --target web=main for into=release to fail")
+	}
+}
+
+func TestAuditWorkspaceNestedInstructions(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+	base := t.TempDir()
+	ws := createGitRepo(t, filepath.Join(base, "ws"), "main", map[string]string{
+		"README.md": "workspace\n",
+	})
+	if _, _, _, err := InitWorkspaceFile(ws, false); err != nil {
+		t.Fatal(err)
+	}
+
+	apiAgents := "<!-- yah:start -->\n# Orchestrator\n<!-- yah:end -->\n"
+	apiDir := createGitRepo(t, filepath.Join(base, "api"), "main", map[string]string{
+		"AGENTS.md": apiAgents,
+	})
+
+	webClaude := "# Web UI Standards\nUse strict TypeScript.\n"
+	webDir := createGitRepo(t, filepath.Join(base, "web"), "main", map[string]string{
+		"CLAUDE.md": webClaude,
+	})
+
+	if _, err := AddRepo(ctx, git, ws, apiDir, AddRepoOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddRepo(ctx, git, ws, webDir, AddRepoOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-service workspace subdir with orchestrator conflict, plus ignored service dirs.
+	toolsDir := filepath.Join(ws, "tools", "helper")
+	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolsDir, "GEMINI.md"), []byte("Follow role-orchestrator.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, ignored := range []string{"docs/sub", "node_modules/pkg", ".hidden/sub"} {
+		p := filepath.Join(ws, filepath.FromSlash(ignored))
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "AGENTS.md"), []byte("yah doc orchestrator\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	syncRes, err := SyncWorkspace(ctx, git, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(ctx, git, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := LoadOrBuildIndex(ctx, git, ws, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx.Version != 3 {
+		t.Fatalf("expected indexVersion=3, got %d", idx.Version)
+	}
+	if len(idx.Repos["api"].InstructionFiles) != 1 || !idx.Repos["api"].InstructionFiles[0].Conflict {
+		t.Fatalf("expected conflict instruction finding for api, got %+v", idx.Repos["api"].InstructionFiles)
+	}
+	if len(idx.Repos["web"].InstructionFiles) != 1 || idx.Repos["web"].InstructionFiles[0].Conflict {
+		t.Fatalf("expected non-conflict local instruction finding for web, got %+v", idx.Repos["web"].InstructionFiles)
+	}
+
+	findings, ok := syncRes["nested_instructions"].([]NestedInstructionFinding)
+	if !ok || len(findings) != 3 {
+		t.Fatalf("expected 3 nested instruction findings (api, web, tools/helper/GEMINI.md), got %#v", syncRes["nested_instructions"])
+	}
+	if conflicts, _ := syncRes["instruction_conflicts"].(int); conflicts != 2 {
+		t.Fatalf("expected 2 instruction conflicts, got %#v", syncRes["instruction_conflicts"])
+	}
+
+	// Service files must not be modified.
+	if got, _ := os.ReadFile(filepath.Join(apiDir, "AGENTS.md")); string(got) != apiAgents {
+		t.Fatalf("api AGENTS.md was modified")
+	}
+	if got, _ := os.ReadFile(filepath.Join(webDir, "CLAUDE.md")); string(got) != webClaude {
+		t.Fatalf("web CLAUDE.md was modified")
 	}
 }

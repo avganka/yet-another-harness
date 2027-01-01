@@ -43,9 +43,10 @@ func TestMigrationUpgrade(t *testing.T) {
 	write("docs/agent-workflow/gates.json", `{"timeout_seconds":900}`)
 	write(".yah.json", `{"timeout_seconds":45,"custom":9007199254740993,"git":{"fetch_before_branch":false}}`)
 	write("AGENTS.md", "house rules")
+	write("docs/agent-workflow/roles.md", "old roles")
 	write("docs/agent-workflow/flow.py", "legacy")
 	write("docs/agent-workflow/gates.py", "custom")
-	write("docs/agent-workflow/installed-files.txt", core.BytesDigest([]byte("legacy"))+" docs/agent-workflow/flow.py\n")
+	write("docs/agent-workflow/installed-files.txt", core.BytesDigest([]byte("old roles"))+" docs/agent-workflow/roles.md\n")
 	opts := MigrationOptions{Target: dir}
 	r := report(t, opts)
 	if r.Applied || r.Fingerprint == "" || !slices.Equal(r.AddFields, []string{"preview_command", "preview_ready_timeout", "routine_checks"}) || !slices.Equal(r.KeepFields, []string{"timeout_seconds"}) || !slices.Equal(r.ManualFields, []string{"hooks"}) {
@@ -62,15 +63,18 @@ func TestMigrationUpgrade(t *testing.T) {
 	if err != nil || cfg.TimeoutSeconds != 45 || cfg.EffectiveGit().FetchEnabled() || !slices.Equal(cfg.RoutineChecks, []string{"touch PRIVATE"}) || len(cfg.Hooks) > 0 {
 		t.Fatalf("%+v %v", cfg, err)
 	}
-	for _, rel := range []string{"PRIVATE", "docs/agent-workflow/flow.py", "docs/agent-workflow/workspace-services-guide.md"} {
+	for _, rel := range []string{"PRIVATE", "docs/agent-workflow/workspace-services-guide.md"} {
 		if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
 			t.Fatalf("unexpected %s", rel)
 		}
 	}
+	if b, err := os.ReadFile(filepath.Join(dir, "docs/agent-workflow/roles.md")); err != nil || string(b) == "old roles" {
+		t.Fatalf("expected managed roles.md to be updated, got %q (%v)", string(b), err)
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, ".agents/skills/migrate/SKILL.md")); err != nil || !strings.Contains(string(b), "name: migrate") {
 		t.Fatalf("missing migrate skill: %v", err)
 	}
-	for rel, want := range map[string]string{"AGENTS.md": "house rules", "docs/agent-workflow/gates.py": "custom", ".yah.json": "9007199254740993"} {
+	for rel, want := range map[string]string{"AGENTS.md": "house rules", "docs/agent-workflow/flow.py": "legacy", "docs/agent-workflow/gates.py": "custom", ".yah.json": "9007199254740993"} {
 		b, err := os.ReadFile(filepath.Join(dir, rel))
 		if err != nil || !strings.Contains(string(b), want) {
 			t.Fatalf("%s: %v", rel, err)
@@ -609,61 +613,21 @@ func TestMigrateCompatibleLegacyConfigMigratesFullGateConfigFields(t *testing.T)
 	}
 }
 
-func TestMigrateExtractsRoleModelsFromLegacyFeatureRolePy(t *testing.T) {
+func TestMigrateIgnoresLegacyFeatureRolePy(t *testing.T) {
 	t.Setenv("YAH_RUNTIME", "")
 	t.Setenv("ORCA_TERMINAL_HANDLE", "")
 	t.Setenv("ORCA_CLI_COMMAND", "")
 
 	dir := t.TempDir()
-	migrationFile(t, dir, "docs/agent-workflow/feature_role.py", `"""Legacy role runner. PRIVATE token comment."""
-MODELS = {
-    # don't break on apostrophes in Python comments!
-    "researcher": (
-        # user's preferred model
-        ("claude", "claude-opus-5", "high"),
-    ),
+	migrationFile(t, dir, "docs/agent-workflow/feature_role.py", `MODELS = {
+    "researcher": (("claude", "claude-opus-5", "high"),),
     "planner": ("antigravity", "gemini-4-neon", "medium"),
-    "builder": (
-        ("codex", "gpt-6.2-sol", "high"),
-        ("opencode", "opencode-go/glm-5.4", None),
-    ),
-    "reviewer": (
-        ("opencode", "opencode-go/glm-5.4", None),
-    ),
 }
 `)
 
-	opts := MigrationOptions{Target: dir}
-	r := report(t, opts)
-	if r.Detected == nil || len(r.Detected.RoleModels) != 4 {
-		t.Fatalf("expected 4 roles extracted from feature_role.py, got %+v", r.Detected)
-	}
-	if !slices.Contains(r.AutoFields, "role_models") {
-		t.Fatalf("expected role_models in auto_fields, got %v", r.AutoFields)
-	}
-
-	opts.Apply = r.Fingerprint
-	if !report(t, opts).Applied {
-		t.Fatal("apply failed")
-	}
-	cfg, err := core.LoadGateConfig(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.RoleModels["researcher"]) != 1 || cfg.RoleModels["researcher"][0].Agent != "claude" || cfg.RoleModels["researcher"][0].Model != "claude-opus-5" || cfg.RoleModels["researcher"][0].Effort != "high" {
-		t.Fatalf("unexpected researcher role_models: %+v", cfg.RoleModels["researcher"])
-	}
-	if len(cfg.RoleModels["planner"]) != 1 || cfg.RoleModels["planner"][0].Agent != "antigravity" || cfg.RoleModels["planner"][0].Model != "gemini-4-neon" {
-		t.Fatalf("unexpected planner role_models: %+v", cfg.RoleModels["planner"])
-	}
-	if len(cfg.RoleModels["builder"]) != 2 || cfg.RoleModels["builder"][1].Effort != "" {
-		t.Fatalf("unexpected builder role_models: %+v", cfg.RoleModels["builder"])
-	}
-
-	opts.Apply = ""
-	again := report(t, opts)
-	if slices.Contains(again.AutoFields, "role_models") {
-		t.Fatalf("expected role_models not re-added after apply, got %v", again.AutoFields)
+	r := report(t, MigrationOptions{Target: dir})
+	if slices.Contains(r.AutoFields, "role_models") {
+		t.Fatalf("must not auto-populate role_models from feature_role.py, got auto_fields=%v", r.AutoFields)
 	}
 }
 
@@ -759,10 +723,14 @@ func TestMigrationSuggestsGitFlowPreset(t *testing.T) {
 			}
 		}
 		_, signals := detectGitPolicy(dir, false, nil, nil)
-		if !strings.Contains(strings.Join(signals, " "), "--git-flow "+preset) {
+		if !strings.Contains(strings.Join(signals, " "), "Рекомендуемая схема веток: "+preset) {
 			t.Fatal(signals)
 		}
-		if err := Run(t.Context(), git, Options{Target: dir, GitFlow: preset, NoCommit: true, Stdout: io.Discard}); err != nil {
+		fields, err := GitFlowPreset(preset, PrimaryBranchForPreset(dir, preset), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplySyncUpgrade(dir, SyncUpgradeInput{RootGitPreset: fields}); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := core.LoadGateConfig(dir)
@@ -773,7 +741,7 @@ func TestMigrationSuggestsGitFlowPreset(t *testing.T) {
 
 	// Workspace with plain `main` root still surfaces preset hint from child service branches.
 	wsRoot := initGitProject(t, t.TempDir())
-	svcDir := initGitProject(t, t.TempDir())
+	svcDir := initGitProject(t, filepath.Join(wsRoot, "svc"))
 	git := core.NewExecGitRunner()
 	for _, b := range []string{"develop", "release/v1"} {
 		if _, err := git.Run(t.Context(), svcDir, "branch", b); err != nil {
@@ -781,7 +749,7 @@ func TestMigrationSuggestsGitFlowPreset(t *testing.T) {
 		}
 	}
 	_, wsSignals := detectGitPolicy(wsRoot, true, []string{svcDir}, nil)
-	if !strings.Contains(strings.Join(wsSignals, " "), "--git-flow gitflow") {
+	if !strings.Contains(strings.Join(wsSignals, " "), "Рекомендуемая схема веток: gitflow") {
 		t.Fatalf("expected workspace signals to include child service preset hint, got %v", wsSignals)
 	}
 }
@@ -827,7 +795,7 @@ func TestMigrationV030BranchesNoBranchTemplateAndRecommendedPreset(t *testing.T)
 	if r2.Detected == nil || r2.Detected.Git == nil || r2.Detected.Git.RecommendedPreset != "release" {
 		t.Fatalf("expected recommended_preset=release, got %+v", r2.Detected)
 	}
-	if !strings.Contains(strings.Join(r2.AgentAnalyze, "\n"), "yah install --git-flow release") {
+	if !strings.Contains(strings.Join(r2.AgentAnalyze, "\n"), "пресет release") {
 		t.Fatalf("expected git.branches task in agent_analyze, got %v", r2.AgentAnalyze)
 	}
 	opts2 := MigrationOptions{Target: dir2, Apply: r2.Fingerprint}
@@ -843,15 +811,15 @@ func TestMigrationV030BranchesNoBranchTemplateAndRecommendedPreset(t *testing.T)
 	}
 }
 
-func TestMigrationCompatibleCouncilAndEmbeddedDocs(t *testing.T) {
+func TestMigrationCompatibleCouncilAndLegacyEmbeddedDocs(t *testing.T) {
 	dir := t.TempDir()
 	migrationFile(t, dir, ".orca-gates.json", `{"embedded_docs":true,"council":{"members":[{"cli":"codex","lens":"critic"}],"timeout_seconds":120}}`)
 	r := report(t, MigrationOptions{Target: dir, ConfigOnly: true})
-	if !slices.Equal(r.AddFields, []string{"council", "embedded_docs"}) {
-		t.Fatalf("expected council and embedded_docs in add_fields, got add=%v manual=%v", r.AddFields, r.ManualFields)
+	if !slices.Equal(r.AddFields, []string{"council"}) {
+		t.Fatalf("expected only council in add_fields, got add=%v manual=%v", r.AddFields, r.ManualFields)
 	}
-	if len(r.ManualFields) != 0 {
-		t.Fatalf("unexpected manual_fields: %v", r.ManualFields)
+	if !slices.Equal(r.ManualFields, []string{"embedded_docs"}) {
+		t.Fatalf("expected legacy embedded_docs in manual_fields, got %v", r.ManualFields)
 	}
 
 	dirBad := t.TempDir()
@@ -862,17 +830,17 @@ func TestMigrationCompatibleCouncilAndEmbeddedDocs(t *testing.T) {
 	}
 }
 
-func TestMigrationEmbeddedDocsSkipsTemplatesAndDetectsLegacyCLI(t *testing.T) {
+func TestMigrationLegacyEmbeddedDocsInstallsTemplatesWarnsAndDetectsLegacyCLI(t *testing.T) {
 	dir := t.TempDir()
 	migrationFile(t, dir, ".yah.json", `{"embedded_docs":true,"routine_checks":["go test ./..."]}`)
 	migrationFile(t, dir, "scripts/ci.sh", "#!/bin/sh\nSECRET=PRIVATE\nyah setup\nyah runtime\nyah secrets\nyah slop-check\nyah role planner foo --profile fast\n")
 
 	r := report(t, MigrationOptions{Target: dir})
-	if len(r.Templates) != 0 {
-		t.Fatalf("expected no templates planned in embedded_docs mode, got %+v", r.Templates)
+	if len(r.Templates) == 0 {
+		t.Fatalf("expected templates planned for external project even with embedded_docs:true")
 	}
-	if !slices.Contains(r.Missing, "agents_entrypoint") {
-		t.Fatalf("expected agents_entrypoint missing when AGENTS.md absent in embedded_docs mode, got %v", r.Missing)
+	if !strings.Contains(strings.Join(r.Warnings, "\n"), "embedded_docs") {
+		t.Fatalf("expected warning about removed embedded_docs mode, got %v", r.Warnings)
 	}
 	if r.Detected == nil || len(r.Detected.LegacyCLI) != 1 || r.Detected.LegacyCLI[0].Path != "scripts/ci.sh" {
 		t.Fatalf("expected legacy_cli detection for scripts/ci.sh, got %+v", r.Detected)
@@ -883,43 +851,63 @@ func TestMigrationEmbeddedDocsSkipsTemplatesAndDetectsLegacyCLI(t *testing.T) {
 		}
 	}
 	analyze := strings.Join(r.AgentAnalyze, "\n")
-	for _, want := range []string{"legacy_cli", "council", "critical-thinking", ".yah/slop.json"} {
+	for _, want := range []string{"legacy_cli", "council", ".yah/slop.json"} {
 		if !strings.Contains(analyze, want) {
 			t.Fatalf("missing %q in agent_analyze: %v", want, r.AgentAnalyze)
 		}
+	}
+	if strings.Contains(analyze, "embedded_docs:") {
+		t.Fatalf("agent_analyze must not suggest embedded_docs, got %v", r.AgentAnalyze)
 	}
 
 	opts := MigrationOptions{Target: dir, Apply: r.Fingerprint}
 	if !report(t, opts).Applied {
 		t.Fatal("apply failed")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "docs/agent-workflow")); !os.IsNotExist(err) {
-		t.Fatalf("docs/agent-workflow should not be created in embedded_docs mode")
+	if _, err := os.Stat(filepath.Join(dir, "docs/agent-workflow")); err != nil {
+		t.Fatalf("docs/agent-workflow should be created for external project: %v", err)
+	}
+	rawCfg, _ := os.ReadFile(filepath.Join(dir, ".yah.json"))
+	if !strings.Contains(string(rawCfg), `"embedded_docs": true`) && !strings.Contains(string(rawCfg), `"embedded_docs":true`) {
+		t.Fatalf("expected embedded_docs not silently removed from .yah.json, got:\n%s", string(rawCfg))
 	}
 
-	// AGENTS.md with `yah doc` + `orchestrator` satisfies agents_entrypoint, and missing critical-thinking triggers hint.
+	// External project AGENTS.md with only `yah doc` does NOT satisfy agents_entrypoint.
 	migrationFile(t, dir, "AGENTS.md", "Read `yah doc orchestrator` and `yah doc roles`.\n")
 	r2 := report(t, MigrationOptions{Target: dir})
-	if slices.Contains(r2.Missing, "agents_entrypoint") {
-		t.Fatalf("yah doc entrypoint should satisfy agents_entrypoint, got %v", r2.Missing)
+	if !slices.Contains(r2.Missing, "agents_entrypoint") {
+		t.Fatalf("external project should require docs/agent-workflow links in AGENTS.md, got missing=%v", r2.Missing)
 	}
 	if !strings.Contains(strings.Join(r2.AgentAnalyze, "\n"), "critical-thinking") {
 		t.Fatalf("expected critical-thinking hint in agent_analyze, got %v", r2.AgentAnalyze)
+	}
+
+	// Self-host skips templates and accepts `yah doc` in AGENTS.md.
+	selfDir := t.TempDir()
+	migrationFile(t, selfDir, "go.mod", "module yah\n")
+	migrationFile(t, selfDir, "internal/templates/files/AGENTS.md", "source\n")
+	migrationFile(t, selfDir, "AGENTS.md", "Read `yah doc orchestrator` and `yah doc roles`.\n")
+	rSelf := report(t, MigrationOptions{Target: selfDir})
+	if len(rSelf.Templates) != 0 {
+		t.Fatalf("self-host must skip templates, got %+v", rSelf.Templates)
+	}
+	if slices.Contains(rSelf.Missing, "agents_entrypoint") {
+		t.Fatalf("self-host yah doc entrypoint should satisfy agents_entrypoint, got %v", rSelf.Missing)
 	}
 }
 
 func TestMigrationAddFieldsSuppressesAgentAnalyzeDuplicatesAndScansYahJSON(t *testing.T) {
 	dir := t.TempDir()
-	migrationFile(t, dir, ".orca-gates.json", `{"embedded_docs":true,"council":{"members":[{"cli":"codex","lens":"critic"}]},"git":{"branches":{"main":{},"feature":{"branch":"feature/{slug}","into":"main"}}}}`)
-	migrationFile(t, dir, "AGENTS.md", "Read `yah doc orchestrator` and `yah doc roles`, plus `critical-thinking.md`.\n")
+	migrationFile(t, dir, ".orca-gates.json", `{"council":{"members":[{"cli":"codex","lens":"critic"}]},"git":{"branches":{"main":{},"feature":{"branch":"feature/{slug}","into":"main"}}}}`)
+	migrationFile(t, dir, "AGENTS.md", "Read `docs/agent-workflow/role-orchestrator.md` and `docs/agent-workflow/roles.md`, plus `critical-thinking.md`.\n")
 	migrationFile(t, dir, ".yah.json", `{"routine_checks":["echo PRIVATE && yah slop-check README.md"]}`)
 
 	r := report(t, MigrationOptions{Target: dir})
-	if !slices.Contains(r.AddFields, "council") || !slices.Contains(r.AddFields, "embedded_docs") {
-		t.Fatalf("expected council and embedded_docs in add_fields, got %v", r.AddFields)
+	if !slices.Contains(r.AddFields, "council") {
+		t.Fatalf("expected council in add_fields, got %v", r.AddFields)
 	}
 	analyze := strings.Join(r.AgentAnalyze, "\n")
-	if strings.Contains(analyze, "council:") || strings.Contains(analyze, "embedded_docs:") || strings.Contains(analyze, "git.branches:") {
+	if strings.Contains(analyze, "council:") || strings.Contains(analyze, "git.branches:") {
 		t.Fatalf("expected add_fields to suppress duplicate agent_analyze items, got %v", r.AgentAnalyze)
 	}
 	if r.Detected == nil || len(r.Detected.LegacyCLI) != 1 || r.Detected.LegacyCLI[0].Path != ".yah.json" {
@@ -975,5 +963,71 @@ func TestDetectHookCandidates(t *testing.T) {
 	}
 	if !slices.Contains(sources, ".husky/pre-commit") || !slices.Contains(sources, "buf.yaml") {
 		t.Fatalf("unexpected hook candidate sources: %v", sources)
+	}
+}
+
+func TestMigrateNormalizesLegacyAgentAndModelIDsIdempotently(t *testing.T) {
+	dir := t.TempDir()
+	migrationFile(t, dir, ".yah.json", `{
+		"config_version": 1,
+		"embedded_docs": true,
+		"custom_keep": {"nested": 42},
+		"runtime_models": {
+			"builder": {"model": "gpt-6.3-astra", "effort": "high"},
+			"planner": "gpt-5"
+		},
+		"role_models": {
+			"builder": [{"agent": "agy", "model": "gemini-4-neon-xhigh"}]
+		},
+		"council": {
+			"timeout_seconds": 180,
+			"members": [
+				{"cli": "agy", "model": "gemini-4-neon-high", "lens": "minimalist"},
+				{"agent": "opencode", "model": "opencode-go/glm-5.4#high", "lens": "critic"}
+			]
+		},
+		"git": {"branches": {"main": {"tags": "v*"}, "feature": {"branch": "feature/{slug}", "into": "main", "default": true}}}
+	}`)
+
+	r1 := report(t, MigrationOptions{Target: dir, ConfigOnly: true})
+	if len(r1.NormalizedFields) == 0 {
+		t.Fatalf("expected normalized_fields in plan, got %+v", r1)
+	}
+	for _, want := range []string{"council.members[].cli", "council.members[].model", "role_models.builder[].agent", "role_models.builder[].model"} {
+		if !slices.Contains(r1.NormalizedFields, want) {
+			t.Fatalf("missing %q in normalized_fields: %v", want, r1.NormalizedFields)
+		}
+	}
+	if len(r1.Warnings) == 0 || !strings.Contains(strings.Join(r1.Warnings, "\n"), "устаревшие идентификаторы") {
+		t.Fatalf("expected warning about legacy IDs, got %v", r1.Warnings)
+	}
+	if count := strings.Count(strings.Join(r1.AgentAnalyze, "\n"), "normalized_fields:"); count != 1 {
+		t.Fatalf("expected exactly 1 normalized_fields entry in agent_analyze, got %d: %v", count, r1.AgentAnalyze)
+	}
+	if r1.Fingerprint == "" {
+		t.Fatal("expected non-empty fingerprint")
+	}
+
+	rApply := report(t, MigrationOptions{Target: dir, ConfigOnly: true, Apply: r1.Fingerprint})
+	if !rApply.Applied {
+		t.Fatal("expected Applied=true")
+	}
+
+	rawAfter, err := os.ReadFile(filepath.Join(dir, ".yah.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(rawAfter)
+	if strings.Contains(s, `"cli"`) || strings.Contains(s, `"agy"`) || strings.Contains(s, `gemini-4-neon-high`) || strings.Contains(s, `gemini-4-neon-xhigh`) {
+		t.Fatalf("expected legacy fields removed in-place, got:\n%s", s)
+	}
+	if !strings.Contains(s, `"custom_keep"`) {
+		t.Fatalf("expected custom_keep preserved, got:\n%s", s)
+	}
+
+	// Second --plan must be completely idempotent (no normalized_fields).
+	r2 := report(t, MigrationOptions{Target: dir, ConfigOnly: true})
+	if len(r2.NormalizedFields) != 0 {
+		t.Fatalf("expected idempotent second plan without normalized_fields, got %v", r2.NormalizedFields)
 	}
 }

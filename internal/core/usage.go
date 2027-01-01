@@ -14,6 +14,9 @@ type TokenUsage struct {
 	OutputTokens     int64 `json:"output_tokens"`
 	ReasoningTokens  int64 `json:"reasoning_tokens,omitempty"`
 	Turns            int   `json:"turns,omitempty"`
+	UserTurns        int   `json:"user_turns,omitempty"`
+	ToolTurns        int   `json:"tool_turns,omitempty"`
+	VisibleChars     int64 `json:"visible_chars,omitempty"`
 }
 
 // Add accumulates other into u.
@@ -24,6 +27,30 @@ func (u *TokenUsage) Add(other TokenUsage) {
 	u.OutputTokens += other.OutputTokens
 	u.ReasoningTokens += other.ReasoningTokens
 	u.Turns += other.Turns
+	u.UserTurns += other.UserTurns
+	u.ToolTurns += other.ToolTurns
+	u.VisibleChars += other.VisibleChars
+}
+
+// TotalOutput returns output + reasoning tokens.
+func (u TokenUsage) TotalOutput() int64 {
+	return u.OutputTokens + u.ReasoningTokens
+}
+
+// OutputPerTurn returns average TotalOutput per turn (0 when Turns <= 0).
+func (u TokenUsage) OutputPerTurn() int64 {
+	if u.Turns <= 0 {
+		return 0
+	}
+	return u.TotalOutput() / int64(u.Turns)
+}
+
+// VisibleCharsPerTurn returns average VisibleChars per turn (0 when Turns <= 0).
+func (u TokenUsage) VisibleCharsPerTurn() int64 {
+	if u.Turns <= 0 {
+		return 0
+	}
+	return u.VisibleChars / int64(u.Turns)
 }
 
 // TotalInput returns total prompt/input tokens including cached reads and writes.

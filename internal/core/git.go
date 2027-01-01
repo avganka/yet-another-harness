@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -150,4 +151,53 @@ func FileDigest(path string) (digest string, exists bool, err error) {
 		return "", false, readErr
 	}
 	return BytesDigest(data), true, nil
+}
+
+// CountDiffLines returns total insertions + deletions between baseSHA and endSHA
+// using `git diff --numstat`, ignoring binary entries ("-") and paths matching excludePrefixes.
+func CountDiffLines(ctx context.Context, git GitRunner, repoPath, baseSHA, endSHA string, excludePrefixes ...string) (int, error) {
+	baseSHA = strings.TrimSpace(baseSHA)
+	endSHA = strings.TrimSpace(endSHA)
+	if baseSHA == "" || endSHA == "" {
+		return 0, errors.New("baseSHA and endSHA must be non-empty")
+	}
+	if strings.HasPrefix(baseSHA, "-") || strings.HasPrefix(endSHA, "-") {
+		return 0, errors.New("baseSHA and endSHA must not start with '-'")
+	}
+	if git == nil {
+		git = NewExecGitRunner()
+	}
+	lines, err := git.Lines(ctx, repoPath, "diff", "--numstat", baseSHA+".."+endSHA, "--")
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, line := range lines {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		if parts[0] == "-" || parts[1] == "-" {
+			continue
+		}
+		path := filepath.ToSlash(strings.TrimPrefix(parts[2], "./"))
+		excluded := false
+		for _, prefix := range excludePrefixes {
+			p := filepath.ToSlash(strings.TrimPrefix(prefix, "./"))
+			if p != "" && strings.HasPrefix(path, p) {
+				excluded = true
+				break
+			}
+		}
+		if excluded {
+			continue
+		}
+		ins, err1 := strconv.Atoi(parts[0])
+		del, err2 := strconv.Atoi(parts[1])
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		total += ins + del
+	}
+	return total, nil
 }

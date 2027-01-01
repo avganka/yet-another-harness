@@ -38,6 +38,10 @@ func IncludedPaths(ctx context.Context, git core.GitRunner, sourceRoot string) (
 	if resolved, err := filepath.EvalSymlinks(absInclude); err == nil {
 		absInclude = resolved
 	}
+	exactLiterals, err := loadExactIncludeLiterals(absInclude)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := git.RunRaw(
 		ctx, sourceRoot,
 		"ls-files", "--cached", "--others", "--ignored", "--deduplicate", "-z",
@@ -56,6 +60,9 @@ func IncludedPaths(ctx context.Context, git core.GitRunner, sourceRoot string) (
 		if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || filepath.IsAbs(clean) {
 			continue
 		}
+		if core.IsSecretPath(clean) && !exactLiterals[clean] {
+			continue
+		}
 		if !seen[clean] {
 			seen[clean] = true
 			paths = append(paths, clean)
@@ -63,6 +70,33 @@ func IncludedPaths(ctx context.Context, git core.GitRunner, sourceRoot string) (
 	}
 	sort.Strings(paths)
 	return paths, nil
+}
+
+func loadExactIncludeLiterals(includePath string) (map[string]bool, error) {
+	data, err := os.ReadFile(includePath)
+	if err != nil {
+		return nil, err
+	}
+	literals := make(map[string]bool)
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") || strings.HasSuffix(line, "/") {
+			continue
+		}
+		if strings.ContainsAny(line, "*?[") {
+			continue
+		}
+		for strings.HasPrefix(line, "./") || strings.HasPrefix(line, "/") {
+			line = strings.TrimPrefix(line, "./")
+			line = strings.TrimPrefix(line, "/")
+		}
+		clean := filepath.ToSlash(filepath.Clean(line))
+		if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || filepath.IsAbs(clean) {
+			continue
+		}
+		literals[clean] = true
+	}
+	return literals, nil
 }
 
 // CopyIncludedFiles copies files matched by sourceRoot/.worktreeinclude into targetRoot.

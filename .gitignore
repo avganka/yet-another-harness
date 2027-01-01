@@ -3,3 +3,5 @@ __pycache__/
 .DS_Store
 /yah
 /benchmarks/
+.yah/research/
+/ROADMAP.md

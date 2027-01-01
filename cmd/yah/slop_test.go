@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -144,5 +145,70 @@ func TestGatesSlopLearnAndAutoDiscoveryEndToEnd(t *testing.T) {
 	}
 	if code := run([]string{"gates", "slop", "--no-project-rules", allowedOnly}); code != 1 {
 		t.Fatalf("gates slop --no-project-rules exited %d, want 1", code)
+	}
+}
+
+func TestGatesSlopCodeModeAndLearnCategories(t *testing.T) {
+	dir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("go.mod", "module example.com/cli\n\ngo 1.24\n")
+	writeFile("pkg/a.go", "package pkg\n\nfunc target(x int) int { return x + 1 }\nfunc Existing(x int) int { return target(x) }\n")
+	runGit("add", ".")
+	runGit("commit", "-m", "base")
+	baseSHA := runGit("rev-parse", "HEAD")
+
+	origDir, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origDir) }()
+
+	if code := run([]string{"gates", "slop", "--base", baseSHA, "pkg/a.go"}); code != 2 {
+		t.Fatalf("gates slop --base without --code exited %d, want 2", code)
+	}
+	if code := run([]string{"gates", "slop", "--code", "--rules", ".yah/slop.json", "--no-project-rules"}); code != 2 {
+		t.Fatalf("gates slop --code with conflicting rules flags exited %d, want 2", code)
+	}
+	if code := run([]string{"gates", "slop", "--code", "--base", baseSHA, "./..."}); code != 0 {
+		t.Fatalf("gates slop --code --base on unchanged debt exited %d, want 0", code)
+	}
+	if code := run([]string{"gates", "slop", "--code", "./..."}); code != 1 {
+		t.Fatalf("gates slop --code without --base on existing debt exited %d, want 1", code)
+	}
+
+	writeFile("pkg/b.go", "package pkg\n\nfunc Added(x int) int { return target(x) }\n")
+	if code := run([]string{"gates", "slop", "--code", "--base", baseSHA, "./..."}); code != 1 {
+		t.Fatalf("gates slop --code --base on new debt exited %d, want 1", code)
+	}
+
+	rulesFile := filepath.Join(dir, ".yah", "slop.json")
+	if code := run([]string{"gates", "slop", "learn", "--file", rulesFile, "--disable", "forwarding-functions"}); code != 0 {
+		t.Fatalf("gates slop learn --disable forwarding-functions exited %d, want 0", code)
+	}
+	if code := run([]string{"gates", "slop", "learn", "--file", rulesFile, "--enable", "forwarding-functions"}); code != 0 {
+		t.Fatalf("gates slop learn --enable forwarding-functions exited %d, want 0", code)
 	}
 }

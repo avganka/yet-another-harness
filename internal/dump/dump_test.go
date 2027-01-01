@@ -96,6 +96,8 @@ func TestCreateBuildsRedactedArchive(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(gitDir, "orca-demo-builder-prompt.md"),
 		[]byte("Prompt with secret my_local_super_secret_42 and Authorization: Bearer super_secret_jwt\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(gitDir, "yah-demo-builder-r1-prompt.md"), []byte("Round 1 prompt\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(gitDir, "yah-demo-builder-r2-prompt.md"), []byte("Round 2 prompt\n"), 0o600)
 
 	// Feature artifact.
 	artDir := filepath.Join(dir, "docs", "features", "demo")
@@ -141,6 +143,10 @@ func TestCreateBuildsRedactedArchive(t *testing.T) {
 	}
 	if !strings.Contains(promptOut, "Authorization: Bearer ***") {
 		t.Fatalf("expected masked Authorization header, got %q", promptOut)
+	}
+	if entries["dump-demo/prompts/yah-demo-builder-r1-prompt.md"] != "Round 1 prompt\n" ||
+		entries["dump-demo/prompts/yah-demo-builder-r2-prompt.md"] != "Round 2 prompt\n" {
+		t.Fatalf("expected versioned yah prompt files in dump archive")
 	}
 
 	if _, ok := entries["dump-demo/artifacts/spec.md"]; !ok {

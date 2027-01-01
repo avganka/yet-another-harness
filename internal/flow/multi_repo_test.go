@@ -290,7 +290,11 @@ func workspaceLifecycle(t *testing.T, pr bool) {
 		}
 		_ = os.WriteFile(filepath.Join(wsMain, "dirty-ws.txt"), []byte("wip\n"), 0o644)
 	}
-	// Now finish-plan + finish + cleanup succeed!
+	if !pr {
+		hctx.Config.Git = &core.GitConfig{FinishMode: "local-merge", CommitArtifacts: "never"}
+		_ = os.Remove(filepath.Join(featDir, "summary.md"))
+	}
+	// Now finish-plan + finish (+ cleanup) succeed!
 	out.Reset()
 	if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish-plan"}); err != nil {
 		t.Fatalf("finish-plan after sync: %v", err)
@@ -298,7 +302,7 @@ func workspaceLifecycle(t *testing.T, pr bool) {
 	var planOut map[string]any
 	_ = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &planOut)
 	out.Reset()
-	if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish", Arg: planOut["fingerprint"].(string)}); err != nil {
+	if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "finish", Arg: planOut["fingerprint"].(string), Cleanup: !pr}); err != nil {
 		t.Fatalf("finish: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -323,7 +327,9 @@ func workspaceLifecycle(t *testing.T, pr bool) {
 		}
 		return
 	}
-	mergedCommit := mergedOut["commit"].(string)
+	if mergedOut["cleanup"] == nil {
+		t.Fatalf("expected cleanup result in multi-repo finish --cleanup, got %#v", mergedOut)
+	}
 
 	// Verify apiMain got the merged code!
 	apiBytes, _ := os.ReadFile(filepath.Join(apiMain, "api.go"))
@@ -331,9 +337,6 @@ func workspaceLifecycle(t *testing.T, pr bool) {
 		t.Fatalf("expected merged api code in apiMain, got %s", string(apiBytes))
 	}
 
-	if err := flow.Run(ctx, hctx, flow.Options{Slug: "demo", Action: "cleanup", Arg: mergedCommit}); err != nil {
-		t.Fatalf("cleanup: %v", err)
-	}
 	if !orca.removed {
 		t.Fatalf("expected Orca worktree rm")
 	}

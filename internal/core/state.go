@@ -75,6 +75,7 @@ type FlowState struct {
 	DismissedReviewIssues   []DismissedIssue     `json:"dismissed_review_issues,omitempty"`
 	RepeatedRejection       bool                 `json:"repeated_rejection,omitempty"`
 	DiffIntegrityFlags      []string             `json:"diff_integrity_flags,omitempty"`
+	BaseOverlapWarnings     []string             `json:"base_overlap_warnings,omitempty"`
 	YahConfigChanged        bool                 `json:"yah_config_changed,omitempty"`
 	RoutineChecksPassedEnd  string               `json:"routine_checks_passed_end,omitempty"`
 	RoutineChecksConfigured bool                 `json:"routine_checks_configured,omitempty"`
@@ -84,6 +85,15 @@ type FlowState struct {
 	PrevReposEnd            map[string]string    `json:"prev_repos_end,omitempty"`
 	ReadonlyHeads           map[string]string    `json:"readonly_heads,omitempty"`
 	Merged                  map[string]any       `json:"merged,omitempty"`
+	StartedAt               int64                `json:"started_at,omitempty"`
+}
+
+// EnsureStartedAt sets state.StartedAt once when it is not yet initialized.
+func EnsureStartedAt(state *FlowState, nowUnix int64) {
+	if state == nil || state.StartedAt > 0 || nowUnix <= 0 {
+		return
+	}
+	state.StartedAt = nowUnix
 }
 
 // EffectiveStage returns "new" when Stage is empty.

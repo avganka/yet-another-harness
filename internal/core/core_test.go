@@ -280,3 +280,68 @@ func TestCouncilConfigValidationAndLoad(t *testing.T) {
 		t.Fatal("expected error for leading-dash council model")
 	}
 }
+
+func TestConfigVersionValidationAndSchema(t *testing.T) {
+	dir := t.TempDir()
+	// Default when omitted is 0.
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadGateConfig(dir)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.ConfigVersion != 0 {
+		t.Fatalf("expected default ConfigVersion 0, got %d", cfg.ConfigVersion)
+	}
+
+	// Explicit positive version loads cleanly.
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"config_version": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadGateConfig(dir)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.ConfigVersion != 1 {
+		t.Fatalf("expected ConfigVersion 1, got %d", cfg.ConfigVersion)
+	}
+
+	// Negative version fails validation.
+	if err := os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(`{"config_version": -1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadGateConfig(dir); err == nil {
+		t.Fatal("expected error for negative config_version")
+	}
+
+	schema := ConfigSchema()
+	fields, ok := schema["fields"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected fields map in ConfigSchema")
+	}
+	if _, ok := fields["config_version"]; !ok {
+		t.Fatalf("expected config_version in ConfigSchema fields")
+	}
+}
+
+func TestWarnBaseOverlapConfigMergeAndSchema(t *testing.T) {
+	if !(GitConfig{}).WarnBaseOverlapEnabled() {
+		t.Fatal("expected WarnBaseOverlapEnabled() to default to true")
+	}
+	f := false
+	tr := true
+	baseFalse := &GitConfig{WarnBaseOverlap: &f}
+	if merged := MergeGitConfig(baseFalse, nil); merged.WarnBaseOverlapEnabled() {
+		t.Fatal("expected explicit false in base to survive nil override")
+	}
+	if merged := MergeGitConfig(baseFalse, &GitConfig{DefaultBranch: "develop"}); merged.WarnBaseOverlapEnabled() {
+		t.Fatal("expected explicit false in base to survive override without warn_base_overlap")
+	}
+	if merged := MergeGitConfig(&GitConfig{WarnBaseOverlap: &tr}, baseFalse); merged.WarnBaseOverlapEnabled() {
+		t.Fatal("expected explicit false in override to override true in base")
+	}
+	if _, err := QueryConfigSchema("git.warn_base_overlap"); err != nil {
+		t.Fatalf("QueryConfigSchema(git.warn_base_overlap): %v", err)
+	}
+}

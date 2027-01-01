@@ -45,6 +45,7 @@ type GitConfig struct {
 	PushPolicy             string    `json:"push_policy,omitempty"`              // "deny" (default) | "feature-only" | "allow"
 	Remote                 string    `json:"remote,omitempty"`                   // default "origin"
 	FetchBeforeBranch      *bool     `json:"fetch_before_branch,omitempty"`      // run git fetch before creating worktree
+	WarnBaseOverlap        *bool     `json:"warn_base_overlap,omitempty"`        // warn when target branch has overlapping edits (default true)
 	FinishMode             string    `json:"finish_mode,omitempty"`              // "local-merge" (default) | "pr" | "manual"
 	MergeStrategy          string    `json:"merge_strategy,omitempty"`           // "no-ff" (default) | "ff-only" | "squash"
 	MergeMessageTemplate   string    `json:"merge_message_template,omitempty"`   // default "Merge {slug} into {default_branch}"
@@ -62,6 +63,50 @@ type ShellHookConfig struct {
 	OnError string `json:"on_error,omitempty"` // "fail" (default) or "warn"
 }
 
+// NormalizeAgentID canonicalizes an agent identifier (e.g. "agy" -> "antigravity").
+func NormalizeAgentID(agent string) string {
+	a := strings.ToLower(strings.TrimSpace(agent))
+	if a == "agy" {
+		return "antigravity"
+	}
+	return a
+}
+
+// NormalizeModelEffort splits legacy reasoning suffixes/variants from model IDs
+// into canonical (model, effort) pairs for supported agents.
+// Explicit non-empty effort takes precedence and still strips the duplicate suffix/variant.
+func NormalizeModelEffort(agent, model, effort string) (string, string) {
+	a := NormalizeAgentID(agent)
+	m := strings.TrimSpace(model)
+	e := strings.TrimSpace(effort)
+
+	switch a {
+	case "antigravity":
+		for _, level := range []string{"low", "medium", "high", "xhigh"} {
+			suffix := "-" + level
+			if len(m) > len(suffix) && strings.HasSuffix(m, suffix) {
+				m = m[:len(m)-len(suffix)]
+				if e == "" {
+					e = level
+				}
+				break
+			}
+		}
+	case "opencode":
+		if idx := strings.LastIndex(m, "#"); idx > 0 {
+			base := strings.TrimSpace(m[:idx])
+			variant := strings.TrimSpace(m[idx+1:])
+			if base != "" && variant != "" {
+				m = base
+				if e == "" {
+					e = variant
+				}
+			}
+		}
+	}
+	return m, e
+}
+
 // RoleModelConfig specifies a preferred (agent, model, effort) entry for a role
 // in Orca runtime (stored in .yah.json under "role_models").
 type RoleModelConfig struct {
@@ -70,13 +115,133 @@ type RoleModelConfig struct {
 	Effort string `json:"effort,omitempty"`
 }
 
+// Validate checks that RoleModelConfig fields do not contain flag-injection characters.
+func (r RoleModelConfig) Validate() error {
+	if !ValidFlagValue(r.Agent) {
+		return fmt.Errorf("role_models: некорректное значение agent: %q", r.Agent)
+	}
+	if !ValidFlagValue(r.Model) {
+		return fmt.Errorf("role_models: некорректное значение model: %q", r.Model)
+	}
+	if !ValidFlagValue(r.Effort) {
+		return fmt.Errorf("role_models: некорректное значение effort: %q", r.Effort)
+	}
+	return nil
+}
+
+// UnmarshalJSON decodes RoleModelConfig and normalizes agent, model, and effort.
+func (r *RoleModelConfig) UnmarshalJSON(data []byte) error {
+	type alias RoleModelConfig
+	var raw alias
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	r.Agent = NormalizeAgentID(raw.Agent)
+	r.Model, r.Effort = NormalizeModelEffort(r.Agent, raw.Model, raw.Effort)
+	return r.Validate()
+}
+
+// RuntimeModelConfig specifies a model (and optional reasoning effort) override
+// for CLI runtimes in .yah.json ("runtime_models").
+type RuntimeModelConfig struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort,omitempty"`
+}
+
+// Validate checks that RuntimeModelConfig has a non-empty model and safe flag values.
+func (r RuntimeModelConfig) Validate() error {
+	m := strings.TrimSpace(r.Model)
+	if m == "" {
+		return fmt.Errorf("runtime_models: model не может быть пустым")
+	}
+	if !ValidFlagValue(m) {
+		return fmt.Errorf("runtime_models: некорректное значение model: %q", r.Model)
+	}
+	if !ValidFlagValue(r.Effort) {
+		return fmt.Errorf("runtime_models: некорректное значение effort: %q", r.Effort)
+	}
+	return nil
+}
+
+// UnmarshalJSON decodes either a compact "<model>" string or {"model": "...", "effort": "..."}.
+func (r *RuntimeModelConfig) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" {
+		return fmt.Errorf("runtime_models: значение не может быть null")
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		r.Model = strings.TrimSpace(s)
+		r.Effort = ""
+		return r.Validate()
+	}
+	type alias RuntimeModelConfig
+	var obj alias
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	r.Model = strings.TrimSpace(obj.Model)
+	r.Effort = strings.TrimSpace(obj.Effort)
+	return r.Validate()
+}
+
+// MarshalJSON encodes RuntimeModelConfig as a compact string when effort is empty,
+// or as an object when effort is set.
+func (r RuntimeModelConfig) MarshalJSON() ([]byte, error) {
+	m := strings.TrimSpace(r.Model)
+	e := strings.TrimSpace(r.Effort)
+	if e == "" {
+		return json.Marshal(m)
+	}
+	return json.Marshal(struct {
+		Model  string `json:"model"`
+		Effort string `json:"effort"`
+	}{
+		Model:  m,
+		Effort: e,
+	})
+}
+
 // CouncilMemberConfig specifies one participant for `yah council`.
 type CouncilMemberConfig struct {
-	CLI    string `json:"cli"`              // "claude" | "codex" | "agy" | "opencode" | "manual"
+	Agent  string `json:"agent"`            // "claude" | "codex" | "antigravity" | "opencode" | "manual"
 	Model  string `json:"model,omitempty"`  // optional model override
 	Effort string `json:"effort,omitempty"` // optional reasoning effort
 	Lens   string `json:"lens,omitempty"`   // "critic" | "minimalist" | "architect"
 	Name   string `json:"name,omitempty"`   // optional display label
+}
+
+// UnmarshalJSON decodes CouncilMemberConfig accepting both canonical "agent" and
+// legacy "cli" (including "agy" alias) and normalizing (model, effort).
+func (m *CouncilMemberConfig) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Agent  string `json:"agent"`
+		CLI    string `json:"cli"`
+		Model  string `json:"model"`
+		Effort string `json:"effort"`
+		Lens   string `json:"lens"`
+		Name   string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	normAgent := NormalizeAgentID(raw.Agent)
+	normCLI := NormalizeAgentID(raw.CLI)
+	if normAgent != "" && normCLI != "" && normAgent != normCLI {
+		return fmt.Errorf("конфликт полей agent (%q) и cli (%q) в council.members", raw.Agent, raw.CLI)
+	}
+	if normAgent != "" {
+		m.Agent = normAgent
+	} else {
+		m.Agent = normCLI
+	}
+	m.Model, m.Effort = NormalizeModelEffort(m.Agent, raw.Model, raw.Effort)
+	m.Lens = strings.TrimSpace(raw.Lens)
+	m.Name = strings.TrimSpace(raw.Name)
+	return nil
 }
 
 // CouncilConfig configures the independent multi-model council (`yah council`)
@@ -86,13 +251,18 @@ type CouncilConfig struct {
 	TimeoutSeconds int                   `json:"timeout_seconds,omitempty"` // default 180
 }
 
-// ValidCouncilCLI reports whether cli is a supported council runner.
-func ValidCouncilCLI(cli string) bool {
-	switch strings.ToLower(strings.TrimSpace(cli)) {
-	case "claude", "codex", "agy", "opencode", "manual":
+// ValidCouncilAgent reports whether agent is a supported council runner (including legacy alias "agy").
+func ValidCouncilAgent(agent string) bool {
+	switch NormalizeAgentID(agent) {
+	case "claude", "codex", "antigravity", "opencode", "manual":
 		return true
 	}
 	return false
+}
+
+// ValidCouncilCLI reports whether cli is a supported council runner.
+func ValidCouncilCLI(cli string) bool {
+	return ValidCouncilAgent(cli)
 }
 
 // ValidCouncilLens reports whether lens is a supported council lens.
@@ -104,9 +274,9 @@ func ValidCouncilLens(lens string) bool {
 	return false
 }
 
-// ValidCouncilFlagValue rejects leading dashes and control characters in CLI flag values
+// ValidFlagValue rejects leading dashes and control characters in CLI flag values
 // (e.g. model / effort) to prevent option injection into child CLI invocations.
-func ValidCouncilFlagValue(val string) bool {
+func ValidFlagValue(val string) bool {
 	v := strings.TrimSpace(val)
 	if v == "" {
 		return true
@@ -122,22 +292,27 @@ func ValidCouncilFlagValue(val string) bool {
 	return true
 }
 
-// Validate checks CouncilConfig member CLIs, lenses, flag values, and timeout bounds.
+// ValidCouncilFlagValue rejects leading dashes and control characters in CLI flag values.
+func ValidCouncilFlagValue(val string) bool {
+	return ValidFlagValue(val)
+}
+
+// Validate checks CouncilConfig member agents, lenses, flag values, and timeout bounds.
 func (c CouncilConfig) Validate() error {
 	if c.TimeoutSeconds < 0 {
 		return fmt.Errorf("council.timeout_seconds не может быть отрицательным: %d", c.TimeoutSeconds)
 	}
 	for i, m := range c.Members {
-		if !ValidCouncilCLI(m.CLI) {
-			return fmt.Errorf("неизвестный council.members[%d].cli: %q (допустимо: claude, codex, agy, opencode, manual)", i, m.CLI)
+		if !ValidCouncilAgent(m.Agent) {
+			return fmt.Errorf("неизвестный council.members[%d].agent: %q (допустимо: claude, codex, antigravity, opencode, manual)", i, m.Agent)
 		}
 		if strings.TrimSpace(m.Lens) != "" && !ValidCouncilLens(m.Lens) {
 			return fmt.Errorf("неизвестная линза council.members[%d].lens: %q (допустимо: critic, minimalist, architect)", i, m.Lens)
 		}
-		if !ValidCouncilFlagValue(m.Model) {
+		if !ValidFlagValue(m.Model) {
 			return fmt.Errorf("некорректное значение council.members[%d].model: %q", i, m.Model)
 		}
-		if !ValidCouncilFlagValue(m.Effort) {
+		if !ValidFlagValue(m.Effort) {
 			return fmt.Errorf("некорректное значение council.members[%d].effort: %q", i, m.Effort)
 		}
 	}
@@ -294,19 +469,24 @@ func MergeAutoConfig(root AutoConfig, services ...AutoConfig) AutoConfig {
 	return merged
 }
 
+// CurrentConfigVersion is the latest .yah.json schema version supported by this binary.
+const CurrentConfigVersion = 1
+
 // GateConfig represents project-level harness configuration loaded from
 // .yah.json or docs/agent-workflow/config.json.
 type GateConfig struct {
-	EmbeddedDocs      bool                         `json:"embedded_docs,omitempty"`
+	ConfigVersion     int                          `json:"config_version,omitempty"`
 	Packs             []string                     `json:"packs,omitempty"` // e.g. ["backend"], ["backend","frontend"], ["auto"], or [] to disable auto-detection
 	RoutineChecks     []string                     `json:"routine_checks,omitempty"`
-	TimeoutSeconds    int                          `json:"timeout_seconds,omitempty"`
-	PreviewCommand    string                       `json:"preview_command,omitempty"`
-	FreshBuilderOnFix string                       `json:"fresh_builder_on_fix,omitempty"` // "auto" | "always" | "never"
+	TimeoutSeconds      int                          `json:"timeout_seconds,omitempty"`
+	PreviewCommand      string                       `json:"preview_command,omitempty"`
+	PreviewURL          string                       `json:"preview_url,omitempty"`
+	PreviewReadyTimeout int                          `json:"preview_ready_timeout,omitempty"`
+	FreshBuilderOnFix   string                       `json:"fresh_builder_on_fix,omitempty"` // "auto" | "always" | "never"
 	FSObservation     string                       `json:"fs_observation,omitempty"`       // "workspace" | "always" | "off"
-	Runtime           string                       `json:"runtime,omitempty"`              // "auto" | "orca" | "opencode" | "codex" | "claude" | "manual"
-	RuntimeModels     map[string]string            `json:"runtime_models,omitempty"`       // optional per-role model override for CLI runtimes
-	RoleModels        map[string][]RoleModelConfig `json:"role_models,omitempty"`          // optional per-role model priority override for Orca
+	Runtime           string                        `json:"runtime,omitempty"`              // "auto" | "orca" | "opencode" | "codex" | "claude" | "manual"
+	RuntimeModels     map[string]RuntimeModelConfig `json:"runtime_models,omitempty"`       // optional per-role model/effort override for CLI runtimes
+	RoleModels        map[string][]RoleModelConfig  `json:"role_models,omitempty"`          // optional per-role model priority override for Orca
 	Council           *CouncilConfig               `json:"council,omitempty"`              // optional multi-model adversarial council settings
 	Git               *GitConfig                   `json:"git,omitempty"`                  // optional GitFlow, branch/commit/ticket, push & PR policy
 	Auto              *AutoConfig                  `json:"auto,omitempty"`                 // optional Delivery Autopilot settings
@@ -403,7 +583,8 @@ func MergeGitConfig(base, override *GitConfig) GitConfig {
 	return merged.Normalized()
 }
 
-func (g GitConfig) FetchEnabled() bool { return g.FetchBeforeBranch == nil || *g.FetchBeforeBranch }
+func (g GitConfig) FetchEnabled() bool           { return g.FetchBeforeBranch == nil || *g.FetchBeforeBranch }
+func (g GitConfig) WarnBaseOverlapEnabled() bool { return g.WarnBaseOverlap == nil || *g.WarnBaseOverlap }
 
 // Validate validates GitConfig enum values, remote name, and regex patterns.
 func (g GitConfig) Validate() error {
@@ -605,7 +786,12 @@ func ConfigSchema() map[string]any {
 		"config_files":    []string{".yah.json", "docs/agent-workflow/config.json"},
 		"multi_repo_note": "Единый источник правды для default_branch и git-политики — .yah.json (в single-repo и в корне multi-repo; сервис наследует git.default_branch из корневого .yah.json и может переопределить его в своём <service>/.yah.json). Поле default_branch в workspace.json остаётся только как legacy-фолбэк.",
 		"fields": map[string]any{
-			"embedded_docs": map[string]any{"type": "boolean", "default": false, "description": "Использовать встроенные инструкции без копирования в проект."},
+			"config_version": map[string]any{
+				"type":        "int",
+				"default":     0,
+				"current":     CurrentConfigVersion,
+				"description": "Версия схемы конфигурации yah (0/отсутствует — legacy; актуальная версия: 1).",
+			},
 			"runtime": map[string]any{
 				"type":    "string",
 				"default": "auto",
@@ -651,21 +837,21 @@ func ConfigSchema() map[string]any {
 				"enum":    []string{"workspace", "always", "off"},
 			},
 			"runtime_models": map[string]any{
-				"type":        "map<role, string>",
-				"roles":       []string{"researcher", "planner", "builder", "reviewer"},
-				"description": "Переопределение моделей для CLI-рантаймов (opencode, codex, claude).",
+				"type":        "map<role, string | {model, effort?}>",
+				"roles":       []string{"researcher", "planner", "planner_quick", "builder", "reviewer"},
+				"description": "Переопределение моделей (и опционального effort) для CLI-рантаймов (opencode, codex, claude). Опциональный ключ planner_quick используется при запуске `yah role planner <slug> --quick` с фолбэком на planner.",
 			},
 			"role_models": map[string]any{
 				"type":        "map<role, {agent, model, effort?}[]>",
-				"roles":       []string{"researcher", "planner", "builder", "reviewer"},
-				"description": "Приоритет моделей и квотный фолбэк для Orca (см. yah info models --runtime orca).",
+				"roles":       []string{"researcher", "planner", "planner_quick", "builder", "reviewer"},
+				"description": "Приоритет моделей и квотный фолбэк для Orca (см. yah info models --runtime orca). Опциональный ключ planner_quick используется при запуске `yah role planner <slug> --quick` с фолбэком на planner.",
 			},
 			"council": map[string]any{
 				"members": map[string]any{
-					"type":        "{cli, model?, effort?, lens?, name?}[]",
-					"cli_enum":    []string{"claude", "codex", "agy", "opencode", "manual"},
+					"type":        "{agent, model?, effort?, lens?, name?}[]",
+					"agent_enum":  []string{"claude", "codex", "antigravity", "opencode", "manual"},
 					"lens_enum":   []string{"critic", "minimalist", "architect"},
-					"description": "Участники независимого консилиума `yah council` (если не задано — автодетект до 3 разных CLI в PATH).",
+					"description": "Участники независимого консилиума `yah council` (если не задано — автодетект до 3 разных агентов в PATH).",
 				},
 				"timeout_seconds": map[string]any{
 					"type":    "int",
@@ -718,6 +904,11 @@ func ConfigSchema() map[string]any {
 				"fetch_before_branch": map[string]any{
 					"type":    "bool",
 					"default": true,
+				},
+				"warn_base_overlap": map[string]any{
+					"type":        "bool",
+					"default":     true,
+					"description": "Предупреждать о пересечении изменённых файлов с новыми коммитами в базовой/целевой ветке (локально, без git fetch).",
 				},
 				"branches": map[string]any{"type": "map[string]object", "description": "Ключ = --type. branch по умолчанию равен ключу. Задача: into, branch с {slug} и необязательным {ticket}, default, backport[], branch_pattern. Проект: имя или glob (* ?), from, merge_to[], tags. protected по умолчанию true для проекта, false для задачи. push: allow или deny."},
 				"branch_template": map[string]any{
@@ -830,10 +1021,12 @@ func ValidRole(role string) bool {
 // DefaultGateConfig returns the default harness configuration.
 func DefaultGateConfig() GateConfig {
 	return GateConfig{
-		TimeoutSeconds:    120,
-		FreshBuilderOnFix: "auto",
-		FSObservation:     "workspace",
-		Runtime:           "auto",
+		TimeoutSeconds:      120,
+		PreviewURL:          "http://127.0.0.1:{port}",
+		PreviewReadyTimeout: 30,
+		FreshBuilderOnFix:   "auto",
+		FSObservation:       "workspace",
+		Runtime:             "auto",
 	}
 }
 
@@ -866,6 +1059,9 @@ func LoadGateConfig(root string) (GateConfig, error) {
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			return cfg, fmt.Errorf("Неверный формат %s: %w", rel, err)
 		}
+		if cfg.ConfigVersion < 0 {
+			return cfg, fmt.Errorf("Некорректное значение config_version в %s: %d (ожидается >= 0)", rel, cfg.ConfigVersion)
+		}
 		if _, ok := raw["packs"]; ok {
 			cfg.HasPacks = true
 			normPacks, err := NormalizePacks(cfg.Packs, true)
@@ -883,6 +1079,12 @@ func LoadGateConfig(root string) (GateConfig, error) {
 		if cfg.TimeoutSeconds <= 0 {
 			cfg.TimeoutSeconds = 120
 		}
+		if strings.TrimSpace(cfg.PreviewURL) == "" {
+			cfg.PreviewURL = "http://127.0.0.1:{port}"
+		}
+		if cfg.PreviewReadyTimeout <= 0 {
+			cfg.PreviewReadyTimeout = 30
+		}
 		cfg.FreshBuilderOnFix = normalizePolicy(cfg.FreshBuilderOnFix, "auto", "auto", "always", "never")
 		cfg.FSObservation = normalizePolicy(cfg.FSObservation, "workspace", "workspace", "always", "off")
 		if cfg.Git != nil {
@@ -894,6 +1096,18 @@ func LoadGateConfig(root string) (GateConfig, error) {
 		if cfg.Council != nil {
 			if err := cfg.Council.Validate(); err != nil {
 				return cfg, err
+			}
+		}
+		for roleName, rm := range cfg.RuntimeModels {
+			if err := rm.Validate(); err != nil {
+				return cfg, fmt.Errorf("runtime_models.%s: %w", roleName, err)
+			}
+		}
+		for roleName, list := range cfg.RoleModels {
+			for i, entry := range list {
+				if err := entry.Validate(); err != nil {
+					return cfg, fmt.Errorf("role_models.%s[%d]: %w", roleName, i, err)
+				}
 			}
 		}
 		if cfg.Auto != nil {

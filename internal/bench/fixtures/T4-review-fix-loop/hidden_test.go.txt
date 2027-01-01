@@ -1,0 +1,14 @@
+package auth
+
+import "testing"
+
+func TestNormalizeEmailHidden(t *testing.T) {
+	if got := NormalizeEmail("  User@Example.COM "); got != "user@example.com" {
+		t.Fatalf("valid email got %q", got)
+	}
+	for _, invalid := range []string{"", "not-an-email", "@example.com", "user@"} {
+		if got := NormalizeEmail(invalid); got != "" {
+			t.Fatalf("invalid email %q got %q, want empty", invalid, got)
+		}
+	}
+}

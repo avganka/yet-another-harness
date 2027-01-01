@@ -6,7 +6,7 @@
 
 - **Тонкое ядро + DI-плагины (`internal/core`, `internal/plugins`):** стейт-машина `internal/flow` работает через общий `RepoScope` (single-repo и multi-repo без дублирования) и типизированную шину `HookBus` (`BeforeTransition`, `ValidateDone`, `AfterTransition`, `PrepareDispatch`, `PromptStatic`, `PromptDynamic`, `BeforeFinish`, `AfterFinish`, `AfterCleanup`). Подробнее: [Плагины и хуки](plugins-and-hooks.md).
 - **Параллельные multi-repo проверки:** `secrets`, `writezones`, `routine_checks` и `git merge-tree` в `finish-plan` выполняются параллельно по затронутым репозиториям.
-- **Prefix Prompt Cache:** сборка промптов разделена на неизменный `Static Prefix` (скиллы, `role-*.md` без подстановки `<slug>`, шаблоны `feature.md`, активные доменные паки `packs/*.md`, `ui-design/SKILL.md` для `frontend`, каталог внешних коннекторов для роли) и `Dynamic Tail` (`slug`, ветка, `HEAD`, команды, multi-repo контекст, задача).
+- **Prefix Prompt Cache:** сборка промптов разделена на неизменный `Static Prefix` (скиллы, `role-*.md` без подстановки `<slug>`, шаблоны `feature.md`, активные доменные паки `packs/*.md`, компактные `SKILL.md` активных паков через `core.PackSkill` без `references/`, каталог внешних коннекторов для роли) и `Dynamic Tail` (`slug`, ветка, `HEAD`, команды, multi-repo контекст, задача).
 - **Fresh-context для Builder:** на 2-м и 3-м раунде `FLOW fix` по умолчанию запускается чистая сессия Builder (`Builder · <slug> (round-N)`) с прогретым static prefix и компактным handoff (`review.md` + `git diff --stat`). Переопределяется флагами `--fresh` / `--reuse` или полем `fresh_builder_on_fix` (`auto` | `always` | `never`) в `.yah.json`.
 - **Контроль `fs-observation`:** в multi-repo (или везде при `"fs_observation": "always"`) проверяет наличие и реальность путей в разделе `## Проверенные файлы и контракты` в `implementation.md`.
 - **`EditGuard` на приватном `git index` (`write-tree`):** отслеживает ручные правки пользователя между этапами по всему `RepoScope` без изменения ветки, staging area или stash и передаёт агенту в `PromptDynamic` заметку «учитывай и не откатывай».
@@ -18,7 +18,8 @@
 ```text
 cmd/
 ├── yah/                # CLI-роутер и Composition Root
-└── buildversion/       # Расчёт локальной RC/dev версии из Git для install.sh и install.ps1
+├── buildversion/       # Расчёт локальной RC/dev версии из Git для install.sh и install.ps1
+└── changelog/          # Валидация и сборка фрагментов .changes/unreleased/*.md в CHANGELOG.md
 internal/
 ├── architecture_test.go # AST-проверка границ слоёв и запрета прямого exec.Command("git")
 ├── core/               # DI-контейнер (Context), Runtime/Capabilities, HookBus, Plugin, RepoScope, GitRunner, OrcaClient, StateStore, GateConfig, Redact
@@ -37,9 +38,9 @@ internal/
 ├── dump/               # Сбор диагностических .tar.gz архивов фичи с маскированием секретов (core.Redact)
 ├── usage/              # Подсчёт токенов и cache hit % по задаче (Antigravity, Codex, Claude Code, OpenCode + история yah-metrics.jsonl)
 ├── templates/          # //go:embed шаблонов .md/.yaml и previous-workflow.txt
-├── installer/          # Установка и обновление шаблонов (yah install / yah sync), уборка legacy .py, автокоммит
+├── installer/          # Общее ядро установки/синхронизации (ApplyBaseLayer, ApplySyncUpgrade на json.RawMessage), автокоммит
 ├── updater/            # Самообновление бинарника yah update из GitHub Releases (macOS / Linux / Windows)
-├── wizard/             # Интерактивный мастер yah install
+├── wizard/             # Компактный интерактивный мастер yah install (карточка автодетекта + выборочные опции) и дельта-мастер yah sync
 └── plugins/            # Встроенные DI-плагины (writezones, editguard, secrets, gitpolicy, projectgates, reviewpolicy, fsobservation, previewlifecycle, telemetry, promptcore, extctx, domainpacks, workspacectx, freshcontext)
 ```
 

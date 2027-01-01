@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -173,15 +174,22 @@ func hasHelpFlag(args []string) bool {
 
 // buildHarnessContext is the Composition Root wiring Git, Orca, Runtime, RepoScope, Config, StateStore, and all DI plugins.
 func buildHarnessContext(ctx context.Context, root, runtimeFlag string) (*core.Context, error) {
+	return buildHarnessContextWithOptions(ctx, root, runtimeFlag, true)
+}
+
+func buildHarnessContextWithOptions(ctx context.Context, root, runtimeFlag string, needRuntime bool) (*core.Context, error) {
 	git := core.NewExecGitRunner()
 	orca := core.NewExecOrcaClient()
 	cfg, err := core.LoadGateConfig(root)
 	if err != nil {
 		return nil, err
 	}
-	rt, err := agentrt.Resolve(ctx, git, orca, root, runtimeFlag, cfg.Runtime)
-	if err != nil {
-		return nil, err
+	var rt core.Runtime
+	if needRuntime {
+		rt, err = agentrt.Resolve(ctx, git, orca, root, runtimeFlag, cfg.Runtime)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var scope core.RepoScope
 	if workspace.IsWorkspace(root) {
@@ -196,6 +204,7 @@ func buildHarnessContext(ctx context.Context, root, runtimeFlag string) (*core.C
 	store := core.NewFileStateStore(git)
 	hctx := core.NewContext(root, git, orca, scope, store, cfg)
 	hctx.Runtime = rt
+	hctx.Version = version
 	hctx.UsageSnapshot = func(c context.Context, r, slug string) any {
 		rep, uerr := usage.Collect(c, git, r, usage.Options{Slug: slug})
 		if uerr != nil || rep.Total.IsZero() {
@@ -342,8 +351,9 @@ func cmdUsage(ctx context.Context, args []string) error {
 		slug = positional[0]
 	}
 	rep, err := usage.Collect(ctx, git, root, usage.Options{
-		Slug:     slug,
-		Worktree: wtPath,
+		Slug:       slug,
+		Worktree:   wtPath,
+		YahVersion: version,
 	})
 	if err != nil {
 		return err
@@ -362,7 +372,7 @@ func cmdUsage(ctx context.Context, args []string) error {
 
 func cmdFlow(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah flow <slug> <action> [arg] [--auto] [--until accepted|draft-pr|finish] [--max-wall-time 30m] [--step-timeout 15m] [--max-steps 8] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime auto|orca|opencode|codex|claude|manual]")
+		fmt.Println("Использование: yah flow [<slug>] <action> [arg] [--reorient] [--auto] [--until accepted|draft-pr|finish] [--max-wall-time 30m] [--step-timeout 15m] [--max-steps 8] [--draft] [--cleanup] [--fresh|--reuse] [--reason ...] [--clear] [--runtime auto|orca|opencode|codex|claude|manual]")
 		return nil
 	}
 	// Parse flexible order: flags may appear anywhere.
@@ -377,6 +387,8 @@ func cmdFlow(ctx context.Context, args []string) error {
 	stepTimeoutFlag := ""
 	maxStepsFlag := 0
 	draftFlag := false
+	cleanupFlag := false
+	reorientFlag := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--fresh":
@@ -389,6 +401,10 @@ func cmdFlow(ctx context.Context, args []string) error {
 			autoFlag = true
 		case "--draft":
 			draftFlag = true
+		case "--cleanup":
+			cleanupFlag = true
+		case "--reorient":
+			reorientFlag = true
 		case "--until":
 			if i+1 >= len(args) {
 				return errors.New("--until требует значение.")
@@ -433,20 +449,39 @@ func cmdFlow(ctx context.Context, args []string) error {
 			positional = append(positional, args[i])
 		}
 	}
-	if len(positional) < 2 || len(positional) > 3 {
-		return errors.New("Использование: yah flow <slug> <action> [arg] [--auto] [--until ...] [--max-wall-time ...] [--step-timeout ...] [--max-steps ...] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime ...]")
+	var slug, action, arg string
+	if len(positional) == 1 && positional[0] == "status" && reorientFlag {
+		action = "status"
+	} else if len(positional) >= 2 && len(positional) <= 3 {
+		slug = positional[0]
+		action = positional[1]
+		if len(positional) == 3 {
+			arg = positional[2]
+		}
+	} else {
+		return errors.New("Использование: yah flow [<slug>] <action> [arg] [--reorient] [--auto] [--until ...] [--max-wall-time ...] [--step-timeout ...] [--max-steps ...] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--cleanup] [--runtime ...]")
 	}
-	slug := positional[0]
-	action := positional[1]
-	arg := ""
-	if len(positional) == 3 {
-		arg = positional[2]
+	if reorientFlag && action != "status" {
+		return errors.New("Флаг --reorient поддерживается только для action=status.")
+	}
+	if cleanupFlag && action != "finish" {
+		return errors.New("Флаг --cleanup поддерживается только для action=finish.")
 	}
 	root, err := gitTopLevel(ctx)
 	if err != nil {
 		return err
 	}
-	hctx, err := buildHarnessContext(ctx, root, runtimeFlag)
+	if reorientFlag && slug == "" {
+		resolved, err := flow.ResolveActiveSlug(ctx, core.NewExecGitRunner(), root)
+		if err != nil {
+			return err
+		}
+		if resolved == "" {
+			return nil
+		}
+		slug = resolved
+	}
+	hctx, err := buildHarnessContextWithOptions(ctx, root, runtimeFlag, !reorientFlag)
 	if err != nil {
 		return err
 	}
@@ -464,6 +499,8 @@ func cmdFlow(ctx context.Context, args []string) error {
 		StepTimeout: stepTimeoutFlag,
 		MaxSteps:    maxStepsFlag,
 		Draft:       draftFlag,
+		Cleanup:     cleanupFlag,
+		Reorient:    reorientFlag,
 	})
 }
 
@@ -765,7 +802,7 @@ func cmdGates(ctx context.Context, args []string) error {
 	const usage = `Использование:
   yah gates install-hooks [--only-current]   Установить/обновить bash git-гардрейлы (автоматически обновляет устаревшие # orca-git-guardrail)
   yah gates check [base] [end]               Проверить git-политику, секреты и routine_checks (по умолчанию base=HEAD, end=HEAD)
-  yah gates slop (<files...> | learn | rules)  Проверить тексты на AI-slop (RU/EN) и вести правила проекта (.yah/slop.json)`
+  yah gates slop (<files...> | --code [--base <ref>] [paths...] | learn | rules)  Проверить тексты/Go-код на AI-slop и вести правила проекта (.yah/slop.json)`
 	if len(args) == 0 {
 		fmt.Println(usage)
 		return nil
@@ -812,16 +849,24 @@ func cmdGates(ctx context.Context, args []string) error {
 		if len(args) >= 3 {
 			endSHA = args[2]
 		}
+		if err := plugins.CheckConfigGuard(ctx, git, root, baseSHA, endSHA); err != nil {
+			return plugins.EnsureResultFail(err, "config-guard")
+		}
 		if err := plugins.CheckGitPolicy(ctx, git, root, baseSHA, endSHA); err != nil {
-			return err
+			return plugins.EnsureResultFail(err, "git-policy")
 		}
 		if err := plugins.CheckSecrets(ctx, git, root, baseSHA, endSHA); err != nil {
-			return err
+			return plugins.EnsureResultFail(err, "secrets")
 		}
-		if err := plugins.CheckProjectGate(ctx, root, nil, 120); err != nil {
-			return err
+		if baseSHA != endSHA {
+			if err := plugins.CheckCodeSlop(ctx, git, root, baseSHA, endSHA); err != nil {
+				return plugins.EnsureResultFail(err, "code-slop")
+			}
 		}
-		fmt.Println("PASS")
+		if err := plugins.CheckProjectGateWithStderr(ctx, root, nil, 120, os.Stderr); err != nil {
+			return plugins.EnsureResultFail(err, "routine-checks")
+		}
+		fmt.Println(plugins.FormatGateVerdict(true, nil, nil, 0))
 		return nil
 	default:
 		return fmt.Errorf("Неизвестная команда gates: %s", args[0])
@@ -1795,46 +1840,42 @@ func cmdInstall(ctx context.Context, args []string) error {
 		fmt.Print(`Использование: yah install [target] [флаги]
 
 Устанавливает и настраивает харнесс в проекте.
-В интерактивном терминале без флагов запускает мастер настройки;
-с -y/--yes, с флагами или вне TTY работает неинтерактивно.
+В интерактивном терминале запускает компактный мастер настройки (в т.ч. с --no-commit / --workspace);
+с -y/--yes, --dry-run, --with-hooks, --with-claude-hook или вне TTY работает неинтерактивно.
 
 Флаги:
   -y, --yes                         Не запрашивать интерактивный ввод (для скриптов и агентов)
-  --git-flow trunk|release|gitflow|env  Записать схему веток в .yah.json
   --workspace                       Инициализировать multi-repo контейнер (workspace.json)
   --with-hooks                      Установить/обновить git-гардрейлы
+  --with-claude-hook                Подключить SessionStart хук (yah flow status --reorient) в .claude/settings.json
   --dry-run                         Показать план без записи
   --no-commit                       Не создавать автоматический коммит
 `)
 		return nil
 	}
 	var opts installer.Options
-	hasScriptFlag := false
+	nonInteractiveFlag := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		switch arg {
-		case "--git-flow":
-			if i+1 >= len(args) || args[i+1] == "" {
-				return errors.New("--git-flow требует имя пресета")
-			}
-			i++
-			opts.GitFlow = args[i]
-			hasScriptFlag = true
-		case "-y", "--yes":
-			hasScriptFlag = true
-		case "--dry-run":
+		switch {
+		case arg == "--git-flow" || strings.HasPrefix(arg, "--git-flow="):
+			return errors.New("Флаг --git-flow удалён. Схема веток настраивается в интерактивном `yah install` / `yah sync` или через `git.branches` в `.yah.json` (см. `yah info git`).")
+		case arg == "-y" || arg == "--yes":
+			nonInteractiveFlag = true
+		case arg == "--dry-run":
 			opts.DryRun = true
-			hasScriptFlag = true
-		case "--with-hooks":
+			nonInteractiveFlag = true
+		case arg == "--with-hooks":
 			opts.WithHooks = true
-			hasScriptFlag = true
-		case "--workspace":
+			nonInteractiveFlag = true
+		case arg == "--with-claude-hook":
+			opts.WithClaudeHook = true
+			nonInteractiveFlag = true
+		case arg == "--workspace":
 			opts.WorkspaceMode = true
-			hasScriptFlag = true
-		case "--no-commit":
+		case arg == "--no-commit":
 			opts.NoCommit = true
-			hasScriptFlag = true
-		case "--register", "--unregister", "--migrate-from", "--sync", "--list", "--status":
+		case arg == "--register" || arg == "--unregister" || arg == "--migrate-from" || arg == "--sync" || arg == "--list" || arg == "--status":
 			sub := strings.TrimPrefix(arg, "--")
 			if sub == "migrate-from" {
 				sub = "migrate"
@@ -1850,8 +1891,12 @@ func cmdInstall(ctx context.Context, args []string) error {
 			opts.Target = arg
 		}
 	}
-	if !hasScriptFlag && interactiveTerminal() {
-		_, err := wizard.Run(ctx, wizard.Options{Target: opts.Target})
+	if !nonInteractiveFlag && interactiveTerminal() {
+		_, err := wizard.Run(ctx, wizard.Options{
+			Target:        opts.Target,
+			WorkspaceMode: opts.WorkspaceMode,
+			NoCommit:      opts.NoCommit,
+		})
 		return err
 	}
 	return installer.Run(ctx, core.NewExecGitRunner(), opts)
@@ -1861,19 +1906,24 @@ func cmdSync(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
 		fmt.Print(`Использование: yah sync [путь-к-проекту] [флаги]
 
-Синхронизирует файлы и установленные хуки харнесса в проекте (или multi-repo workspace) с текущей версией yah.
+Синхронизирует файлы, конфигурацию и установленные хуки харнесса в проекте (или multi-repo workspace) с текущей версией yah.
 Multi-repo режим и наличие хуков определяются автоматически.
 
 Флаги:
+  -y, --yes                         Пропустить интерактивный мастер обновления конфигурации
   --dry-run                         Показать план изменений без записи
   --no-commit                       Не создавать автоматический коммит
 `)
 		return nil
 	}
-	var opts installer.SyncOptions
+	opts := installer.SyncOptions{
+		SkipHints: true,
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
+		case "-y", "--yes":
+			opts.Yes = true
 		case "--dry-run":
 			opts.DryRun = true
 		case "--no-commit":
@@ -1888,7 +1938,30 @@ Multi-repo режим и наличие хуков определяются ав
 			opts.Target = arg
 		}
 	}
-	return installer.Sync(ctx, core.NewExecGitRunner(), opts)
+	git := core.NewExecGitRunner()
+	rep, err := installer.SyncWithReport(ctx, git, opts)
+	if err != nil {
+		return err
+	}
+	if !opts.DryRun && !opts.Yes && interactiveTerminal() && len(rep.PendingSteps) > 0 {
+		upRep, err := wizard.RunSyncUpgrade(ctx, wizard.SyncUpgradeOptions{
+			Target: rep.Target,
+			Git:    git,
+		})
+		if err != nil {
+			return err
+		}
+		if len(upRep.RootTouched) > 0 {
+			installer.CommitSyncFiles(ctx, git, rep.Target, opts.NoCommit, "chore(harness): upgrade .yah.json config", os.Stdout, os.Stderr, upRep.RootTouched)
+		}
+		rep.PendingSteps = nil
+		rep.SkippedSteps = upRep.SkippedSteps
+		rep.ServiceGitReminders = append(rep.ServiceGitReminders, upRep.ServiceGitReminders...)
+		rep.Hints = append(rep.Hints, upRep.Hints...)
+		rep.Warnings = append(rep.Warnings, upRep.Warnings...)
+	}
+	installer.PrintSyncSummary(ctx, git, rep, os.Stdout)
+	return nil
 }
 
 func cmdUpdate(ctx context.Context, args []string) error {
@@ -1938,7 +2011,7 @@ func cmdInfo(ctx context.Context, args []string) error {
   runtime [--runtime auto|orca|opencode|codex|claude|manual]   Активный рантайм и Capabilities
   models [--runtime auto|orca|opencode|codex|claude]           Доступные модели на машине
   git [--json]                                                 Роли и активные ветки
-  config                                                       Полная схема .yah.json и значения по умолчанию`
+  config [--schema] [--json] [ключ...]                         Выборочное чтение .yah.json или схемы`
 	if len(args) > 0 {
 		switch args[0] {
 		case "runtime":
@@ -1948,17 +2021,7 @@ func cmdInfo(ctx context.Context, args []string) error {
 		case "git":
 			return infoGit(ctx, args[1:])
 		case "config":
-			if hasHelpFlag(args[1:]) {
-				fmt.Println("Использование: yah info config — полная схема .yah.json и значения по умолчанию")
-				return nil
-			}
-			if len(args) > 1 {
-				return fmt.Errorf("Неизвестный параметр info config: %s", args[1])
-			}
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetEscapeHTML(false)
-			enc.SetIndent("", "  ")
-			return enc.Encode(core.ConfigSchema())
+			return cmdInfoConfig(ctx, args[1:])
 		}
 	}
 	if hasHelpFlag(args) {
@@ -1996,6 +2059,143 @@ func resolveInfoRoot(ctx context.Context) (string, core.GateConfig) {
 	}
 	cfg, _ := core.LoadGateConfig(root)
 	return root, cfg
+}
+
+func cmdInfoConfig(ctx context.Context, args []string) error {
+	if hasHelpFlag(args) {
+		fmt.Println(`Использование: yah info config [--schema] [--json] [ключ...]
+
+Без аргументов и флагов выводит полную JSON-схему .yah.json с отступами.
+С ключами выводит только запрошенные эффективные значения конфигурации:
+  yah info config <ключ...> [--json]
+  yah info config --schema [ключ...]`)
+		return nil
+	}
+	var schemaMode, jsonMode bool
+	var keys []string
+	for _, arg := range args {
+		switch arg {
+		case "--schema":
+			schemaMode = true
+		case "--json":
+			jsonMode = true
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("Неизвестный параметр info config: %s", arg)
+			}
+			keys = append(keys, arg)
+		}
+	}
+
+	if schemaMode {
+		res, err := core.QueryConfigSchema(keys...)
+		if err != nil {
+			return err
+		}
+		return encodeCompactJSON(os.Stdout, res)
+	}
+
+	if len(keys) == 0 {
+		if jsonMode {
+			return errors.New("Для --json укажите хотя бы один ключ или --schema")
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(core.ConfigSchema())
+	}
+
+	root, err := gitTopLevel(ctx)
+	if err != nil {
+		root, _ = os.Getwd()
+	}
+	cfg, err := core.LoadGateConfig(root)
+	if err != nil {
+		return err
+	}
+
+	type configItem struct {
+		key string
+		val any
+		set bool
+	}
+	items := make([]configItem, 0, len(keys))
+	for _, k := range keys {
+		val, set, err := core.QueryConfig(cfg, k)
+		if err != nil {
+			return err
+		}
+		items = append(items, configItem{key: k, val: val, set: set})
+	}
+
+	if jsonMode {
+		out := make(map[string]any, len(items))
+		for _, it := range items {
+			out[it.key] = it.val
+		}
+		return encodeCompactJSON(os.Stdout, out)
+	}
+
+	if len(items) == 1 {
+		it := items[0]
+		if !it.set {
+			return nil
+		}
+		if isConfigScalar(it.val) {
+			_, err := fmt.Fprintln(os.Stdout, it.val)
+			return err
+		}
+		return encodeCompactJSON(os.Stdout, it.val)
+	}
+
+	for _, it := range items {
+		if !it.set {
+			fmt.Fprintf(os.Stdout, "%s=\n", it.key)
+			continue
+		}
+		formatted, err := formatMultiConfigVal(it.val)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stdout, "%s=%s\n", it.key, formatted)
+	}
+	return nil
+}
+
+func isConfigScalar(v any) bool {
+	switch v.(type) {
+	case string, bool, int, int64, float64:
+		return true
+	default:
+		return false
+	}
+}
+
+func formatMultiConfigVal(v any) (string, error) {
+	if s, ok := v.(string); ok {
+		if !strings.ContainsAny(s, "\r\n") {
+			return s, nil
+		}
+		return marshalCompactJSONString(s)
+	}
+	if isConfigScalar(v) {
+		return fmt.Sprint(v), nil
+	}
+	return marshalCompactJSONString(v)
+}
+
+func encodeCompactJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func marshalCompactJSONString(v any) (string, error) {
+	var buf bytes.Buffer
+	if err := encodeCompactJSON(&buf, v); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 func resolveInfoRuntimeContext(ctx context.Context, args []string) (root, runtimeFlag string, cfg core.GateConfig, err error) {
@@ -2157,20 +2357,67 @@ func infoGit(ctx context.Context, args []string) error {
 	return nil
 }
 
+func isValidDocSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "..") {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func cmdDoc(args []string, out io.Writer) error {
 	if hasHelpFlag(args) {
-		fmt.Fprintln(out, "yah doc <orchestrator|planner|builder|reviewer|researcher|roles|имя документа>")
+		fmt.Fprintln(out, "yah doc <orchestrator|planner|builder|reviewer|researcher|roles|skill|skill/ref|packs/pack>")
 		return nil
 	}
-	if len(args) != 1 || strings.ContainsAny(args[0], "/\\") {
-		return errors.New("yah doc <name>")
+	if len(args) != 1 || args[0] == "" || strings.Contains(args[0], "\\") {
+		return errors.New("yah doc <name|skill/ref|packs/pack>")
 	}
-	name := strings.TrimSuffix(args[0], ".md")
-	for _, file := range []string{name, "role-" + name} {
-		if doc, ok := templates.ReadDoc("docs/agent-workflow/" + file + ".md"); ok {
+	parts := strings.Split(args[0], "/")
+	if len(parts) > 2 {
+		return errors.New("yah doc <name|skill/ref|packs/pack>")
+	}
+	for _, p := range parts {
+		if !isValidDocSegment(p) {
+			return fmt.Errorf("недопустимый путь документа %q", args[0])
+		}
+	}
+
+	var candidates []string
+	if len(parts) == 1 {
+		name := strings.TrimSuffix(parts[0], ".md")
+		if !isValidDocSegment(name) {
+			return fmt.Errorf("недопустимый путь документа %q", args[0])
+		}
+		candidates = []string{
+			"docs/agent-workflow/" + name + ".md",
+			"docs/agent-workflow/role-" + name + ".md",
+			".agents/skills/" + name + "/SKILL.md",
+		}
+	} else {
+		dir := parts[0]
+		file := strings.TrimSuffix(parts[1], ".md")
+		if !isValidDocSegment(file) {
+			return fmt.Errorf("недопустимый путь документа %q", args[0])
+		}
+		if dir == "packs" {
+			candidates = []string{"docs/agent-workflow/packs/" + file + ".md"}
+		} else {
+			candidates = []string{".agents/skills/" + dir + "/references/" + file + ".md"}
+		}
+	}
+
+	for _, rel := range candidates {
+		if doc, ok := templates.ReadDoc(rel); ok {
 			_, err := io.WriteString(out, doc)
 			return err
 		}
 	}
-	return fmt.Errorf("нет встроенного документа %q", name)
+	return fmt.Errorf("нет встроенного документа %q", args[0])
 }

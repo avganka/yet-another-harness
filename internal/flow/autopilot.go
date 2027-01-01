@@ -369,18 +369,21 @@ func shouldDisableAutoMerge(hctx *core.Context, state *core.FlowState) bool {
 	return core.HasPack(packs, "frontend") && strings.TrimSpace(hctx.Config.PreviewCommand) != ""
 }
 
-func autopilotAcceptedGuidance(slug, stopAt string) string {
+func autopilotAcceptedGuidance(slug, stopAt, finishMode string, commitArtifacts bool) string {
 	draftFlag := ""
 	if stopAt == "draft-pr" {
 		draftFlag = " --draft"
 	}
+	summaryStep := "сохрани summary.md рядом со спекой (что, где и почему изменено, SHA, проверки и вердикт) "
+	if finishMode == "local-merge" && !commitArtifacts {
+		summaryStep = "summary.md не требуется (не пиши его); выведи краткий итог прямо в чат "
+	}
 	return fmt.Sprintf(
 		"Автопилот завершил цикл ревью (accepted, stop_at=%s). "+
-			"Без повторного подтверждения пользователя: прочитай review.md и implementation.md, "+
-			"сохрани summary.md рядом со спекой (что, где и почему изменено, SHA, проверки и вердикт) "+
+			"Без повторного подтверждения пользователя: прочитай review.md и implementation.md, %s"+
 			"и сразу выполни FLOW finish-plan%s -> FLOW finish <FINGERPRINT>%s. "+
 			"При конфликте или ошибке finish-plan остановись и эскалируй пользователю. Не запускай FLOW cleanup автоматически.",
-		stopAt, draftFlag, draftFlag,
+		stopAt, summaryStep, draftFlag, draftFlag,
 	)
 }
 
@@ -529,13 +532,14 @@ func handleOrcaAutopilotCompletion(
 	state *core.FlowState,
 	save func(string) error,
 ) (*pendingDispatch, error) {
+	finishMode, commitArtifacts := finishGuidanceContext(hctx)
 	switch nextEvent {
 	case "limit", "blocked":
 		pauseAutopilot(state, nextEvent, fmt.Sprintf("Автопилот остановлен на этапе %s.", nextEvent))
 		if err := save(nextEvent); err != nil {
 			return nil, err
 		}
-		guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
+		guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection, finishMode, commitArtifacts)
 		msg := fmt.Sprintf("[yah] %s — %s, исправлений %d/3.\n%s\n%s", slug, nextEvent, count, autopilotPausedGuidance(slug, state.Auto), guidance)
 		return nil, notifyPlannerMsg(ctx, hctx, slug, state.Planner, msg)
 
@@ -549,7 +553,7 @@ func handleOrcaAutopilotCompletion(
 			if err := save(nextEvent); err != nil {
 				return nil, err
 			}
-			guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
+			guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection, finishMode, commitArtifacts)
 			msg := fmt.Sprintf("[yah] %s — %s, исправлений %d/3.\n%s\n%s", slug, nextEvent, count, autopilotPausedGuidance(slug, state.Auto), guidance)
 			return nil, notifyPlannerMsg(ctx, hctx, slug, state.Planner, msg)
 		}
@@ -560,7 +564,7 @@ func handleOrcaAutopilotCompletion(
 		pending, err := handleDispatch(ctx, hctx, stepOpts, nextEvent, count, specPath, implPath, reportPath, state, save)
 		if err != nil {
 			if state.Auto != nil && !state.Auto.Active && state.Auto.PausedReason == "manual_edit" {
-				guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
+				guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection, finishMode, commitArtifacts)
 				msg := fmt.Sprintf("[yah] %s — %s, исправлений %d/3.\n%s\n%s", slug, nextEvent, count, autopilotPausedGuidance(slug, state.Auto), guidance)
 				return nil, notifyPlannerMsg(ctx, hctx, slug, state.Planner, msg)
 			}
@@ -579,12 +583,12 @@ func handleOrcaAutopilotCompletion(
 			if err := save(nextEvent); err != nil {
 				return nil, err
 			}
-			guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
+			guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection, finishMode, commitArtifacts)
 			msg := fmt.Sprintf("[yah] %s — accepted, исправлений %d/3.\n%s\n%s", slug, count, autopilotPausedGuidance(slug, state.Auto), guidance)
 			return nil, notifyPlannerMsg(ctx, hctx, slug, state.Planner, msg)
 		}
 		if state.Auto.StopAt == "draft-pr" || state.Auto.StopAt == "finish" {
-			guidance := autopilotAcceptedGuidance(slug, state.Auto.StopAt)
+			guidance := autopilotAcceptedGuidance(slug, state.Auto.StopAt, finishMode, commitArtifacts)
 			msg := fmt.Sprintf("[yah] %s — accepted, исправлений %d/3.\n%s", slug, count, guidance)
 			return nil, notifyPlannerMsg(ctx, hctx, slug, state.Planner, msg)
 		}
@@ -592,12 +596,12 @@ func handleOrcaAutopilotCompletion(
 		if err := save(nextEvent); err != nil {
 			return nil, err
 		}
-		guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
+		guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection, finishMode, commitArtifacts)
 		msg := fmt.Sprintf("[yah] %s — accepted, исправлений %d/3.\n%s", slug, count, guidance)
 		return nil, notifyPlannerMsg(ctx, hctx, slug, state.Planner, msg)
 
 	default:
-		guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection)
+		guidance := plannerStageGuidance(slug, nextEvent, syncDone, state.RepeatedRejection, finishMode, commitArtifacts)
 		msg := fmt.Sprintf("[yah] %s — %s, исправлений %d/3.\n%s", slug, nextEvent, count, guidance)
 		return nil, notifyPlannerMsg(ctx, hctx, slug, state.Planner, msg)
 	}
@@ -738,7 +742,8 @@ func handleResume(
 		if err := save(stage); err != nil {
 			return nil, err
 		}
-		return nil, notifyPlannerMsg(ctx, hctx, opts.Slug, state.Planner, autopilotAcceptedGuidance(opts.Slug, state.Auto.StopAt))
+		finishMode, commitArtifacts := finishGuidanceContext(hctx)
+		return nil, notifyPlannerMsg(ctx, hctx, opts.Slug, state.Planner, autopilotAcceptedGuidance(opts.Slug, state.Auto.StopAt, finishMode, commitArtifacts))
 	}
 	// Active stage in Orca: just re-enable auto.active without duplicate dispatch.
 	return nil, save(stage)
@@ -837,7 +842,7 @@ func runHeadlessAutopilotLoop(
 				stepOpts.Action = stepAction
 				stepOpts.Arg = stepArg
 				var terr error
-				nextPending, terr = transitionLocked(ctx, hctx, stepOpts, state, save)
+				nextPending, _, terr = transitionLocked(ctx, hctx, stepOpts, state, save)
 				if terr != nil {
 					if state.Auto != nil && !state.Auto.Active && state.Auto.PausedReason == "manual_edit" {
 						loopErr = core.WithExitCode(core.ExitNeedsHuman, errors.New(state.Auto.PausedDetail))
@@ -901,14 +906,16 @@ func runHeadlessAutopilotLoop(
 		// Reached accepted with stop_at == "draft-pr" or "finish" in headless CLI.
 		if cur.EffectiveStage() == "accepted" && cur.Auto != nil && cur.Auto.Active &&
 			(cur.Auto.StopAt == "draft-pr" || cur.Auto.StopAt == "finish") {
-			if err := ensureSummaryMD(ctx, hctx, opts.Slug, &cur); err != nil {
-				if lockErr := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(st *core.FlowState, saveRaw func(string) error) error {
-					pauseAutopilot(st, "finish_error", err.Error())
-					return saveRaw(st.EffectiveStage())
-				}); lockErr != nil {
-					return lockErr
+			if !finish.SummaryOptional(hctx) {
+				if err := ensureSummaryMD(ctx, hctx, opts.Slug, &cur); err != nil {
+					if lockErr := hctx.Store.WithLock(ctx, hctx.Root, opts.Slug, func(st *core.FlowState, saveRaw func(string) error) error {
+						pauseAutopilot(st, "finish_error", err.Error())
+						return saveRaw(st.EffectiveStage())
+					}); lockErr != nil {
+						return lockErr
+					}
+					return core.WithExitCode(core.ExitNeedsHuman, err)
 				}
-				return core.WithExitCode(core.ExitNeedsHuman, err)
 			}
 			planOpts := finish.PlanOptions{
 				DraftOnly:        cur.Auto.StopAt == "draft-pr",

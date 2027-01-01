@@ -2,7 +2,9 @@ package council
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,14 +22,32 @@ func TestParseMemberSpecs(t *testing.T) {
 	if len(members) != 3 {
 		t.Fatalf("expected 3 members, got %d", len(members))
 	}
-	if members[0].CLI != "claude" || members[0].Model != "sonnet" || members[0].Lens != LensCritic {
+	if members[0].Agent != "claude" || members[0].Model != "sonnet" || members[0].Lens != LensCritic {
 		t.Fatalf("unexpected member[0]: %+v", members[0])
 	}
-	if members[1].CLI != "codex" || members[1].Model != "" || members[1].Lens != LensMinimalist {
+	if members[1].Agent != "codex" || members[1].Model != "" || members[1].Lens != LensMinimalist {
 		t.Fatalf("unexpected member[1]: %+v", members[1])
 	}
-	if members[2].CLI != "opencode" || members[2].Model != "openai/gpt-5" || members[2].Lens != LensArchitect {
+	if members[2].Agent != "opencode" || members[2].Model != "openai/gpt-5" || members[2].Lens != LensArchitect {
 		t.Fatalf("unexpected member[2]: %+v", members[2])
+	}
+
+	// Alias "agy" + legacy suffix, explicit "#effort", and colons inside model IDs.
+	ext, err := ParseMemberSpecs("agy:gemini-4-neon-high@minimalist,opencode:openrouter/model:free#high@critic,codex:gpt-6.3-astra#high")
+	if err != nil {
+		t.Fatalf("unexpected error for extended specs: %v", err)
+	}
+	if len(ext) != 3 {
+		t.Fatalf("expected 3 extended members, got %d", len(ext))
+	}
+	if ext[0].Agent != "antigravity" || ext[0].Model != "gemini-4-neon" || ext[0].Effort != "high" || ext[0].Lens != LensMinimalist {
+		t.Fatalf("unexpected ext[0]: %+v", ext[0])
+	}
+	if ext[1].Agent != "opencode" || ext[1].Model != "openrouter/model:free" || ext[1].Effort != "high" || ext[1].Lens != LensCritic {
+		t.Fatalf("unexpected ext[1]: %+v", ext[1])
+	}
+	if ext[2].Agent != "codex" || ext[2].Model != "gpt-6.3-astra" || ext[2].Effort != "high" || ext[2].Lens != LensArchitect {
+		t.Fatalf("unexpected ext[2]: %+v", ext[2])
 	}
 
 	if _, err := ParseMemberSpecs("unknowncli"); err == nil {
@@ -61,7 +81,7 @@ func TestResolveMembersAutoDetectAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m3) != 3 || m3[0].CLI != "claude" || m3[1].CLI != "codex" || m3[2].CLI != "agy" {
+	if len(m3) != 3 || m3[0].Agent != "claude" || m3[1].Agent != "codex" || m3[2].Agent != "antigravity" {
 		t.Fatalf("unexpected 3-CLI auto-detect: %+v", m3)
 	}
 	if m3[0].Lens != LensCritic || m3[1].Lens != LensMinimalist || m3[2].Lens != LensArchitect {
@@ -79,7 +99,7 @@ func TestResolveMembersAutoDetectAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m1) != 2 || m1[0].CLI != "codex" || m1[1].CLI != "codex" || m1[0].Lens == m1[1].Lens {
+	if len(m1) != 2 || m1[0].Agent != "codex" || m1[1].Agent != "codex" || m1[0].Lens == m1[1].Lens {
 		t.Fatalf("expected 2 opposing-lens sessions for single CLI, got: %+v", m1)
 	}
 
@@ -89,22 +109,22 @@ func TestResolveMembersAutoDetectAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m0) != 2 || m0[0].CLI != "manual" || m0[1].CLI != "manual" {
+	if len(m0) != 2 || m0[0].Agent != "manual" || m0[1].Agent != "manual" {
 		t.Fatalf("expected 2 manual members, got: %+v", m0)
 	}
 
 	// Config overrides auto-detect.
 	cfg := &core.CouncilConfig{
 		Members: []core.CouncilMemberConfig{
-			{CLI: "agy", Model: "gemini-2.5-pro", Effort: "high", Lens: "critic"},
-			{CLI: "claude", Model: "sonnet", Lens: "architect"},
+			{Agent: "agy", Model: "gemini-2.5-pro", Effort: "high", Lens: "critic"},
+			{Agent: "claude", Model: "sonnet", Lens: "architect"},
 		},
 	}
 	mc, err := ResolveMembers(nil, cfg, haveNone)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mc) != 2 || mc[0].CLI != "agy" || mc[0].Effort != "high" || mc[1].CLI != "claude" {
+	if len(mc) != 2 || mc[0].Agent != "antigravity" || mc[0].Effort != "high" || mc[1].Agent != "claude" {
 		t.Fatalf("expected config members, got: %+v", mc)
 	}
 }
@@ -149,10 +169,10 @@ func TestRunParallelReadOnlyFlagsPartialFailureAndRedaction(t *testing.T) {
 	alwaysFound := func(bin string) (string, error) { return "/bin/" + bin, nil }
 
 	members := []Member{
-		normalizeMember(Member{CLI: "claude", Model: "sonnet", Lens: LensCritic}, 0),
-		normalizeMember(Member{CLI: "codex", Effort: "high", Lens: LensMinimalist}, 1),
-		normalizeMember(Member{CLI: "agy", Lens: LensArchitect}, 2),
-		normalizeMember(Member{CLI: "opencode", Model: "openai/gpt-5", Lens: LensArchitect}, 3),
+		normalizeMember(Member{Agent: "claude", Model: "sonnet", Lens: LensCritic}, 0),
+		normalizeMember(Member{Agent: "codex", Effort: "high", Lens: LensMinimalist}, 1),
+		normalizeMember(Member{Agent: "antigravity", Model: "gemini-4-neon-high", Lens: LensArchitect}, 2),
+		normalizeMember(Member{Agent: "opencode", Model: "openai/gpt-5", Effort: "high", Lens: LensArchitect}, 3),
 	}
 
 	report, err := Run(context.Background(), Options{
@@ -180,13 +200,48 @@ func TestRunParallelReadOnlyFlagsPartialFailureAndRedaction(t *testing.T) {
 	if !strings.Contains(codexArgs, "-s read-only") || !strings.Contains(codexArgs, "--ephemeral") || !strings.Contains(codexArgs, "--effort high") {
 		t.Fatalf("codex missing read-only/ephemeral/effort flags: %s", codexArgs)
 	}
-	agyArgs := strings.Join(seenArgs["agy"], " ")
-	if !strings.Contains(agyArgs, "--mode plan") || !strings.Contains(agyArgs, "--sandbox") || !strings.Contains(agyArgs, "-p=") || strings.Contains(agyArgs, "--disable-slash-commands") {
-		t.Fatalf("agy must use --mode plan --sandbox and -p=<prompt> without --disable-slash-commands: %s", agyArgs)
+	agyRawArgs := seenArgs["agy"]
+	agyArgs := strings.Join(agyRawArgs, " ")
+	if slices.Contains(agyRawArgs, "--mode") ||
+		!slices.Contains(agyRawArgs, "--disable-slash-commands") ||
+		!slices.Contains(agyRawArgs, "--sandbox") ||
+		!strings.Contains(agyArgs, "--model gemini-4-neon") ||
+		!strings.Contains(agyArgs, "--effort high") ||
+		!strings.Contains(agyArgs, "--output-format json") ||
+		!strings.Contains(agyArgs, "-p=") {
+		t.Fatalf("agy must use --disable-slash-commands --sandbox --model --effort --output-format json --settings and -p=<prompt> without --mode: %s", agyArgs)
+	}
+	settingsIdx := slices.Index(agyRawArgs, "--settings")
+	if settingsIdx == -1 || settingsIdx+1 >= len(agyRawArgs) {
+		t.Fatalf("agy missing --settings <json>: %v", agyRawArgs)
+	}
+	var agySettings struct {
+		EnableTerminalSandbox bool   `json:"enableTerminalSandbox"`
+		ToolPermission        string `json:"toolPermission"`
+		Permissions           struct {
+			Deny  []string `json:"deny"`
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(agyRawArgs[settingsIdx+1]), &agySettings); err != nil {
+		t.Fatalf("agy --settings must be valid JSON: %v (raw=%q)", err, agyRawArgs[settingsIdx+1])
+	}
+	wantDeny := []string{"write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"}
+	wantAllow := []string{
+		"command(rg)", "command(grep)", "command(ls)", "command(find)",
+		"command(cat)", "command(head)", "command(tail)", "command(wc)", "command(tree)",
+		"command(git status)", "command(git diff)", "command(git log)",
+		"command(git show)", "command(git ls-files)", "command(git rev-parse)",
+	}
+	if !agySettings.EnableTerminalSandbox ||
+		agySettings.ToolPermission != "request-review" ||
+		!slices.Equal(agySettings.Permissions.Deny, wantDeny) ||
+		!slices.Equal(agySettings.Permissions.Allow, wantAllow) {
+		t.Fatalf("unexpected agy --settings: %+v", agySettings)
 	}
 	opencodeArgs := strings.Join(seenArgs["opencode"], " ")
-	if !strings.Contains(opencodeArgs, "--agent plan") || !strings.Contains(opencodeArgs, "--archived") || strings.Contains(opencodeArgs, "--auto") {
-		t.Fatalf("opencode must use --agent plan --archived and must NOT pass --auto: %s", opencodeArgs)
+	if !strings.Contains(opencodeArgs, "--agent plan") || !strings.Contains(opencodeArgs, "--archived") || !strings.Contains(opencodeArgs, "--model openai/gpt-5#high") || strings.Contains(opencodeArgs, "--auto") {
+		t.Fatalf("opencode must use --agent plan --archived --model openai/gpt-5#high and must NOT pass --auto: %s", opencodeArgs)
 	}
 
 	// Verify parsed verdicts & secret redaction.
@@ -220,7 +275,7 @@ func TestRunAllFailReturnsError(t *testing.T) {
 	report, err := Run(context.Background(), Options{
 		Dir:      "/repo",
 		Brief:    "Check idea",
-		Members:  []Member{normalizeMember(Member{CLI: "claude", Lens: LensCritic}, 0)},
+		Members:  []Member{normalizeMember(Member{Agent: "claude", Lens: LensCritic}, 0)},
 		Exec:     failExec,
 		LookPath: alwaysFound,
 	})
@@ -241,7 +296,7 @@ func TestDryRunDoesNotExecuteCLIsAndRedactsSecrets(t *testing.T) {
 	report, err := Run(context.Background(), Options{
 		Dir:     "/repo",
 		Brief:   "Check idea with code:\n```go\nvar tok = \"ghp_1234567890abcdefghijklmnop1234567890\"\n```",
-		Members: []Member{normalizeMember(Member{CLI: "claude", Lens: LensCritic}, 0)},
+		Members: []Member{normalizeMember(Member{Agent: "claude", Lens: LensCritic}, 0)},
 		DryRun:  true,
 		Exec:    execFn,
 	})
@@ -311,7 +366,7 @@ func TestProviderErrorEnvelopesAndEnvSanitizationAndBriefTruncation(t *testing.T
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	_, err := runMemberCLI(ctx, "/repo", normalizeMember(Member{CLI: "codex", Lens: LensCritic}, 0), "prompt", timeoutExec, nil)
+	_, err := runMemberCLI(ctx, "/repo", normalizeMember(Member{Agent: "codex", Lens: LensCritic}, 0), "prompt", timeoutExec, nil)
 	if err == nil || !strings.Contains(err.Error(), "таймаут") {
 		t.Fatalf("expected timeout error message, got: %v", err)
 	}
@@ -322,8 +377,8 @@ func TestDiversityWarningSingleFamilySingleSuccessAndMultiFamily(t *testing.T) {
 	sameCLI := &Report{
 		Dir: "/repo",
 		Results: []MemberResult{
-			{Member: normalizeMember(Member{CLI: "codex", Lens: LensCritic}, 0), Status: StatusOK, Verdict: "пересмотреть"},
-			{Member: normalizeMember(Member{CLI: "codex", Lens: LensMinimalist}, 1), Status: StatusOK, Verdict: "отклонить"},
+			{Member: normalizeMember(Member{Agent: "codex", Lens: LensCritic}, 0), Status: StatusOK, Verdict: "пересмотреть"},
+			{Member: normalizeMember(Member{Agent: "codex", Lens: LensMinimalist}, 1), Status: StatusOK, Verdict: "отклонить"},
 		},
 	}
 	mdSame := FormatMarkdown(sameCLI)
@@ -331,23 +386,23 @@ func TestDiversityWarningSingleFamilySingleSuccessAndMultiFamily(t *testing.T) {
 		t.Fatalf("expected single-family warning for same CLI, got:\n%s", mdSame)
 	}
 
-	// Same provider across different CLIs (claude + opencode:anthropic/..., agy:gemini + opencode:google/gemini, agy:claude + claude).
+	// Same provider across different CLIs (claude + opencode:anthropic/..., antigravity:gemini + opencode:google/gemini, antigravity:claude + claude).
 	for _, tc := range [][]MemberResult{
 		{
-			{Member: normalizeMember(Member{CLI: "claude", Model: "sonnet", Lens: LensCritic}, 0), Status: StatusOK},
-			{Member: normalizeMember(Member{CLI: "opencode", Model: "anthropic/claude-opus", Lens: LensMinimalist}, 1), Status: StatusOK},
+			{Member: normalizeMember(Member{Agent: "claude", Model: "sonnet", Lens: LensCritic}, 0), Status: StatusOK},
+			{Member: normalizeMember(Member{Agent: "opencode", Model: "anthropic/claude-opus", Lens: LensMinimalist}, 1), Status: StatusOK},
 		},
 		{
-			{Member: normalizeMember(Member{CLI: "agy", Model: "gemini-2.5-pro", Lens: LensCritic}, 0), Status: StatusOK},
-			{Member: normalizeMember(Member{CLI: "agy", Model: "gemini-2.5-flash", Lens: LensMinimalist}, 1), Status: StatusOK},
+			{Member: normalizeMember(Member{Agent: "antigravity", Model: "gemini-2.5-pro", Lens: LensCritic}, 0), Status: StatusOK},
+			{Member: normalizeMember(Member{Agent: "antigravity", Model: "gemini-2.5-flash", Lens: LensMinimalist}, 1), Status: StatusOK},
 		},
 		{
-			{Member: normalizeMember(Member{CLI: "agy", Model: "claude-sonnet", Lens: LensCritic}, 0), Status: StatusOK},
-			{Member: normalizeMember(Member{CLI: "claude", Lens: LensMinimalist}, 1), Status: StatusOK},
+			{Member: normalizeMember(Member{Agent: "antigravity", Model: "claude-sonnet", Lens: LensCritic}, 0), Status: StatusOK},
+			{Member: normalizeMember(Member{Agent: "claude", Lens: LensMinimalist}, 1), Status: StatusOK},
 		},
 		{
-			{Member: normalizeMember(Member{CLI: "agy", Model: "gemini-2.5-pro", Lens: LensCritic}, 0), Status: StatusOK},
-			{Member: normalizeMember(Member{CLI: "opencode", Model: "google/gemini-2.5-pro", Lens: LensMinimalist}, 1), Status: StatusOK},
+			{Member: normalizeMember(Member{Agent: "antigravity", Model: "gemini-2.5-pro", Lens: LensCritic}, 0), Status: StatusOK},
+			{Member: normalizeMember(Member{Agent: "opencode", Model: "google/gemini-2.5-pro", Lens: LensMinimalist}, 1), Status: StatusOK},
 		},
 	} {
 		if w := computeDiversityWarning(tc, false); !strings.Contains(w, "односемейный консилиум") {
@@ -359,8 +414,8 @@ func TestDiversityWarningSingleFamilySingleSuccessAndMultiFamily(t *testing.T) {
 	singleOK := &Report{
 		Dir: "/repo",
 		Results: []MemberResult{
-			{Member: normalizeMember(Member{CLI: "codex", Lens: LensCritic}, 0), Status: StatusOK},
-			{Member: normalizeMember(Member{CLI: "claude", Lens: LensMinimalist}, 1), Status: StatusError, Error: "quota"},
+			{Member: normalizeMember(Member{Agent: "codex", Lens: LensCritic}, 0), Status: StatusOK},
+			{Member: normalizeMember(Member{Agent: "claude", Lens: LensMinimalist}, 1), Status: StatusError, Error: "quota"},
 		},
 	}
 	mdSingle := FormatMarkdown(singleOK)
@@ -368,20 +423,28 @@ func TestDiversityWarningSingleFamilySingleSuccessAndMultiFamily(t *testing.T) {
 		t.Fatalf("expected single-participant warning, got:\n%s", mdSingle)
 	}
 
-	// Multi-family (opencode:openai/... + opencode:anthropic/... and codex + agy) -> no warning.
+	// Multi-family (opencode:openai/... + opencode:anthropic/..., codex + antigravity, and 3-member repo council) -> no warning.
 	multiOpencode := []MemberResult{
-		{Member: normalizeMember(Member{CLI: "opencode", Model: "openai/gpt-5", Lens: LensCritic}, 0), Status: StatusOK},
-		{Member: normalizeMember(Member{CLI: "opencode", Model: "anthropic/claude-sonnet", Lens: LensMinimalist}, 1), Status: StatusOK},
+		{Member: normalizeMember(Member{Agent: "opencode", Model: "openai/gpt-5", Lens: LensCritic}, 0), Status: StatusOK},
+		{Member: normalizeMember(Member{Agent: "opencode", Model: "anthropic/claude-sonnet", Lens: LensMinimalist}, 1), Status: StatusOK},
 	}
 	if w := computeDiversityWarning(multiOpencode, false); w != "" {
 		t.Fatalf("expected no warning for distinct opencode providers, got %q", w)
 	}
 	multiCLI := []MemberResult{
-		{Member: normalizeMember(Member{CLI: "codex", Lens: LensMinimalist}, 0), Status: StatusOK},
-		{Member: normalizeMember(Member{CLI: "agy", Lens: LensArchitect}, 1), Status: StatusOK},
+		{Member: normalizeMember(Member{Agent: "codex", Lens: LensMinimalist}, 0), Status: StatusOK},
+		{Member: normalizeMember(Member{Agent: "antigravity", Lens: LensArchitect}, 1), Status: StatusOK},
 	}
 	if w := computeDiversityWarning(multiCLI, false); w != "" {
-		t.Fatalf("expected no warning for codex + agy, got %q", w)
+		t.Fatalf("expected no warning for codex + antigravity, got %q", w)
+	}
+	threeFamilies := []MemberResult{
+		{Member: normalizeMember(Member{Agent: "codex", Model: "gpt-6.3-astra", Effort: "high", Lens: LensCritic}, 0), Status: StatusOK},
+		{Member: normalizeMember(Member{Agent: "antigravity", Model: "gemini-4-neon", Effort: "high", Lens: LensMinimalist}, 1), Status: StatusOK},
+		{Member: normalizeMember(Member{Agent: "opencode", Model: "opencode-go/glm-5.4", Lens: LensArchitect}, 2), Status: StatusOK},
+	}
+	if w := computeDiversityWarning(threeFamilies, false); w != "" {
+		t.Fatalf("expected no warning for 3 independent families, got %q", w)
 	}
 	if w := computeDiversityWarning(sameCLI.Results, true); w != "" {
 		t.Fatalf("expected no warning in dry-run, got %q", w)

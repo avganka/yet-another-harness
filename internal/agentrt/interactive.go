@@ -19,13 +19,20 @@ func OpenConversation(ctx context.Context, rt core.Runtime, root string, cfg cor
 	return opener.OpenConversation(ctx, root, cfg, title, prompt)
 }
 
-func runModelInteractiveCLI(ctx context.Context, root, bin string, cfg core.GateConfig, envVar, prompt string) error {
+func buildModelInteractiveArgs(agent string, cfg core.GateConfig, envVar, prompt string, withEffort bool) []string {
 	var args []string
-	if model := resolveRuntimeModel(cfg, "planner", envVar); model != "" {
+	if model, effort := resolveRuntimeModel(agent, cfg, "planner", false, envVar); model != "" {
 		args = append(args, "--model", model)
+		if withEffort && effort != "" {
+			args = append(args, "--effort", effort)
+		}
 	}
 	args = append(args, prompt)
-	return runInteractiveCLI(ctx, root, bin, args...)
+	return args
+}
+
+func runModelInteractiveCLI(ctx context.Context, root, bin, agent string, cfg core.GateConfig, envVar, prompt string, withEffort bool) error {
+	return runInteractiveCLI(ctx, root, bin, buildModelInteractiveArgs(agent, cfg, envVar, prompt, withEffort)...)
 }
 
 func runInteractiveCLI(ctx context.Context, root, bin string, args ...string) error {

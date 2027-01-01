@@ -1,5 +1,5 @@
 {
-  "embedded_docs": true,
+  "config_version": 1,
   "packs": [],
   "routine_checks": ["go vet ./...", "go test ./..."],
   "role_models": {
@@ -15,6 +15,13 @@
         "agent": "antigravity",
         "model": "gemini-4-neon",
         "effort": "high"
+      }
+    ],
+    "planner_quick": [
+      {
+        "agent": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "medium"
       }
     ],
     "builder": [
@@ -35,18 +42,19 @@
   "council": {
     "members": [
       {
-        "cli": "codex",
+        "agent": "codex",
         "model": "gpt-6.3-astra",
         "effort": "high",
         "lens": "critic"
       },
       {
-        "cli": "agy",
-        "model": "gemini-4-neon-high",
+        "agent": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "high",
         "lens": "minimalist"
       },
       {
-        "cli": "opencode",
+        "agent": "opencode",
         "model": "opencode-go/glm-5.4",
         "lens": "architect"
       }
@@ -56,6 +64,7 @@
     "default_branch": "master",
     "finish_mode": "local-merge",
     "commit_artifacts": "never",
+    "rules_note": "Релизные ветки release/vX.Y.Z именуются по SemVer от последнего тега v*: patch (Z+1) — только фиксы; minor (Y+1.0) — обратно совместимые фичи; major (X+1.0.0) — breaking changes.",
     "branches": {
       "master": { "tags": "v*" },
       "release": { "branch": "release/v*", "from": "master", "merge_to": ["master"] },

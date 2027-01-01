@@ -14,10 +14,10 @@ import (
 )
 
 // DomainPacksPlugin unifies domain pack prompt lenses (backend, frontend, ios, android,
-// devops, plus custom project packs in docs/agent-workflow/packs/<name>.md) and frontend
-// UI tooling context:
+// devops, plus custom project packs in docs/agent-workflow/packs/<name>.md) and domain
+// pack skills:
 //   - PromptStatic (15): role-specific checklist sections for active packs (sorted, no slug -> Prefix Prompt Cache preserved)
-//   - PromptStatic (25/30): heavy ui-design/SKILL.md (or compact workspace frontend summary) when frontend pack is active
+//   - PromptStatic (25/30): compact domain skill hints (multi-repo) or active domain SKILL.md via core.PackSkill (without references/)
 //   - PromptDynamic (40): disk-dependent frontend facts (detected UI stack, DESIGN.md, browser tools, local skills)
 type DomainPacksPlugin struct {
 	FallbackReadDoc func(rel string) (string, bool)
@@ -48,6 +48,7 @@ type packResolution struct {
 	isWS              bool
 	compactWS         bool
 	totalFrontend     int
+	totalBackend      int
 }
 
 type frontendTarget struct {
@@ -122,6 +123,12 @@ func resolveWorkspacePacks(
 		return packResolution{isWS: true, compactWS: compactWS}, idxErr
 	}
 	totalFrontend, _ := workspace.FrontendBackendCounts(idx)
+	totalBackend := 0
+	for _, r := range idx.Repos {
+		if core.HasPack(r.Packs, "backend") || r.Kind == "backend" {
+			totalBackend++
+		}
+	}
 
 	dispatched := isDispatchedRole(ev.Role)
 	var names []string
@@ -176,6 +183,7 @@ func resolveWorkspacePacks(
 		isWS:              true,
 		compactWS:         compactWS,
 		totalFrontend:     totalFrontend,
+		totalBackend:      totalBackend,
 	}, nil
 }
 
@@ -312,12 +320,12 @@ func (p *DomainPacksPlugin) addStaticSections(ctx context.Context, hctx *core.Co
 		}
 	}
 
-	// 2. Heavy ui-design/SKILL.md or compact workspace frontend summary (priority 25/30).
+	// 2. Compact workspace domain skill hints (priority 25) or active domain SKILL.md (priority 30).
 	if res.isWS && res.compactWS && !res.hasExplicitChoice && !isDispatchedRole(ev.Role) {
 		if res.totalFrontend > 0 {
 			if ev.Role == "planner" {
 				ev.AddStatic("frontend-ui-compact", 25, fmt.Sprintf(
-					"## Фронтенд и UI-контекст\nВ workspace зарегистрировано %d frontend-сервисов. Если задача затрагивает frontend — уточни его стек и наличие `DESIGN.md` через `yah workspace info <name>` и прочитай `.agents/skills/ui-design/SKILL.md`; визуальные варианты/прототип до кода готовь только по явному согласию пользователя, а на `ready`/`accepted` предлагай превью через `FLOW preview`.",
+					"## Фронтенд и UI-контекст\nВ workspace зарегистрировано %d frontend-сервисов. Если задача затрагивает frontend — уточни его стек и наличие `DESIGN.md` через `yah workspace info <name>` и прочитай `.agents/skills/ui-design/SKILL.md` (или `yah doc ui-design`); визуальные варианты/прототип до кода готовь только по явному согласию пользователя, а на `ready`/`accepted` предлагай превью через `FLOW preview`.",
 					res.totalFrontend,
 				))
 			} else {
@@ -327,18 +335,43 @@ func (p *DomainPacksPlugin) addStaticSections(ctx context.Context, hctx *core.Co
 				))
 			}
 		}
+		if res.totalBackend > 0 {
+			ev.AddStatic("backend-safety-compact", 26, fmt.Sprintf(
+				"## Бэкенд-контекст\nВ workspace зарегистрировано %d backend-сервисов. Если задача затрагивает backend — уточни контракты и инварианты сервиса через `yah workspace info <name>` и прочитай `.agents/skills/backend-safety/SKILL.md` (или `yah doc backend-safety`).",
+				res.totalBackend,
+			))
+		}
 		return nil
 	}
 
-	if ev.Role == "researcher" || !core.HasPack(res.packs, "frontend") {
+	if ev.Role == "researcher" || len(res.packs) == 0 {
 		return nil
 	}
-	// In multi-repo Planner without an explicit frontend pack choice, keep it lightweight until affected repos are known.
+	// In multi-repo Planner without an explicit pack choice, keep it lightweight until affected repos are known.
 	if res.isWS && ev.Role == "planner" && !res.hasExplicitChoice {
 		return nil
 	}
-	if skillText, ok := p.readLocalOrEmbedded(hctx.Root, ".agents/skills/ui-design/SKILL.md"); ok && skillText != "" {
-		ev.AddStatic("ui-design-skill", 30, "--- ui-design/SKILL.md ---\n"+skillText)
+
+	seenSkill := map[string]bool{}
+	var skillNames []string
+	for _, pack := range res.packs {
+		skill, ok := core.PackSkill(pack)
+		if !ok || seenSkill[skill] {
+			continue
+		}
+		seenSkill[skill] = true
+		skillNames = append(skillNames, skill)
+	}
+	sort.Strings(skillNames)
+
+	var skillBlocks []string
+	for _, skill := range skillNames {
+		if skillText, ok := p.readLocalOrEmbedded(hctx.Root, ".agents/skills/"+skill+"/SKILL.md"); ok && skillText != "" {
+			skillBlocks = append(skillBlocks, "--- "+skill+"/SKILL.md ---\n"+skillText)
+		}
+	}
+	if len(skillBlocks) > 0 {
+		ev.AddStatic("domain-pack-skills", 30, strings.Join(skillBlocks, "\n\n"))
 	}
 	return nil
 }

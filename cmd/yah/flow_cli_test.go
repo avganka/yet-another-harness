@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"yah/internal/core"
@@ -145,5 +147,191 @@ func TestRunMapsFlowExitCodes(t *testing.T) {
 		if code := run([]string{"flow", "demo", "resume", "--runtime", "codex", "--step-timeout", "1s"}); code != core.ExitBudgetExceeded {
 			t.Fatalf("expected ExitBudgetExceeded (5) on step_timeout, got %d", code)
 		}
+	}
+}
+
+func TestRunFlowReorient(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	_ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x\n"), 0o644)
+	for _, args := range [][]string{
+		{"add", "."},
+		{"commit", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	// 1. --reorient with non-status action returns ExitError.
+	if code := run([]string{"flow", "demo", "build", "--reorient"}); code != core.ExitError {
+		t.Fatalf("expected ExitError for build --reorient, got %d", code)
+	}
+
+	// 2. status --reorient with no active feature silently exits 0.
+	if code := run([]string{"flow", "status", "--reorient"}); code != core.ExitOK {
+		t.Fatalf("expected ExitOK for status --reorient with no active feature, got %d", code)
+	}
+
+	// 3. explicit slug status --reorient exits 0 even in stage new.
+	if code := run([]string{"flow", "demo", "status", "--reorient"}); code != core.ExitOK {
+		t.Fatalf("expected ExitOK for explicit demo status --reorient, got %d", code)
+	}
+
+	// 4. regular status without --reorient still works.
+	if code := run([]string{"flow", "demo", "status"}); code != core.ExitOK {
+		t.Fatalf("expected ExitOK for regular status, got %d", code)
+	}
+}
+
+func TestRunFlowCleanupFlag(t *testing.T) {
+	base := t.TempDir()
+	mainDir := filepath.Join(base, "main")
+	wtDir := filepath.Join(base, "wt")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := core.NewExecGitRunner()
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := git.Run(ctx, mainDir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(mainDir, "a.txt"), []byte("x\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(mainDir, ".yah.json"), []byte(`{"git":{"finish_mode":"local-merge","commit_artifacts":"never"}}`), 0o644)
+	_, _ = git.Run(ctx, mainDir, "add", ".")
+	_, _ = git.Run(ctx, mainDir, "commit", "-m", "init")
+	baseSHA, _ := git.Run(ctx, mainDir, "rev-parse", "HEAD")
+
+	if _, err := git.Run(ctx, mainDir, "worktree", "add", "-b", "feature/demo", wtDir, baseSHA); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(wtDir, "b.txt"), []byte("y\n"), 0o644)
+	_, _ = git.Run(ctx, wtDir, "add", "b.txt")
+	_, _ = git.Run(ctx, wtDir, "commit", "-m", "feat")
+	endSHA, _ := git.Run(ctx, wtDir, "rev-parse", "HEAD")
+
+	specDir := filepath.Join(wtDir, "docs", "features", "demo")
+	_ = os.MkdirAll(specDir, 0o755)
+	spec := "# Spec\n- Ревизия — 1\n- Состояние — согласована\n\n## Критерии приёмки\n- ok\n"
+	analysis := "# Analysis\n- Базовый SHA всей фичи — " + baseSHA + "\n"
+	impl := "# Impl\n- Ревизия spec.md — 1\n- Состояние — готова к ревью\n- Базовый SHA всей фичи — " + baseSHA + "\n- Итоговый SHA кода — " + endSHA + "\n"
+	review := "# Review\n- Ревизия spec.md — 1\n- Базовый SHA всей фичи — " + baseSHA + "\n- Итоговый SHA кода — " + endSHA + "\n- Вердикт — принято\n"
+	_ = os.WriteFile(filepath.Join(specDir, "spec.md"), []byte(spec), 0o644)
+	_ = os.WriteFile(filepath.Join(specDir, "analysis.md"), []byte(analysis), 0o644)
+	_ = os.WriteFile(filepath.Join(specDir, "implementation.md"), []byte(impl), 0o644)
+	_ = os.WriteFile(filepath.Join(specDir, "review.md"), []byte(review), 0o644)
+
+	store := core.NewFileStateStore(git)
+	if err := store.WithLock(ctx, wtDir, "demo", func(s *core.FlowState, save func(string) error) error {
+		s.Spec = core.BytesDigest([]byte(spec))
+		s.Implementation = core.BytesDigest([]byte(impl))
+		s.Report = core.BytesDigest([]byte(review))
+		s.Rev = "1"
+		s.End = endSHA
+		s.Approved = endSHA
+		return save("accepted")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(wtDir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	// 1. --cleanup with action != finish returns ExitError (1).
+	if code := run([]string{"flow", "demo", "status", "--cleanup"}); code != core.ExitError {
+		t.Fatalf("expected ExitError for status --cleanup, got %d", code)
+	}
+
+	// 2. --cleanup with finish_mode != local-merge returns ExitError (1).
+	_ = os.WriteFile(filepath.Join(wtDir, ".yah.json"), []byte(`{"git":{"finish_mode":"manual","commit_artifacts":"never"}}`), 0o644)
+	if code := run([]string{"flow", "demo", "finish", "deadbeef", "--cleanup", "--runtime", "manual"}); code != core.ExitError {
+		t.Fatalf("expected ExitError for finish --cleanup in manual mode, got %d", code)
+	}
+
+	// 3. Restore local-merge + commit_artifacts=never, add ignored file to test exit 1 on partial cleanup failure.
+	_, _ = git.Run(ctx, wtDir, "checkout", "--", ".yah.json")
+	commonDir, _ := core.GitCommonDir(ctx, git, wtDir)
+	_ = os.MkdirAll(filepath.Join(commonDir, "info"), 0o755)
+	_ = os.WriteFile(filepath.Join(commonDir, "info", "exclude"), []byte("keep.local\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(wtDir, "keep.local"), []byte("x\n"), 0o644)
+
+	// Get fingerprint using yah flow demo finish-plan --runtime manual.
+	captureRun := func(args []string) (int, string) {
+		origOut := os.Stdout
+		r, w, _ := os.Pipe()
+		os.Stdout = w
+		code := run(args)
+		_ = w.Close()
+		os.Stdout = origOut
+		var buf [64 * 1024]byte
+		n, _ := r.Read(buf[:])
+		_ = r.Close()
+		return code, string(buf[:n])
+	}
+	code, fpOut := captureRun([]string{"flow", "demo", "finish-plan", "--runtime", "manual"})
+	if code != core.ExitOK {
+		t.Fatalf("expected ExitOK for finish-plan, got %d (%s)", code, fpOut)
+	}
+	var planMap map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(fpOut)), &planMap); err != nil {
+		t.Fatalf("unmarshal finish-plan: %v (%s)", err, fpOut)
+	}
+	fp, _ := planMap["fingerprint"].(string)
+	if fp == "" {
+		t.Fatalf("empty fingerprint in %s", fpOut)
+	}
+
+	// 4. finish --cleanup with ignored file -> ExitError (1), stage=merged, cleanup_error in stdout.
+	code, finishOut := captureRun([]string{"flow", "demo", "finish", fp, "--cleanup", "--runtime", "manual"})
+	if code != core.ExitError {
+		t.Fatalf("expected ExitError (1) on partial cleanup failure, got %d (%s)", code, finishOut)
+	}
+	lines := strings.Split(strings.TrimSpace(finishOut), "\n")
+	var mergedMap map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &mergedMap); err != nil {
+		t.Fatalf("unmarshal finish --cleanup: %v (%s)", err, finishOut)
+	}
+	if mergedMap["cleanup_error"] == nil || mergedMap["commit"] == nil {
+		t.Fatalf("expected commit and cleanup_error in %#v", mergedMap)
+	}
+	commitSHA, _ := mergedMap["commit"].(string)
+
+	// Remove ignored file and recover with cleanup -> ExitOK (0).
+	_ = os.Remove(filepath.Join(wtDir, "keep.local"))
+	if code := run([]string{"flow", "demo", "cleanup", commitSHA, "--runtime", "manual"}); code != core.ExitOK {
+		t.Fatalf("expected ExitOK (0) on recovery cleanup, got %d", code)
+	}
+	if err := os.Chdir(mainDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wtDir); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree removed, stat err=%v", err)
 	}
 }

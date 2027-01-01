@@ -3,11 +3,14 @@ package usage
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"yah/internal/core"
 )
@@ -302,5 +305,377 @@ func TestMatchingBoundariesNoFalsePositives(t *testing.T) {
 	got := scanClaude(claudeDir, "auth", wtAuth)
 	if len(got) != 0 {
 		t.Errorf("scanClaude falsely matched sibling worktree auth-v2: %+v", got)
+	}
+}
+
+func TestAntigravityRoleDetectionFallbackSubagentAndIsolation(t *testing.T) {
+	// 1. Static markers in detectRoleFromText
+	for _, r := range []string{"planner", "builder", "reviewer", "researcher"} {
+		if got, _ := detectRoleFromText("<!-- yah:worker role="+r+" -->\nПривет", "demo"); got != r {
+			t.Errorf("detectRoleFromText(worker %s) = %q, want %s", r, got, r)
+		}
+		if got, _ := detectRoleFromText("<!-- yah:role="+r+" -->\nПривет", "demo"); got != r {
+			t.Errorf("detectRoleFromText(role %s) = %q, want %s", r, got, r)
+		}
+	}
+
+	repo := initTestRepo(t)
+	git := core.NewExecGitRunner()
+	wt := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(wt); err == nil {
+		wt = resolved
+	}
+	// Set StartedAt and TargetBranch in FlowState for live duration_sec/target_branch test.
+	if err := core.NewFileStateStore(git).WithLock(context.Background(), repo, "my-feat", func(s *core.FlowState, save func(string) error) error {
+		s.StartedAt = 1700000000
+		s.TargetBranch = "release/v0.4.0"
+		return save("building")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	agyDir := t.TempDir()
+	makeConv := func(convID, transcript, full string) {
+		dir := filepath.Join(agyDir, "sess1", "brain", convID, ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(transcript), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if full != "" {
+			if err := os.WriteFile(filepath.Join(dir, "transcript_full.jsonl"), []byte(full), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Conv 1: Truncated USER_INPUT in transcript.jsonl -> fallback to >64KB transcript_full.jsonl (planner, old format without <!-- yah:worker -->)
+	// Also includes a follow-up USER_INPUT quoting another slug to verify it does not falsely discard the matched session.
+	bigPad := strings.Repeat("x", 70*1024)
+	fullConv1, _ := json.Marshal(map[string]any{
+		"type":    "USER_INPUT",
+		"content": bigPad + "\nТы Planner · my-feat. Работай только в " + wt,
+	})
+	makeConv("c-planner",
+		`{"type":"USER_INPUT","content":"<truncated 70000 chars>","truncated_fields":["content"]}`+"\n"+
+			`{"type":"USER_INPUT","content":"Сравни с Planner · other-feat"}`+"\n"+
+			`{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":100,"cache_read_tokens":900,"output_tokens":50}`+"\n",
+		string(fullConv1)+"\n",
+	)
+
+	// Conv 2: Subagent (no USER_INPUT, has SYSTEM_MESSAGE + tool_calls referencing wt)
+	makeConv("c-subagent",
+		`{"type":"SYSTEM_MESSAGE","content":"Subagent context"}`+"\n"+
+			`{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":200,"cache_read_tokens":800,"output_tokens":40,"tool_calls":[{"args":{"path":"`+wt+`/file.go"}}]}`+"\n",
+		"",
+	)
+
+	// Conv 3: Orchestrator/regular chat (has USER_INPUT without YAH role marker, even in transcript_full.jsonl, with tool_calls referencing wt) -> MUST be excluded
+	makeConv("c-orch",
+		`{"type":"USER_INPUT","content":"Посмотри файл в `+wt+`"}`+"\n"+
+			`{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":500,"cache_read_tokens":500,"output_tokens":100,"tool_calls":[{"args":{"path":"`+wt+`/a.go"}}]}`+"\n",
+		`{"type":"USER_INPUT","content":"Посмотри файл в `+wt+`"}`+"\n",
+	)
+
+	// Conv 4: Cross-feature contamination (explicit marker for other-feat, even with tool_calls referencing wt) -> MUST be excluded
+	makeConv("c-other",
+		`{"type":"USER_INPUT","content":"Ты Builder · other-feat. Работай только в /other/wt"}`+"\n"+
+			`{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":700,"cache_read_tokens":300,"output_tokens":100,"tool_calls":[{"args":{"path":"`+wt+`/b.go"}}]}`+"\n",
+		"",
+	)
+
+	rep, err := Collect(context.Background(), git, repo, Options{
+		Slug:              "my-feat",
+		Worktree:          wt,
+		AgySessionsDir:    agyDir,
+		CodexSessionsDir:  filepath.Join(t.TempDir(), "none"),
+		ClaudeProjectsDir: filepath.Join(t.TempDir(), "none"),
+		OpenCodeDBPath:    filepath.Join(t.TempDir(), "none.db"),
+		Now:               func() time.Time { return time.Unix(1700000754, 0) }, // 754s = 12m34s
+		YahVersion:        "v0.4.0",
+	})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(rep.Sessions) != 2 {
+		t.Fatalf("expected 2 sessions (planner + subagent), got %d: %+v", len(rep.Sessions), rep.Sessions)
+	}
+	if rep.ByRole["planner"].TotalTokens() != 1050 {
+		t.Errorf("unexpected planner tokens: %+v", rep.ByRole["planner"])
+	}
+	if rep.ByRole["subagent"].TotalTokens() != 1040 {
+		t.Errorf("unexpected subagent tokens: %+v", rep.ByRole["subagent"])
+	}
+	if _, hasUnknown := rep.ByRole["unknown"]; hasUnknown {
+		t.Errorf("expected no unknown role, got %+v", rep.ByRole["unknown"])
+	}
+	if rep.DurationSec != 754 {
+		t.Errorf("expected DurationSec=754, got %d", rep.DurationSec)
+	}
+	if rep.TargetBranch != "release/v0.4.0" || rep.YahVersion != "v0.4.0" {
+		t.Errorf("expected TargetBranch=release/v0.4.0 YahVersion=v0.4.0, got %q / %q", rep.TargetBranch, rep.YahVersion)
+	}
+	formatted := FormatReport(rep)
+	if !strings.Contains(formatted, "subagent") || !strings.Contains(formatted, "12m34s") || !strings.Contains(formatted, "release/v0.4.0") || !strings.Contains(formatted, "v0.4.0") {
+		t.Errorf("FormatReport missing subagent, 12m34s, target_branch, or yah_version:\n%s", formatted)
+	}
+}
+
+func TestOpenCodeTurnsAndDurationFormatting(t *testing.T) {
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		t.Skip("sqlite3 not installed")
+	}
+	wt := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(wt); err == nil {
+		wt = resolved
+	}
+
+	// 1. DB with session_message table -> turns counted
+	dbWithMsgs := filepath.Join(t.TempDir(), "opencode1.db")
+	sql1 := fmt.Sprintf(`
+CREATE TABLE session_v2 (id TEXT, directory TEXT, title TEXT, model TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER);
+CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER);
+INSERT INTO session_v2 VALUES ('oc-1', '%s', 'Builder · demo', 'opencode-go/glm-5.4', 100, 50, 0, 900, 0);
+INSERT INTO session_message VALUES ('m1', 'oc-1', 'user', 1), ('m2', 'oc-1', 'assistant', 2), ('m3', 'oc-1', 'assistant', 3);
+`, strings.ReplaceAll(wt, "'", "''"))
+	if out, err := exec.Command("sqlite3", dbWithMsgs, sql1).CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3 init 1: %v (%s)", err, out)
+	}
+	got1 := scanOpenCode(context.Background(), dbWithMsgs, "demo", wt)
+	if len(got1) != 1 || got1[0].Usage.Turns != 2 || got1[0].Role != "builder" {
+		t.Fatalf("expected 1 session with Turns=2 and role=builder, got %+v", got1)
+	}
+
+	// 2. DB without session_message table -> graceful fallback turns=0
+	dbNoMsgs := filepath.Join(t.TempDir(), "opencode2.db")
+	sql2 := fmt.Sprintf(`
+CREATE TABLE session_v2 (id TEXT, directory TEXT, title TEXT, model TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER);
+INSERT INTO session_v2 VALUES ('oc-2', '%s', 'Planner · demo', 'opencode-go/glm-5.4', 100, 50, 0, 900, 0);
+`, strings.ReplaceAll(wt, "'", "''"))
+	if out, err := exec.Command("sqlite3", dbNoMsgs, sql2).CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3 init 2: %v (%s)", err, out)
+	}
+	got2 := scanOpenCode(context.Background(), dbNoMsgs, "demo", wt)
+	if len(got2) != 1 || got2[0].Usage.Turns != 0 || got2[0].Role != "planner" {
+		t.Fatalf("expected 1 session with Turns=0 and role=planner, got %+v", got2)
+	}
+}
+
+func TestDurationAndMetaFormatting(t *testing.T) {
+	// Duration, target_branch, yah_version formatting in FormatAllSummaries & FormatReport
+	summaries := []TaskSummary{
+		{Slug: "with-dur", Event: "accepted", Timestamp: 1700000000, DurationSec: 3900, TargetBranch: "main", YahVersion: "v0.4.0", Usage: MetricsSnapshot{TokenUsage: core.TokenUsage{InputTokens: 100}, TotalTokens: 100}},
+		{Slug: "old-task", Event: "merged", Timestamp: 1699990000, DurationSec: 0, Usage: MetricsSnapshot{TokenUsage: core.TokenUsage{InputTokens: 100}, TotalTokens: 100}},
+	}
+	allOut := FormatAllSummaries(summaries)
+	if !strings.Contains(allOut, "1h05m") || !strings.Contains(allOut, "main") || !strings.Contains(allOut, "v0.4.0") || !strings.Contains(allOut, " - ") {
+		t.Errorf("unexpected FormatAllSummaries output:\n%s", allOut)
+	}
+	noDurReport := FormatReport(TaskReport{Slug: "old-task", Source: "metrics_history", Total: core.TokenUsage{InputTokens: 100}})
+	if strings.Contains(noDurReport, "длительность") || strings.Contains(noDurReport, "Целевая ветка") || strings.Contains(noDurReport, "Версия yah") {
+		t.Errorf("expected no empty metadata lines when DurationSec/TargetBranch/YahVersion are empty:\n%s", noDurReport)
+	}
+}
+
+func TestExtendedProviderTelemetryAndDiffLines(t *testing.T) {
+	repo := initTestRepo(t)
+	git := core.NewExecGitRunner()
+	wtDir := filepath.Join(t.TempDir(), "ext-feat")
+	runGit(t, repo, "worktree", "add", "-b", "feat/ext-feat", wtDir)
+	if resolved, err := filepath.EvalSymlinks(wtDir); err == nil {
+		wtDir = resolved
+	}
+
+	// Commit a code change (+2 lines) and a docs/features/ext-feat/ file (excluded) in wtDir.
+	baseSHA, err := git.Run(context.Background(), wtDir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "code.go"), []byte("package main\nvar x = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wtDir, "docs", "features", "ext-feat"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "docs", "features", "ext-feat", "spec.md"), []byte("a\nb\nc\nd\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, wtDir, "add", ".")
+	runGit(t, wtDir, "commit", "-m", "add code")
+	if err := core.NewFileStateStore(git).WithLock(context.Background(), wtDir, "ext-feat", func(s *core.FlowState, save func(string) error) error {
+		s.ReviewBase = baseSHA
+		return save("building")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Antigravity: USER_INPUT + ask_question + tool_calls + <truncated N bytes>
+	agyDir := t.TempDir()
+	agyLogDir := filepath.Join(agyDir, "s1", "brain", "c1", ".system_generated", "logs")
+	if err := os.MkdirAll(agyLogDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyLines := strings.Join([]string{
+		`{"type":"USER_INPUT","content":"Ты Planner · ext-feat. Работай только в ` + wtDir + `"}`,
+		`{"type":"PLANNER_RESPONSE","model":"gemini-4","input_tokens":100,"output_tokens":50,"content":"hello","tool_calls":[{"name":"ask_question","args":{}}]}`,
+		`{"type":"PLANNER_RESPONSE","model":"gemini-4","input_tokens":100,"output_tokens":60,"content":"abc<truncated 100 bytes>","truncated_fields":["content"]}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(agyLogDir, "transcript.jsonl"), []byte(agyLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Codex: task_started, function_call with turn_id, assistant message visible_chars
+	codexDir := t.TempDir()
+	codexDayDir := filepath.Join(codexDir, "2027", "01", "01")
+	if err := os.MkdirAll(codexDayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexLines := strings.Join([]string{
+		`{"type":"session_meta","payload":{"session_id":"codex-ext","cwd":"` + wtDir + `"}}`,
+		`{"type":"turn_context","payload":{"cwd":"` + wtDir + `","model":"gpt-6","turn_id":"t1"}}`,
+		`{"type":"event_msg","payload":{"type":"task_started"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"<environment_context>env</environment_context>"},{"text":"Ты Builder · ext-feat"}]}}`,
+		`{"type":"response_item","payload":{"type":"function_call","turn_id":"t1"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"text":"done!"}]}}`,
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":50,"total_tokens":150}}}}`,
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":100,"total_tokens":300}}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(codexDayDir, "rollout.jsonl"), []byte(codexLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Claude: user (!isMeta, non-tool_result vs tool_result), tool_use, text dedup, thinking_tokens
+	claudeDir := t.TempDir()
+	claudeProjDir := filepath.Join(claudeDir, encodeClaudeProjectDir(wtDir))
+	if err := os.MkdirAll(claudeProjDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claudeLines := strings.Join([]string{
+		`{"sessionId":"claude-ext","type":"user","message":{"role":"user","content":"Ты Reviewer · ext-feat"}}`,
+		`{"sessionId":"claude-ext","type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}`,
+		`{"sessionId":"claude-ext","type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}`,
+		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-sonnet","content":[{"type":"tool_use","name":"bash"}],"usage":{"input_tokens":50,"output_tokens":100,"output_tokens_details":{"thinking_tokens":40}}}}`,
+		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m2","role":"assistant","model":"claude-sonnet","content":[{"type":"text","text":"12345"}],"usage":{"input_tokens":50,"output_tokens":60}}}`,
+		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m2","role":"assistant","model":"claude-sonnet","content":[{"type":"text","text":"67890"}],"usage":{"input_tokens":50,"output_tokens":80}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(claudeProjDir, "claude-ext.jsonl"), []byte(claudeLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. OpenCode (if sqlite3 available)
+	openCodeDB := filepath.Join(t.TempDir(), "none.db")
+	if _, err := exec.LookPath("sqlite3"); err == nil {
+		openCodeDB = filepath.Join(t.TempDir(), "oc.db")
+		sql := fmt.Sprintf(`
+CREATE TABLE session_v2 (id TEXT, directory TEXT, title TEXT, model TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER);
+CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER);
+CREATE TABLE session_part (id TEXT, session_id TEXT, message_id TEXT, type TEXT, data TEXT);
+INSERT INTO session_v2 VALUES ('oc-ext', '%s', 'Researcher · ext-feat', 'oc/model', 100, 50, 10, 0, 0);
+INSERT INTO session_message VALUES ('u1','oc-ext','user',1), ('a1','oc-ext','assistant',2), ('a2','oc-ext','assistant',3);
+INSERT INTO session_part VALUES ('p1','oc-ext','a1','tool','{}'), ('p2','oc-ext','a2','text','{"text":"abcdef"}');
+`, strings.ReplaceAll(wtDir, "'", "''"))
+		if out, err := exec.Command("sqlite3", openCodeDB, sql).CombinedOutput(); err != nil {
+			t.Fatalf("sqlite3 init: %v (%s)", err, out)
+		}
+	}
+
+	rep, err := Collect(context.Background(), git, repo, Options{
+		Slug:              "ext-feat",
+		Worktree:          wtDir,
+		AgySessionsDir:    agyDir,
+		CodexSessionsDir:  codexDir,
+		ClaudeProjectsDir: claudeDir,
+		OpenCodeDBPath:    openCodeDB,
+	})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	if rep.DiffLines != 2 {
+		t.Errorf("DiffLines = %d, want 2", rep.DiffLines)
+	}
+	if agy := rep.ByRole["planner"]; agy.UserTurns != 2 || agy.ToolTurns != 1 || agy.VisibleChars != 129 {
+		t.Errorf("unexpected planner (agy) usage: %+v", agy)
+	}
+	if codex := rep.ByRole["builder"]; codex.UserTurns != 1 || codex.ToolTurns != 1 || codex.VisibleChars != 5 {
+		t.Errorf("unexpected builder (codex) usage: %+v", codex)
+	}
+	if claude := rep.ByRole["reviewer"]; claude.UserTurns != 1 || claude.ToolTurns != 1 || claude.VisibleChars != 10 || claude.OutputTokens != 140 || claude.ReasoningTokens != 40 {
+		t.Errorf("unexpected reviewer (claude) usage: %+v", claude)
+	}
+	if _, err := exec.LookPath("sqlite3"); err == nil {
+		if oc := rep.ByRole["researcher"]; oc.Turns != 2 || oc.UserTurns != 1 || oc.ToolTurns != 1 || oc.VisibleChars != 6 {
+			t.Errorf("unexpected researcher (opencode) usage: %+v", oc)
+		}
+	}
+
+	out := FormatReport(rep)
+	for _, want := range []string{"Out/t:", "Out/Diff:", "tool:", "user:", "visible:", "diff (строк):     2", "Turns", "Vis"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("FormatReport missing %q:\n%s", want, out)
+		}
+	}
+
+	allOut := FormatAllSummaries([]TaskSummary{{
+		Slug:      "ext-feat",
+		Event:     "merged",
+		Timestamp: 1700000000,
+		DiffLines: 2,
+		Usage:     rep.ToMetricsSnapshot(),
+	}})
+	for _, want := range []string{"Turns", "Out/t", "Vis", "Out/L"} {
+		if !strings.Contains(allOut, want) {
+			t.Errorf("FormatAllSummaries missing %q:\n%s", want, allOut)
+		}
+	}
+}
+
+func TestUsageSecurityAndDedupFixes(t *testing.T) {
+	if got := FormatTokens(math.MinInt64); !strings.HasPrefix(got, "-") {
+		t.Fatalf("FormatTokens(MinInt64) = %q", got)
+	}
+
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+	dir := initTestRepo(t)
+	if err := RecordDispatchUsage(ctx, git, dir, DispatchUsageRecord{
+		Slug:  "../evil",
+		Usage: core.TokenUsage{InputTokens: 1},
+	}); err == nil {
+		t.Fatal("expected RecordDispatchUsage to reject invalid slug")
+	}
+	if _, err := Collect(ctx, git, dir, Options{Slug: "../evil"}); err == nil {
+		t.Fatal("expected Collect to reject invalid slug")
+	}
+
+	deduped := deduplicateSessions([]SessionUsage{
+		{
+			Provider:  "codex",
+			SessionID: "s1",
+			Source:    "cli_dispatch",
+			Role:      "builder",
+			Usage:     core.TokenUsage{InputTokens: 100, Turns: 1, UserTurns: 1, ToolTurns: 2, VisibleChars: 50},
+		},
+		{
+			Provider:  "codex",
+			SessionID: "s1",
+			Source:    "local_log",
+			Role:      "unknown",
+			Usage:     core.TokenUsage{InputTokens: 100},
+		},
+	})
+	if len(deduped) != 1 || deduped[0].Source != "local_log" || deduped[0].Role != "builder" {
+		t.Fatalf("expected local_log winner with preserved role, got %+v", deduped)
+	}
+	if deduped[0].Usage.UserTurns != 1 || deduped[0].Usage.ToolTurns != 2 || deduped[0].Usage.VisibleChars != 50 {
+		t.Fatalf("expected zero fields backfilled from loser, got %+v", deduped[0].Usage)
+	}
+
+	if !textReferencesWorktree("prefix /tmp/wt-1234 and later /tmp/wt", "/tmp/wt") {
+		t.Fatal("expected textReferencesWorktree to match second occurrence")
+	}
+	if textReferencesWorktree("only /tmp/wt-1234", "/tmp/wt") {
+		t.Fatal("did not expect textReferencesWorktree to match partial prefix")
 	}
 }
