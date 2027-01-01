@@ -63,7 +63,7 @@
 * **Точки интеграции:** `internal/plugins/promptcore.go`, `internal/agentrt/codex.go`, `internal/templates/files/AGENTS.md`.
 * **Сложность:** низкая.
 
-### [ ] 9. Детектор code/test slop + base-commit ratchet и проверка непустого прогона тестов (`non-zero tests ran`)
+### [x] 9. Детектор code/test slop + base-commit ratchet и проверка непустого прогона тестов (`non-zero tests ran`)
 * **Боль:** агенты иногда добавляют «пустые» тесты (одни моки, `t.Skip` без причины, дубли тел тестов) или дублируют/пробрасывают функции, а таргетированный `go test -run ...` может завершиться зелёным со статусом `[no tests to run]` / `0 passed`.
 * **Решение:**
   * расширить `internal/slop` (или `yah gates slop --code`) детерминированными `go/ast`-проверками (`mock-only-tests`, `skipped-tests` без причины, `duplicate-test-bodies`, `identical-functions`, `forwarding-functions`) с ratchet-потолком из base-коммита (`git show <base>:...`) и запретом агенту поднимать baseline для уже включённых правил (паттерн `lint-ratchet.ts`);
