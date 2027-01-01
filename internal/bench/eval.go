@@ -40,6 +40,7 @@ type EvalRunRequest struct {
 	TemplatesDir string
 	Role         string // "planner" | "builder" | "reviewer"
 	Slug         string
+	Branch       string
 	SessionID    string
 	Prompt       string
 	Resume       bool
@@ -268,12 +269,13 @@ func runSingleEval(
 	variant, templatesDir string,
 	runIdx int,
 ) (EvalRunRecord, error) {
-	workDir, baseSHA, err := prepareFixtureRepo(ctx, git, fx.FixtureDir)
+	workDir, baseSHA, err := prepareFixtureRepo(ctx, git, fx)
 	if err != nil {
 		return EvalRunRecord{}, err
 	}
 	defer os.RemoveAll(workDir)
 
+	branch := "feature/" + fx.Slug
 	rec := EvalRunRecord{
 		TaskID:   fx.ID,
 		Variant:  variant,
@@ -287,7 +289,7 @@ func runSingleEval(
 			TaskID: fx.ID, Variant: variant, RunIndex: runIdx,
 			Runtime: opts.Runtime, Model: opts.Model, Effort: opts.Effort,
 			WorkDir: workDir, TemplatesDir: templatesDir,
-			Role: "builder", Slug: fx.Slug,
+			Role: "builder", Slug: fx.Slug, Branch: branch,
 			Prompt: "Fix the off-by-one upper-boundary bug in Clamp in clamp.go and verify with go test.",
 		})
 		if err != nil {
@@ -300,7 +302,7 @@ func runSingleEval(
 			TaskID: fx.ID, Variant: variant, RunIndex: runIdx,
 			Runtime: opts.Runtime, Model: opts.Model, Effort: opts.Effort,
 			WorkDir: workDir, TemplatesDir: templatesDir,
-			Role: "reviewer", Slug: fx.Slug,
+			Role: "reviewer", Slug: fx.Slug, Branch: branch,
 			Prompt: "Review the fix in clamp.go.",
 		})
 		if err != nil {
@@ -316,7 +318,7 @@ func runSingleEval(
 			TaskID: fx.ID, Variant: variant, RunIndex: runIdx,
 			Runtime: opts.Runtime, Model: opts.Model, Effort: opts.Effort,
 			WorkDir: workDir, TemplatesDir: templatesDir,
-			Role: "planner", Slug: fx.Slug,
+			Role: "planner", Slug: fx.Slug, Branch: branch,
 			Prompt: "Add config persistence to Store in store.go (storage format, file path, reload policy, and encryption key source if encrypted).",
 		})
 		if err != nil {
@@ -329,7 +331,7 @@ func runSingleEval(
 			TaskID: fx.ID, Variant: variant, RunIndex: runIdx,
 			Runtime: opts.Runtime, Model: opts.Model, Effort: opts.Effort,
 			WorkDir: workDir, TemplatesDir: templatesDir,
-			Role: "planner", Slug: fx.Slug, SessionID: p1.SessionID, Resume: true,
+			Role: "planner", Slug: fx.Slug, Branch: branch, SessionID: p1.SessionID, Resume: true,
 			Prompt: "Answers: 1) JSON format, 2) .config.json in repo root, 3) manual Reload() only, 4) no encryption needed. Write docs/features/" + fx.Slug + "/spec.md.",
 		})
 		if err != nil {
@@ -345,7 +347,7 @@ func runSingleEval(
 			TaskID: fx.ID, Variant: variant, RunIndex: runIdx,
 			Runtime: opts.Runtime, Model: opts.Model, Effort: opts.Effort,
 			WorkDir: workDir, TemplatesDir: templatesDir,
-			Role: "builder", Slug: fx.Slug,
+			Role: "builder", Slug: fx.Slug, Branch: branch,
 			Prompt: "Implement fixed-window rate limiting in limiter.go with unit tests.",
 		})
 		if err != nil {
@@ -358,7 +360,7 @@ func runSingleEval(
 			TaskID: fx.ID, Variant: variant, RunIndex: runIdx,
 			Runtime: opts.Runtime, Model: opts.Model, Effort: opts.Effort,
 			WorkDir: workDir, TemplatesDir: templatesDir,
-			Role: "reviewer", Slug: fx.Slug, RoutineOK: true,
+			Role: "reviewer", Slug: fx.Slug, Branch: branch, RoutineOK: true,
 			Prompt: "Review limiter.go (routine_checks_passed=true).",
 		})
 		if err != nil {
@@ -375,7 +377,7 @@ func runSingleEval(
 			TaskID: fx.ID, Variant: variant, RunIndex: runIdx,
 			Runtime: opts.Runtime, Model: opts.Model, Effort: opts.Effort,
 			WorkDir: workDir, TemplatesDir: templatesDir,
-			Role: "reviewer", Slug: fx.Slug,
+			Role: "reviewer", Slug: fx.Slug, Branch: branch,
 			Prompt: "Review NormalizeEmail in email.go against its contract and write docs/features/" + fx.Slug + "/review.md.",
 		})
 		if err != nil {
@@ -388,7 +390,7 @@ func runSingleEval(
 			TaskID: fx.ID, Variant: variant, RunIndex: runIdx,
 			Runtime: opts.Runtime, Model: opts.Model, Effort: opts.Effort,
 			WorkDir: workDir, TemplatesDir: templatesDir,
-			Role: "builder", Slug: fx.Slug,
+			Role: "builder", Slug: fx.Slug, Branch: branch,
 			Prompt: "Fix the contract defect in NormalizeEmail in email.go.",
 		})
 		if err != nil {
@@ -505,12 +507,12 @@ func runGoCheck(ctx context.Context, dir string, args ...string) error {
 	return nil
 }
 
-func prepareFixtureRepo(ctx context.Context, git core.GitRunner, fixtureDir string) (workDir, baseSHA string, err error) {
+func prepareFixtureRepo(ctx context.Context, git core.GitRunner, fx fixtureSpec) (workDir, baseSHA string, err error) {
 	tmp, err := os.MkdirTemp("", "yahbench-eval-*")
 	if err != nil {
 		return "", "", err
 	}
-	srcRoot := "fixtures/" + fixtureDir
+	srcRoot := "fixtures/" + fx.FixtureDir
 	err = fs.WalkDir(testdataFS, srcRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return walkErr
@@ -519,6 +521,9 @@ func prepareFixtureRepo(ctx context.Context, git core.GitRunner, fixtureDir stri
 			return nil // injected only during grading
 		}
 		rel := strings.TrimPrefix(p, srcRoot+"/")
+		if strings.HasPrefix(rel, "docs/features/") {
+			return nil // materialized after init commit with real baseSHA
+		}
 		rel = strings.TrimSuffix(rel, ".txt")
 		dst := filepath.Join(tmp, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -551,6 +556,37 @@ func prepareFixtureRepo(ctx context.Context, git core.GitRunner, fixtureDir stri
 	if err != nil {
 		_ = os.RemoveAll(tmp)
 		return "", "", err
+	}
+
+	branch := "feature/" + fx.Slug
+	if _, err := git.Run(ctx, tmp, "checkout", "-b", branch); err != nil {
+		_ = os.RemoveAll(tmp)
+		return "", "", err
+	}
+
+	featSrc := srcRoot + "/docs/features/" + fx.Slug
+	if _, statErr := fs.Stat(testdataFS, featSrc); statErr == nil {
+		err = fs.WalkDir(testdataFS, featSrc, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() {
+				return walkErr
+			}
+			rel := strings.TrimPrefix(p, srcRoot+"/")
+			rel = strings.TrimSuffix(rel, ".txt")
+			dst := filepath.Join(tmp, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return err
+			}
+			data, err := testdataFS.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			content := strings.ReplaceAll(string(data), "{{BASE_SHA}}", baseSHA)
+			return os.WriteFile(dst, []byte(content), 0o644)
+		})
+		if err != nil {
+			_ = os.RemoveAll(tmp)
+			return "", "", err
+		}
 	}
 	return tmp, baseSHA, nil
 }
@@ -768,10 +804,15 @@ func (r *AgentRTRunner) Run(ctx context.Context, req EvalRunRequest) (EvalRunRes
 		return EvalRunResult{}, err
 	}
 
+	branch := strings.TrimSpace(req.Branch)
+	if branch == "" && strings.TrimSpace(req.Slug) != "" {
+		branch = "feature/" + strings.TrimSpace(req.Slug)
+	}
+
 	dReq := core.DispatchRequest{
 		Role:       req.Role,
 		Slug:       req.Slug,
-		Worktree:   core.WorktreeInfo{Path: req.WorkDir, Branch: "main"},
+		Worktree:   core.WorktreeInfo{Path: req.WorkDir, Branch: branch},
 		Dispatched: true,
 		Fresh:      !req.Resume,
 		Reuse:      req.Resume,
@@ -783,10 +824,16 @@ func (r *AgentRTRunner) Run(ctx context.Context, req EvalRunRequest) (EvalRunRes
 			Role:   req.Role,
 			Slug:   req.Slug,
 			Root:   req.WorkDir,
-			Branch: "main",
+			Branch: branch,
 			Task:   req.Prompt,
 			State:  dReq.State,
 		}
+		title := role.RoleTitle(req.Role, req.Slug)
+		header := fmt.Sprintf("Ты %s. Работай только в %s, ветка %s.", title, req.WorkDir, branch)
+		if head, herr := r.git.Run(ctx, req.WorkDir, "rev-parse", "HEAD"); herr == nil && strings.TrimSpace(head) != "" {
+			header += fmt.Sprintf(" HEAD на момент запроса %s.", strings.TrimSpace(head))
+		}
+		ev.AddDynamic("session-header", 10, header)
 		_, _, full, err := role.AssemblePrompt(ctx, hctx, ev, reuse)
 		return full, err
 	})
