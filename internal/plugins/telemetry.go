@@ -72,6 +72,9 @@ func RecordMetricWithUsage(ctx context.Context, git core.GitRunner, root, slug s
 	if usageSnap != nil {
 		entry["usage"] = usageSnap
 	}
+	if state != nil && state.StartedAt > 0 && ts >= state.StartedAt {
+		entry["duration_sec"] = ts - state.StartedAt
+	}
 	line, err := json.Marshal(entry)
 	if err != nil {
 		return "", err

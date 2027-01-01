@@ -29,15 +29,16 @@ type SessionUsage struct {
 
 // TaskReport aggregates token usage for one feature slug across all sessions.
 type TaskReport struct {
-	Slug       string                     `json:"slug"`
-	Worktree   string                     `json:"worktree,omitempty"`
-	Source     string                     `json:"source"` // "live" | "metrics_history"
-	Total      core.TokenUsage            `json:"total"`
-	CacheHit   float64                    `json:"cache_hit_pct"`
-	ByRole     map[string]core.TokenUsage `json:"by_role,omitempty"`
-	ByProvider map[string]core.TokenUsage `json:"by_provider,omitempty"`
-	ByModel    map[string]core.TokenUsage `json:"by_model,omitempty"`
-	Sessions   []SessionUsage             `json:"sessions,omitempty"`
+	Slug        string                     `json:"slug"`
+	Worktree    string                     `json:"worktree,omitempty"`
+	Source      string                     `json:"source"` // "live" | "metrics_history"
+	DurationSec int64                      `json:"duration_sec,omitempty"`
+	Total       core.TokenUsage            `json:"total"`
+	CacheHit    float64                    `json:"cache_hit_pct"`
+	ByRole      map[string]core.TokenUsage `json:"by_role,omitempty"`
+	ByProvider  map[string]core.TokenUsage `json:"by_provider,omitempty"`
+	ByModel     map[string]core.TokenUsage `json:"by_model,omitempty"`
+	Sessions    []SessionUsage             `json:"sessions,omitempty"`
 }
 
 // MetricsSnapshot is the compact usage block embedded into yah-metrics.jsonl.
@@ -52,12 +53,13 @@ type MetricsSnapshot struct {
 
 // TaskSummary represents one task row read from yah-metrics.jsonl for `yah usage --all`.
 type TaskSummary struct {
-	Slug      string          `json:"slug"`
-	Event     string          `json:"event"`
-	Timestamp int64           `json:"ts"`
-	Fixes     int             `json:"fixes"`
-	Fallbacks int             `json:"fallbacks"`
-	Usage     MetricsSnapshot `json:"usage"`
+	Slug        string          `json:"slug"`
+	Event       string          `json:"event"`
+	Timestamp   int64           `json:"ts"`
+	DurationSec int64           `json:"duration_sec,omitempty"`
+	Fixes       int             `json:"fixes"`
+	Fallbacks   int             `json:"fallbacks"`
+	Usage       MetricsSnapshot `json:"usage"`
 }
 
 // Options configures usage collection and allows overriding local log directories in tests.
@@ -69,6 +71,7 @@ type Options struct {
 	ClaudeProjectsDir string
 	OpenCodeDBPath    string
 	DisableLocalScan  bool
+	Now               func() time.Time
 }
 
 // DispatchUsageRecord describes one headless CLI dispatch usage measurement.
@@ -204,6 +207,15 @@ func Collect(ctx context.Context, git core.GitRunner, root string, opts Options)
 
 	sessions := deduplicateSessions(rawSessions)
 	report := buildReport(slug, wtRoot, "live", sessions)
+	if startedAt := loadStartedAt(ctx, git, slug, wtRoot, root); startedAt > 0 {
+		nowFn := opts.Now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		if nowUnix := nowFn().Unix(); nowUnix >= startedAt {
+			report.DurationSec = nowUnix - startedAt
+		}
+	}
 
 	// 3. Fallback to yah-metrics.jsonl if no live sessions were found.
 	if report.Total.IsZero() {
@@ -241,23 +253,25 @@ func LoadMetricsSummaries(ctx context.Context, git core.GitRunner, root string) 
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			var row struct {
-				TS        int64            `json:"ts"`
-				Slug      string           `json:"slug"`
-				Event     string           `json:"event"`
-				Fixes     int              `json:"fixes"`
-				Fallbacks int              `json:"fallbacks"`
-				Usage     *MetricsSnapshot `json:"usage"`
+				TS          int64            `json:"ts"`
+				Slug        string           `json:"slug"`
+				Event       string           `json:"event"`
+				DurationSec int64            `json:"duration_sec"`
+				Fixes       int              `json:"fixes"`
+				Fallbacks   int              `json:"fallbacks"`
+				Usage       *MetricsSnapshot `json:"usage"`
 			}
 			if json.Unmarshal(line, &row) == nil && row.Slug != "" && row.Usage != nil && row.Usage.TotalTokens > 0 {
 				prev, exists := bySlug[row.Slug]
 				if !exists || row.TS >= prev.Timestamp {
 					bySlug[row.Slug] = TaskSummary{
-						Slug:      row.Slug,
-						Event:     row.Event,
-						Timestamp: row.TS,
-						Fixes:     row.Fixes,
-						Fallbacks: row.Fallbacks,
-						Usage:     *row.Usage,
+						Slug:        row.Slug,
+						Event:       row.Event,
+						Timestamp:   row.TS,
+						DurationSec: row.DurationSec,
+						Fixes:       row.Fixes,
+						Fallbacks:   row.Fallbacks,
+						Usage:       *row.Usage,
 					}
 				}
 			}
@@ -292,13 +306,14 @@ func loadMetricsHistoryForSlug(ctx context.Context, git core.GitRunner, root, sl
 		if s.Slug == slug {
 			total := s.Usage.TokenUsage
 			return TaskReport{
-				Slug:       slug,
-				Source:     "metrics_history",
-				Total:      total,
-				CacheHit:   total.CacheHitPercent(),
-				ByRole:     s.Usage.ByRole,
-				ByProvider: s.Usage.ByProvider,
-				ByModel:    s.Usage.ByModel,
+				Slug:        slug,
+				Source:      "metrics_history",
+				DurationSec: s.DurationSec,
+				Total:       total,
+				CacheHit:    total.CacheHitPercent(),
+				ByRole:      s.Usage.ByRole,
+				ByProvider:  s.Usage.ByProvider,
+				ByModel:     s.Usage.ByModel,
 			}, true
 		}
 	}
@@ -490,6 +505,21 @@ func buildReport(slug, wtRoot, source string, sessions []SessionUsage) TaskRepor
 	return report
 }
 
+func loadStartedAt(ctx context.Context, git core.GitRunner, slug, wtRoot, root string) int64 {
+	store := core.NewFileStateStore(git)
+	for _, dir := range []string{wtRoot, root} {
+		if dir == "" {
+			continue
+		}
+		if stPath, err := store.StatePath(ctx, dir, slug); err == nil {
+			if st, err := store.Load(stPath); err == nil && st.StartedAt > 0 {
+				return st.StartedAt
+			}
+		}
+	}
+	return 0
+}
+
 func resolveAbsGitDir(ctx context.Context, git core.GitRunner, root string) (string, error) {
 	gitDir, err := git.Run(ctx, root, "rev-parse", "--absolute-git-dir")
 	if err != nil {
@@ -629,7 +659,7 @@ func branchMatchesSlug(branch, slug string) bool {
 
 func normalizeRole(r string) string {
 	switch strings.ToLower(strings.TrimSpace(r)) {
-	case "planner", "builder", "reviewer", "researcher":
+	case "planner", "builder", "reviewer", "researcher", "subagent":
 		return strings.ToLower(strings.TrimSpace(r))
 	default:
 		return "unknown"
@@ -646,8 +676,10 @@ func roleSortOrder(r string) int {
 		return 2
 	case "reviewer":
 		return 3
-	default:
+	case "subagent":
 		return 4
+	default:
+		return 5
 	}
 }
 

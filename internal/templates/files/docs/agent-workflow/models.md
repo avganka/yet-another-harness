@@ -25,6 +25,9 @@ yah info models --runtime orca
       { "agent": "<agent>", "model": "<model-id>", "effort": "medium" },
       { "agent": "<fallback-agent>", "model": "<fallback-model-id>" }
     ],
+    "planner_quick": [
+      { "agent": "<agent>", "model": "<quick-model-id>", "effort": "medium" }
+    ],
     "builder": [
       { "agent": "<agent>", "model": "<model-id>", "effort": "medium" }
     ],
@@ -44,12 +47,15 @@ yah info models --runtime orca
   "runtime": "codex",
   "runtime_models": {
     "planner": { "model": "<model-id>", "effort": "high" },
+    "planner_quick": { "model": "<quick-model-id>", "effort": "medium" },
     "builder": "<model-id>",
     "reviewer": "<model-id>",
     "researcher": "<model-id>"
   }
 }
 ```
+
+Ключ `planner_quick` (в `role_models` и `runtime_models`) опционален: он используется при запуске `yah role planner <slug> --quick`, а если не задан — автоматически выполняется фолбэк на профиль `planner`.
 
 ## Единые идентификаторы (`runtime`, `agent`, `agy`, `Gemini`)
 

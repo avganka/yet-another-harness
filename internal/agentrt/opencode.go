@@ -84,7 +84,7 @@ func (r *OpenCodeRuntime) DispatchRole(
 	if reuse {
 		args = append(args, "--session", prevSession)
 	}
-	model, effort := resolveRuntimeModel(hctx.Config, req.Role, "YAH_OPENCODE_MODEL")
+	model, effort := resolveRuntimeModel(hctx.Config, req.Role, req.Quick, "YAH_OPENCODE_MODEL")
 	if model != "" {
 		modelArg := model
 		if effort != "" && !strings.Contains(modelArg, "#") {
@@ -140,14 +140,20 @@ func (r *OpenCodeRuntime) OpenPreview(_ context.Context, _, url, _ string) (bool
 	return openSystemBrowser(url)
 }
 
-func resolveRuntimeModel(cfg core.GateConfig, roleName, envVar string) (string, string) {
+func resolveRuntimeModel(cfg core.GateConfig, roleName string, quick bool, envVar string) (string, string) {
 	if v := strings.TrimSpace(os.Getenv(envVar)); v != "" {
 		return v, ""
 	}
 	if cfg.RuntimeModels != nil {
-		if rm, ok := cfg.RuntimeModels[roleName]; ok {
-			if m := strings.TrimSpace(rm.Model); m != "" {
-				return m, strings.TrimSpace(rm.Effort)
+		keys := []string{roleName}
+		if quick && roleName == "planner" {
+			keys = []string{"planner_quick", "planner"}
+		}
+		for _, key := range keys {
+			if rm, ok := cfg.RuntimeModels[key]; ok {
+				if m := strings.TrimSpace(rm.Model); m != "" {
+					return m, strings.TrimSpace(rm.Effort)
+				}
 			}
 		}
 	}

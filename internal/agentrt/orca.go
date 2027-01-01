@@ -166,6 +166,7 @@ func (r *OrcaRuntime) DispatchRole(
 
 	var archivedID, fallbackFrom string
 	var candidates []role.ModelCandidate
+	modelKey := role.ModelKey(req.Role, req.Quick)
 
 	if chat != nil {
 		curAgent, _ := chat["agent"].(string)
@@ -175,7 +176,7 @@ func (r *OrcaRuntime) DispatchRole(
 		exhausted := agentMissing || unavailable || peak >= role.QuotaLimitPercent
 
 		if req.Fresh && !req.Reuse && !req.Fallback && !exhausted {
-			candidates, err = role.SelectCandidates(req.Role, installed, limits, nil, nil, nowMs, hctx.Config)
+			candidates, err = role.SelectCandidates(modelKey, installed, limits, nil, nil, nowMs, hctx.Config)
 			if err != nil {
 				return core.DispatchResult{}, err
 			}
@@ -203,7 +204,7 @@ func (r *OrcaRuntime) DispatchRole(
 			if curModel != "" {
 				exclude[role.ModelPair{Agent: curAgent, Model: curModel}] = true
 			}
-			candidates, err = role.SelectCandidates(req.Role, installed, limits, exclude, tried, nowMs, hctx.Config)
+			candidates, err = role.SelectCandidates(modelKey, installed, limits, exclude, tried, nowMs, hctx.Config)
 			if err != nil {
 				return core.DispatchResult{}, err
 			}
@@ -220,7 +221,7 @@ func (r *OrcaRuntime) DispatchRole(
 			chat = nil
 		}
 	} else {
-		candidates, err = role.SelectCandidates(req.Role, installed, limits, nil, nil, nowMs, hctx.Config)
+		candidates, err = role.SelectCandidates(modelKey, installed, limits, nil, nil, nowMs, hctx.Config)
 		if err != nil {
 			return core.DispatchResult{}, err
 		}

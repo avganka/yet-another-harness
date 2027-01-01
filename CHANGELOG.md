@@ -7,6 +7,12 @@
 
 ### Добавлено
 
+- **Улучшения телеметрии токенов, длительности задач и профиль `planner_quick` (`internal/usage`, `internal/core`, `internal/plugins`, `internal/role`, `internal/agentrt`, `internal/flow`):**
+  - В `detectRoleFromText` добавлено распознавание статических маркеров `<!-- yah:worker role=<role> -->` и `<!-- yah:role=<role> -->`; в `parseAntigravityTranscript` добавлен fallback на чтение первого `USER_INPUT` из соседнего `transcript_full.jsonl` при обрезке или неопределённой роли/slug (с поддержкой строк >64 КБ), защита от кросс-загрязнения между фичами по чужому slug, классификация сабагентов (`SYSTEM_MESSAGE` без `USER_INPUT`) в роль `subagent` и исключение посторонних/оркестраторских чатов без маркера роли YAH.
+  - В `scanOpenCode` добавлен подсчёт `turns` из таблицы `session_message` (`type = 'assistant'`) с безопасным fallback на `0`, если таблица отсутствует.
+  - В `FlowState` добавлено поле `started_at` (и хелпер `EnsureStartedAt`, вызываемый при первом запуске `planner` и на `FLOW build`); `TelemetryPlugin` записывает `duration_sec` в `yah-metrics.jsonl`, а `yah usage <slug>` и `yah usage --all` вычисляют и отображают длительность (`duration_sec` в JSON, компактный формат в текстовом отчёте).
+  - Добавлена поддержка опционального ключа `planner_quick` в `role_models` и `runtime_models` для `yah role planner <slug> --quick` с автоматическим фолбэком на `planner` (обновлены `ConfigSchema()`, `models.md`, `previous-workflow.txt` и `.yah.json`).
+
 - **Anti-gaming / Config Loosening Guard (`internal/plugins/diffintegrity.go`, `cmd/yah/main.go`):**
   - В `DiffIntegrityPlugin` на `OnValidateDone(15)` (до `ProjectGatesPlugin(30)`) добавлена блокирующая проверка несанкционированных изменений policy-секций YAH-конфигов (`.yah.json`, `docs/agent-workflow/config.json`: `routine_checks`, `timeout_seconds`, `hooks`, `git`, `auto`, удаление или невалидный JSON), git-хуков (`.husky/**`, `.githooks/**`, `.pre-commit-config.*`, `lefthook*`) и конфигов линтеров/форматтеров/тайпчекеров/тестов в single-repo и multi-repo.
   - Внутри `FLOW` разрешение задаётся только через опциональное поле `- Разрешённые изменения конфигов — <пути/глобы>` в согласованной `spec.md` (с поддержкой `repo:pattern` и игнорированием `*`/`**`), без обхода через env или git-trailer.

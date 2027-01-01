@@ -230,6 +230,14 @@ func TestLaunchAcceptsJournaledDelivery(t *testing.T) {
 	if resRT["session"] != "sess-1" {
 		t.Fatalf("unexpected result: %+v", resRT)
 	}
+	stPath, err := hRT.Store.StatePath(ctx, dir, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := hRT.Store.Load(stPath)
+	if err != nil || st.StartedAt <= 0 {
+		t.Fatalf("expected StartedAt > 0 after planner launch, got %+v (err=%v)", st, err)
+	}
 
 	// 2. Direct OrcaClient path
 	_ = os.MkdirAll(filepath.Join(dir, "docs"), 0o755)
@@ -241,5 +249,40 @@ func TestLaunchAcceptsJournaledDelivery(t *testing.T) {
 	}
 	if resOrca["session"] != "s1" {
 		t.Fatalf("unexpected orca result: %+v", resOrca)
+	}
+}
+
+func TestModelKeyAndPlannerQuickFallback(t *testing.T) {
+	if got := ModelKey("planner", true); got != "planner_quick" {
+		t.Fatalf("ModelKey(planner, true) = %q, want planner_quick", got)
+	}
+	if got := ModelKey("planner", false); got != "planner" {
+		t.Fatalf("ModelKey(planner, false) = %q, want planner", got)
+	}
+	if got := ModelKey("builder", true); got != "builder" {
+		t.Fatalf("ModelKey(builder, true) = %q, want builder", got)
+	}
+
+	cfgWithQuick := core.DefaultGateConfig()
+	cfgWithQuick.RoleModels = map[string][]core.RoleModelConfig{
+		"planner":       {{Agent: "antigravity", Model: "gemini-4-neon", Effort: "high"}},
+		"planner_quick": {{Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium"}},
+	}
+	quickCands := CandidatesForRole(ModelKey("planner", true), cfgWithQuick)
+	if len(quickCands) != 1 || quickCands[0].Effort != "medium" {
+		t.Fatalf("expected planner_quick effort=medium, got %+v", quickCands)
+	}
+	normalCands := CandidatesForRole(ModelKey("planner", false), cfgWithQuick)
+	if len(normalCands) != 1 || normalCands[0].Effort != "high" {
+		t.Fatalf("expected planner effort=high, got %+v", normalCands)
+	}
+
+	cfgFallback := core.DefaultGateConfig()
+	cfgFallback.RoleModels = map[string][]core.RoleModelConfig{
+		"planner": {{Agent: "antigravity", Model: "gemini-4-neon", Effort: "high"}},
+	}
+	fbCands := CandidatesForRole(ModelKey("planner", true), cfgFallback)
+	if len(fbCands) != 1 || fbCands[0].Effort != "high" {
+		t.Fatalf("expected fallback to planner effort=high, got %+v", fbCands)
 	}
 }

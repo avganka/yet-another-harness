@@ -840,13 +840,13 @@ func ConfigSchema() map[string]any {
 			},
 			"runtime_models": map[string]any{
 				"type":        "map<role, string | {model, effort?}>",
-				"roles":       []string{"researcher", "planner", "builder", "reviewer"},
-				"description": "Переопределение моделей (и опционального effort) для CLI-рантаймов (opencode, codex, claude).",
+				"roles":       []string{"researcher", "planner", "planner_quick", "builder", "reviewer"},
+				"description": "Переопределение моделей (и опционального effort) для CLI-рантаймов (opencode, codex, claude). Опциональный ключ planner_quick используется при запуске `yah role planner <slug> --quick` с фолбэком на planner.",
 			},
 			"role_models": map[string]any{
 				"type":        "map<role, {agent, model, effort?}[]>",
-				"roles":       []string{"researcher", "planner", "builder", "reviewer"},
-				"description": "Приоритет моделей и квотный фолбэк для Orca (см. yah info models --runtime orca).",
+				"roles":       []string{"researcher", "planner", "planner_quick", "builder", "reviewer"},
+				"description": "Приоритет моделей и квотный фолбэк для Orca (см. yah info models --runtime orca). Опциональный ключ planner_quick используется при запуске `yah role planner <slug> --quick` с фолбэком на planner.",
 			},
 			"council": map[string]any{
 				"members": map[string]any{

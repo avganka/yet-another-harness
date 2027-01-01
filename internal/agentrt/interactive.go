@@ -21,7 +21,7 @@ func OpenConversation(ctx context.Context, rt core.Runtime, root string, cfg cor
 
 func buildModelInteractiveArgs(cfg core.GateConfig, envVar, prompt string, withEffort bool) []string {
 	var args []string
-	if model, effort := resolveRuntimeModel(cfg, "planner", envVar); model != "" {
+	if model, effort := resolveRuntimeModel(cfg, "planner", false, envVar); model != "" {
 		args = append(args, "--model", model)
 		if withEffort && effort != "" {
 			args = append(args, "--effort", effort)

@@ -3,11 +3,13 @@ package usage
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"yah/internal/core"
 )
@@ -302,5 +304,166 @@ func TestMatchingBoundariesNoFalsePositives(t *testing.T) {
 	got := scanClaude(claudeDir, "auth", wtAuth)
 	if len(got) != 0 {
 		t.Errorf("scanClaude falsely matched sibling worktree auth-v2: %+v", got)
+	}
+}
+
+func TestAntigravityRoleDetectionFallbackSubagentAndIsolation(t *testing.T) {
+	// 1. Static markers in detectRoleFromText
+	for _, r := range []string{"planner", "builder", "reviewer", "researcher"} {
+		if got, _ := detectRoleFromText("<!-- yah:worker role="+r+" -->\nПривет", "demo"); got != r {
+			t.Errorf("detectRoleFromText(worker %s) = %q, want %s", r, got, r)
+		}
+		if got, _ := detectRoleFromText("<!-- yah:role="+r+" -->\nПривет", "demo"); got != r {
+			t.Errorf("detectRoleFromText(role %s) = %q, want %s", r, got, r)
+		}
+	}
+
+	repo := initTestRepo(t)
+	git := core.NewExecGitRunner()
+	wt := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(wt); err == nil {
+		wt = resolved
+	}
+	// Set StartedAt in FlowState for live duration_sec test.
+	if err := core.NewFileStateStore(git).WithLock(context.Background(), repo, "my-feat", func(s *core.FlowState, save func(string) error) error {
+		s.StartedAt = 1700000000
+		return save("building")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	agyDir := t.TempDir()
+	makeConv := func(convID, transcript, full string) {
+		dir := filepath.Join(agyDir, "sess1", "brain", convID, ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(transcript), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if full != "" {
+			if err := os.WriteFile(filepath.Join(dir, "transcript_full.jsonl"), []byte(full), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Conv 1: Truncated USER_INPUT in transcript.jsonl -> fallback to >64KB transcript_full.jsonl (planner, old format without <!-- yah:worker -->)
+	bigPad := strings.Repeat("x", 70*1024)
+	fullConv1, _ := json.Marshal(map[string]any{
+		"type":    "USER_INPUT",
+		"content": bigPad + "\nТы Planner · my-feat. Работай только в " + wt,
+	})
+	makeConv("c-planner",
+		`{"type":"USER_INPUT","content":"<truncated 70000 chars>","truncated_fields":["content"]}`+"\n"+
+			`{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":100,"cache_read_tokens":900,"output_tokens":50}`+"\n",
+		string(fullConv1)+"\n",
+	)
+
+	// Conv 2: Subagent (no USER_INPUT, has SYSTEM_MESSAGE + tool_calls referencing wt)
+	makeConv("c-subagent",
+		`{"type":"SYSTEM_MESSAGE","content":"Subagent context"}`+"\n"+
+			`{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":200,"cache_read_tokens":800,"output_tokens":40,"tool_calls":[{"args":{"path":"`+wt+`/file.go"}}]}`+"\n",
+		"",
+	)
+
+	// Conv 3: Orchestrator/regular chat (has USER_INPUT without YAH role marker, even in transcript_full.jsonl, with tool_calls referencing wt) -> MUST be excluded
+	makeConv("c-orch",
+		`{"type":"USER_INPUT","content":"Посмотри файл в `+wt+`"}`+"\n"+
+			`{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":500,"cache_read_tokens":500,"output_tokens":100,"tool_calls":[{"args":{"path":"`+wt+`/a.go"}}]}`+"\n",
+		`{"type":"USER_INPUT","content":"Посмотри файл в `+wt+`"}`+"\n",
+	)
+
+	// Conv 4: Cross-feature contamination (explicit marker for other-feat, even with tool_calls referencing wt) -> MUST be excluded
+	makeConv("c-other",
+		`{"type":"USER_INPUT","content":"Ты Builder · other-feat. Работай только в /other/wt"}`+"\n"+
+			`{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":700,"cache_read_tokens":300,"output_tokens":100,"tool_calls":[{"args":{"path":"`+wt+`/b.go"}}]}`+"\n",
+		"",
+	)
+
+	rep, err := Collect(context.Background(), git, repo, Options{
+		Slug:              "my-feat",
+		Worktree:          wt,
+		AgySessionsDir:    agyDir,
+		CodexSessionsDir:  filepath.Join(t.TempDir(), "none"),
+		ClaudeProjectsDir: filepath.Join(t.TempDir(), "none"),
+		OpenCodeDBPath:    filepath.Join(t.TempDir(), "none.db"),
+		Now:               func() time.Time { return time.Unix(1700000754, 0) }, // 754s = 12m34s
+	})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(rep.Sessions) != 2 {
+		t.Fatalf("expected 2 sessions (planner + subagent), got %d: %+v", len(rep.Sessions), rep.Sessions)
+	}
+	if rep.ByRole["planner"].TotalTokens() != 1050 {
+		t.Errorf("unexpected planner tokens: %+v", rep.ByRole["planner"])
+	}
+	if rep.ByRole["subagent"].TotalTokens() != 1040 {
+		t.Errorf("unexpected subagent tokens: %+v", rep.ByRole["subagent"])
+	}
+	if _, hasUnknown := rep.ByRole["unknown"]; hasUnknown {
+		t.Errorf("expected no unknown role, got %+v", rep.ByRole["unknown"])
+	}
+	if rep.DurationSec != 754 {
+		t.Errorf("expected DurationSec=754, got %d", rep.DurationSec)
+	}
+	formatted := FormatReport(rep)
+	if !strings.Contains(formatted, "subagent") || !strings.Contains(formatted, "12m34s") {
+		t.Errorf("FormatReport missing subagent or 12m34s:\n%s", formatted)
+	}
+}
+
+func TestOpenCodeTurnsAndDurationFormatting(t *testing.T) {
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		t.Skip("sqlite3 not installed")
+	}
+	wt := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(wt); err == nil {
+		wt = resolved
+	}
+
+	// 1. DB with session_message table -> turns counted
+	dbWithMsgs := filepath.Join(t.TempDir(), "opencode1.db")
+	sql1 := fmt.Sprintf(`
+CREATE TABLE session_v2 (id TEXT, directory TEXT, title TEXT, model TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER);
+CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER);
+INSERT INTO session_v2 VALUES ('oc-1', '%s', 'Builder · demo', 'opencode-go/glm-5.4', 100, 50, 0, 900, 0);
+INSERT INTO session_message VALUES ('m1', 'oc-1', 'user', 1), ('m2', 'oc-1', 'assistant', 2), ('m3', 'oc-1', 'assistant', 3);
+`, strings.ReplaceAll(wt, "'", "''"))
+	if out, err := exec.Command("sqlite3", dbWithMsgs, sql1).CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3 init 1: %v (%s)", err, out)
+	}
+	got1 := scanOpenCode(context.Background(), dbWithMsgs, "demo", wt)
+	if len(got1) != 1 || got1[0].Usage.Turns != 2 || got1[0].Role != "builder" {
+		t.Fatalf("expected 1 session with Turns=2 and role=builder, got %+v", got1)
+	}
+
+	// 2. DB without session_message table -> graceful fallback turns=0
+	dbNoMsgs := filepath.Join(t.TempDir(), "opencode2.db")
+	sql2 := fmt.Sprintf(`
+CREATE TABLE session_v2 (id TEXT, directory TEXT, title TEXT, model TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER);
+INSERT INTO session_v2 VALUES ('oc-2', '%s', 'Planner · demo', 'opencode-go/glm-5.4', 100, 50, 0, 900, 0);
+`, strings.ReplaceAll(wt, "'", "''"))
+	if out, err := exec.Command("sqlite3", dbNoMsgs, sql2).CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3 init 2: %v (%s)", err, out)
+	}
+	got2 := scanOpenCode(context.Background(), dbNoMsgs, "demo", wt)
+	if len(got2) != 1 || got2[0].Usage.Turns != 0 || got2[0].Role != "planner" {
+		t.Fatalf("expected 1 session with Turns=0 and role=planner, got %+v", got2)
+	}
+
+	// 3. Duration formatting in FormatAllSummaries & FormatReport (omitted when 0, '-' in --all)
+	summaries := []TaskSummary{
+		{Slug: "with-dur", Event: "accepted", Timestamp: 1700000000, DurationSec: 3900, Usage: MetricsSnapshot{TokenUsage: core.TokenUsage{InputTokens: 100}, TotalTokens: 100}},
+		{Slug: "old-task", Event: "merged", Timestamp: 1699990000, DurationSec: 0, Usage: MetricsSnapshot{TokenUsage: core.TokenUsage{InputTokens: 100}, TotalTokens: 100}},
+	}
+	allOut := FormatAllSummaries(summaries)
+	if !strings.Contains(allOut, "1h05m") || !strings.Contains(allOut, " - ") {
+		t.Errorf("unexpected FormatAllSummaries output:\n%s", allOut)
+	}
+	noDurReport := FormatReport(TaskReport{Slug: "old-task", Source: "metrics_history", Total: core.TokenUsage{InputTokens: 100}})
+	if strings.Contains(noDurReport, "длительность") {
+		t.Errorf("expected no duration line when DurationSec == 0:\n%s", noDurReport)
 	}
 }

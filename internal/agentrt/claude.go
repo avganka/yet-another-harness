@@ -77,7 +77,7 @@ func (r *ClaudeRuntime) DispatchRole(
 	if reuse {
 		args = append(args, "--resume", prevSession)
 	}
-	model, effort := resolveRuntimeModel(hctx.Config, req.Role, "YAH_CLAUDE_MODEL")
+	model, effort := resolveRuntimeModel(hctx.Config, req.Role, req.Quick, "YAH_CLAUDE_MODEL")
 	if model != "" {
 		args = append(args, "--model", model)
 	}

@@ -195,15 +195,78 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	} else if workCtx.Store != nil && (dispatched || roleName == "planner") {
 		stPath, err := workCtx.Store.StatePath(ctx, wtRoot, slug)
 		if err != nil {
-			if dispatched {
+			if roleName == "planner" {
+		if opts.StateOverride != nil {
+			core.EnsureStartedAt(state, workCtx.Now().Unix())
+		} else if workCtx.Store != nil && (state == nil || state.StartedAt == 0) {
+			_ = workCtx.Store.WithLock(ctx, wtRoot, slug, func(s *core.FlowState, save func(string) error) error {
+				if s.StartedAt > 0 {
+					cloned := s.Clone()
+					state = &cloned
+					return nil
+				}
+				core.EnsureStartedAt(s, workCtx.Now().Unix())
+				if err := save(s.EffectiveStage()); err != nil {
+					return err
+				}
+				cloned := s.Clone()
+				state = &cloned
+				return nil
+			})
+		}
+	}
+
+	if dispatched {
 				return nil, err
 			}
 		} else if loaded, err := workCtx.Store.Load(stPath); err != nil {
-			if dispatched {
+			if roleName == "planner" {
+		if opts.StateOverride != nil {
+			core.EnsureStartedAt(state, workCtx.Now().Unix())
+		} else if workCtx.Store != nil && (state == nil || state.StartedAt == 0) {
+			_ = workCtx.Store.WithLock(ctx, wtRoot, slug, func(s *core.FlowState, save func(string) error) error {
+				if s.StartedAt > 0 {
+					cloned := s.Clone()
+					state = &cloned
+					return nil
+				}
+				core.EnsureStartedAt(s, workCtx.Now().Unix())
+				if err := save(s.EffectiveStage()); err != nil {
+					return err
+				}
+				cloned := s.Clone()
+				state = &cloned
+				return nil
+			})
+		}
+	}
+
+	if dispatched {
 				return nil, err
 			}
 		} else {
 			state = &loaded
+		}
+	}
+
+	if roleName == "planner" {
+		if opts.StateOverride != nil {
+			core.EnsureStartedAt(state, workCtx.Now().Unix())
+		} else if workCtx.Store != nil && (state == nil || state.StartedAt == 0) {
+			_ = workCtx.Store.WithLock(ctx, wtRoot, slug, func(s *core.FlowState, save func(string) error) error {
+				if s.StartedAt > 0 {
+					cloned := s.Clone()
+					state = &cloned
+					return nil
+				}
+				core.EnsureStartedAt(s, workCtx.Now().Unix())
+				if err := save(s.EffectiveStage()); err != nil {
+					return err
+				}
+				cloned := s.Clone()
+				state = &cloned
+				return nil
+			})
 		}
 	}
 
@@ -218,6 +281,27 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	}
 
 	scopeNote := ""
+	if roleName == "planner" {
+		if opts.StateOverride != nil {
+			core.EnsureStartedAt(state, workCtx.Now().Unix())
+		} else if workCtx.Store != nil && (state == nil || state.StartedAt == 0) {
+			_ = workCtx.Store.WithLock(ctx, wtRoot, slug, func(s *core.FlowState, save func(string) error) error {
+				if s.StartedAt > 0 {
+					cloned := s.Clone()
+					state = &cloned
+					return nil
+				}
+				core.EnsureStartedAt(s, workCtx.Now().Unix())
+				if err := save(s.EffectiveStage()); err != nil {
+					return err
+				}
+				cloned := s.Clone()
+				state = &cloned
+				return nil
+			})
+		}
+	}
+
 	if dispatched {
 		scopeNote, err = Snapshot(ctx, workCtx.Git, workCtx.Scope, slug, roleName, state)
 		if err != nil {
@@ -290,6 +374,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 			Worktree:    wtInfo,
 			Title:       title,
 			Dispatched:  dispatched,
+			Quick:       opts.Quick,
 			Fallback:    opts.Fallback,
 			Fresh:       opts.Fresh,
 			Reuse:       opts.Reuse,
@@ -358,6 +443,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	archivedSession := ""
 	fallbackFrom := ""
 	var candidates []ModelCandidate
+	modelKey := ModelKey(roleName, opts.Quick)
 
 	if chat != nil {
 		curAgent, _ := chat["agent"].(string)
@@ -368,7 +454,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 
 		if opts.Fresh && !opts.Reuse && !opts.Fallback && !exhausted {
 			// Fresh-context launch: archive old chat as "(round-N)", keep best available model!
-			candidates, err = SelectCandidates(roleName, installed, limits, nil, nil, nowMs, workCtx.Config)
+			candidates, err = SelectCandidates(modelKey, installed, limits, nil, nil, nowMs, workCtx.Config)
 			if err != nil {
 				return nil, err
 			}
@@ -396,7 +482,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 			if curModel != "" {
 				exclude[ModelPair{Agent: curAgent, Model: curModel}] = true
 			}
-			candidates, err = SelectCandidates(roleName, installed, limits, exclude, tried, nowMs, workCtx.Config)
+			candidates, err = SelectCandidates(modelKey, installed, limits, exclude, tried, nowMs, workCtx.Config)
 			if err != nil {
 				return nil, err
 			}
@@ -413,7 +499,7 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 			chat = nil
 		}
 	} else {
-		candidates, err = SelectCandidates(roleName, installed, limits, nil, nil, nowMs, workCtx.Config)
+		candidates, err = SelectCandidates(modelKey, installed, limits, nil, nil, nowMs, workCtx.Config)
 		if err != nil {
 			return nil, err
 		}

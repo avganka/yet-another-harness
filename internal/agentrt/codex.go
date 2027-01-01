@@ -72,7 +72,7 @@ func (r *CodexRuntime) DispatchRole(
 		return core.DispatchResult{}, err
 	}
 
-	model, effort := resolveRuntimeModel(hctx.Config, req.Role, "YAH_CODEX_MODEL")
+	model, effort := resolveRuntimeModel(hctx.Config, req.Role, req.Quick, "YAH_CODEX_MODEL")
 	var args []string
 	if reuse {
 		args = []string{"-c", "project_doc_max_bytes=0", "exec", "resume", "--json"}

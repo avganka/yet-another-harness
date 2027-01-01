@@ -354,4 +354,31 @@ func TestTelemetryPluginAppendsJSONL(t *testing.T) {
 	if row["slug"] != "demo" || row["event"] != "accepted" || row["fixes"] != float64(1) || row["fallbacks"] != float64(2) {
 		t.Fatalf("unexpected telemetry row: %v", row)
 	}
+	if _, hasDur := row["duration_sec"]; hasDur {
+		t.Fatalf("expected duration_sec to be omitted when StartedAt == 0, got %v", row["duration_sec"])
+	}
+
+	// Verify duration_sec is recorded when StartedAt > 0 and ts >= StartedAt.
+	if err := hctx.Hooks.EmitAfterTransition(context.Background(), hctx, &core.TransitionEvent{
+		Slug:      "demo2",
+		NextStage: "accepted",
+		State:     &core.FlowState{StartedAt: 1699999700, Fixes: 0, Fallbacks: 0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data2, err := os.ReadFile(filepath.Join(commonDir, "yah-metrics.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data2)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines in metrics file, got %d", len(lines))
+	}
+	var row2 map[string]any
+	if err := json.Unmarshal([]byte(lines[1]), &row2); err != nil {
+		t.Fatal(err)
+	}
+	if row2["duration_sec"] != float64(300) {
+		t.Fatalf("expected duration_sec=300, got %v", row2["duration_sec"])
+	}
 }
