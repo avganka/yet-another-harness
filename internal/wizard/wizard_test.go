@@ -413,3 +413,113 @@ func TestWizardReviewEdgeCases(t *testing.T) {
 		t.Fatalf("expected non-git unavailable labels in card, got:\n%s", out.String())
 	}
 }
+
+func TestWizardOptInWorktreeIncludeAndClaudeBridge(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+
+	// 1. Quick 1-Enter install must NOT create .worktreeinclude or modify CLAUDE.md.
+	dir1 := initRepo(t, filepath.Join(t.TempDir(), "quick"), map[string]string{
+		"go.mod":    "module quick\ngo 1.24\n",
+		"CLAUDE.md": "# Existing Claude Rules\n",
+	})
+	if err := os.WriteFile(filepath.Join(dir1, ".env"), []byte("KEY=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out1, err1 bytes.Buffer
+	if _, err := Run(ctx, Options{
+		Target:   dir1,
+		In:       strings.NewReader("\n"),
+		Out:      &out1,
+		Err:      &err1,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true}}, "claude", nil
+		},
+	}); err != nil {
+		t.Fatalf("quick wizard failed: %v\n%s", err, err1.String())
+	}
+	if _, err := os.Lstat(filepath.Join(dir1, ".worktreeinclude")); !os.IsNotExist(err) {
+		t.Fatalf("1-Enter install must not create .worktreeinclude")
+	}
+	claude1, _ := os.ReadFile(filepath.Join(dir1, "CLAUDE.md"))
+	if string(claude1) != "# Existing Claude Rules\n" {
+		t.Fatalf("1-Enter install must not modify CLAUDE.md, got %q", string(claude1))
+	}
+
+	// 2. Selective options (items 7 and 8 when council is hidden) create .worktreeinclude,
+	// prepend @AGENTS.md to shadowing CLAUDE.md, and include both in the single autocommit.
+	dir2 := initRepo(t, filepath.Join(t.TempDir(), "optin"), map[string]string{
+		"go.mod":    "module optin\ngo 1.24\n",
+		"CLAUDE.md": "# Custom User Rules\nKeep me.\n",
+	})
+	if err := os.WriteFile(filepath.Join(dir2, ".env"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, ".npmrc"), []byte("registry=https://example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Action 2 (options) -> 7,8 -> worktreeinclude: y, Enter (accept autodetect) -> claudebridge: y -> Action 1 (apply)
+	in2 := strings.NewReader("2\n7,8\ny\n\ny\n1\n")
+	var out2, err2 bytes.Buffer
+	plan2, err := Run(ctx, Options{
+		Target:   dir2,
+		In:       in2,
+		Out:      &out2,
+		Err:      &err2,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true}}, "claude", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("opt-in wizard failed: %v\n%s", err, err2.String())
+	}
+	if !plan2.EnableClaudeBridge || len(plan2.CreateWorktreeInclude) != 2 {
+		t.Fatalf("unexpected plan2: %+v", plan2)
+	}
+	wtData, err := os.ReadFile(filepath.Join(dir2, ".worktreeinclude"))
+	if err != nil || string(wtData) != ".env\n.npmrc\n" {
+		t.Fatalf("unexpected .worktreeinclude: %q err=%v", string(wtData), err)
+	}
+	claude2, err := os.ReadFile(filepath.Join(dir2, "CLAUDE.md"))
+	if err != nil || string(claude2) != "@AGENTS.md\n\n# Custom User Rules\nKeep me.\n" {
+		t.Fatalf("unexpected CLAUDE.md: %q err=%v", string(claude2), err)
+	}
+	statusOut, err := git.Run(ctx, dir2, "status", "--porcelain", ".worktreeinclude", "CLAUDE.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(statusOut) != "" {
+		t.Fatalf("expected .worktreeinclude and CLAUDE.md to be committed, got git status:\n%s", statusOut)
+	}
+
+	// 3. Existing .worktreeinclude is never overwritten, and absent CLAUDE.md can be created via opt-in.
+	dir3 := initRepo(t, filepath.Join(t.TempDir(), "preserve"), map[string]string{
+		"go.mod":          "module preserve\ngo 1.24\n",
+		".worktreeinclude": "# keep existing\n.env\n",
+	})
+	// Action 2 -> 7,8 -> worktreeinclude (already exists, no prompt) -> claudebridge (absent -> y) -> Action 1 (apply)
+	in3 := strings.NewReader("2\n7,8\ny\n1\n")
+	var out3, err3 bytes.Buffer
+	if _, err := Run(ctx, Options{
+		Target:   dir3,
+		In:       in3,
+		Out:      &out3,
+		Err:      &err3,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true}}, "claude", nil
+		},
+	}); err != nil {
+		t.Fatalf("preserve wizard failed: %v\n%s", err, err3.String())
+	}
+	wt3, _ := os.ReadFile(filepath.Join(dir3, ".worktreeinclude"))
+	if string(wt3) != "# keep existing\n.env\n" {
+		t.Fatalf("existing .worktreeinclude was overwritten: %q", string(wt3))
+	}
+	claude3, err := os.ReadFile(filepath.Join(dir3, "CLAUDE.md"))
+	if err != nil || string(claude3) != "@AGENTS.md\n" {
+		t.Fatalf("expected minimal CLAUDE.md, got %q err=%v", string(claude3), err)
+	}
+}

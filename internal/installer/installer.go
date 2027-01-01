@@ -290,6 +290,11 @@ func SyncWithReport(ctx context.Context, git core.GitRunner, opts SyncOptions) (
 	if baseRes.AgentsResult.Warning != "" {
 		rep.Warnings = append(rep.Warnings, baseRes.AgentsResult.Warning)
 	}
+	if !isSelfHost(absTarget) {
+		if cbStatus, cbErr := InspectClaudeBridge(absTarget); cbErr == nil && cbStatus == ClaudeBridgeShadowing {
+			rep.Warnings = append(rep.Warnings, "Предупреждение: CLAUDE.md в корне проекта не содержит @AGENTS.md и затеняет инструкции YAH для Claude Code — добавь @AGENTS.md или подключи мост через `yah install`.")
+		}
+	}
 
 	rootTouched := append([]string(nil), baseRes.RootTouched...)
 
@@ -704,6 +709,14 @@ func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, 
 				hints = append(hints, "Для защиты от поддакивания добавь в AGENTS.md ссылку на docs/agent-workflow/critical-thinking.md (и `$council` в список служебных скиллов на main).")
 			}
 		}
+	}
+	if _, err := os.Lstat(filepath.Join(target, ".worktreeinclude")); os.IsNotExist(err) {
+		if wtHints := DetectWorktreeIncludeHints(target); len(wtHints) > 0 {
+			hints = append(hints, fmt.Sprintf("Найдены локальные файлы (%s), но отсутствует .worktreeinclude — создай его через `yah install` (пункт 2 → .worktreeinclude), чтобы они копировались в worktree.", strings.Join(wtHints, ", ")))
+		}
+	}
+	if cbStatus, err := InspectClaudeBridge(target); err == nil && cbStatus == ClaudeBridgeShadowing {
+		hints = append(hints, "CLAUDE.md не содержит @AGENTS.md и затеняет AGENTS.md для Claude Code — добавь @AGENTS.md или подключи мост через `yah install` (пункт 2 → Мост CLAUDE.md → @AGENTS.md).")
 	}
 	hints = append(hints, extraHints...)
 	if len(hints) > 0 {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -54,12 +55,17 @@ type Plan struct {
 	RoutineChecksExplicit bool
 	TimeoutSeconds      int
 	EmbeddedDocs        *bool
-	Council             *core.CouncilConfig
-	CouncilCLIs         []string
-	AutoCommit          bool
-	SelfHost            bool
-	HasSkippedStep      bool
-	Cancelled           bool
+	Council               *core.CouncilConfig
+	CouncilCLIs           []string
+	WorktreeIncludeExists bool
+	WorktreeIncludeHints  []string
+	CreateWorktreeInclude []string
+	ClaudeBridgeStatus    installer.ClaudeBridgeStatus
+	EnableClaudeBridge    bool
+	AutoCommit            bool
+	SelfHost              bool
+	HasSkippedStep        bool
+	Cancelled             bool
 }
 
 type ui struct {
@@ -314,6 +320,17 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 
 	gitLabel := describeExistingGit(targetAbs, existingCfg)
 	councilCLIs := installer.DetectCouncilCLIs(opts.LookPath)
+	var wtExists bool
+	var wtHints []string
+	var cbStatus installer.ClaudeBridgeStatus
+	if !selfHost {
+		if _, wtErr := os.Lstat(filepath.Join(targetAbs, ".worktreeinclude")); wtErr == nil {
+			wtExists = true
+		} else {
+			wtHints = installer.DetectWorktreeIncludeHints(targetAbs)
+		}
+		cbStatus, _ = installer.InspectClaudeBridge(targetAbs)
+	}
 
 	plan := &Plan{
 		Target:                targetAbs,
@@ -335,6 +352,9 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		EmbeddedDocs:          embPtr,
 		Council:               existingCfg.Council,
 		CouncilCLIs:           councilCLIs,
+		WorktreeIncludeExists: wtExists,
+		WorktreeIncludeHints:  wtHints,
+		ClaudeBridgeStatus:    cbStatus,
 		AutoCommit:            isGitRepo && !opts.NoCommit,
 		SelfHost:              selfHost,
 	}
@@ -646,6 +666,38 @@ func describeCouncil(plan *Plan) string {
 	return "недоступен (нужно ≥2 CLI)"
 }
 
+func describeWorktreeInclude(plan *Plan) string {
+	if plan.WorktreeIncludeExists {
+		return "уже существует (сохраняется без перезаписи)"
+	}
+	if len(plan.CreateWorktreeInclude) > 0 {
+		return fmt.Sprintf("будет создан (%s)", strings.Join(plan.CreateWorktreeInclude, ", "))
+	}
+	if len(plan.WorktreeIncludeHints) > 0 {
+		return fmt.Sprintf("не создан (найдены: %s)", strings.Join(plan.WorktreeIncludeHints, ", "))
+	}
+	return "отсутствует"
+}
+
+func describeClaudeBridge(plan *Plan, u *ui) string {
+	if plan.EnableClaudeBridge {
+		if plan.ClaudeBridgeStatus == installer.ClaudeBridgeShadowing {
+			return "будет добавлен @AGENTS.md в начало CLAUDE.md"
+		}
+		return "будет создан CLAUDE.md с @AGENTS.md"
+	}
+	switch plan.ClaudeBridgeStatus {
+	case installer.ClaudeBridgeConnected:
+		return "мост @AGENTS.md подключён"
+	case installer.ClaudeBridgeShadowing:
+		return u.yellow("затеняет AGENTS.md (нет @AGENTS.md)")
+	case installer.ClaudeBridgeNonRegular:
+		return u.yellow("необычный файл (пропущено)")
+	default:
+		return "отсутствует"
+	}
+}
+
 func printAutodetectCard(u *ui, plan *Plan) {
 	status := "новая установка"
 	if plan.Installed {
@@ -676,6 +728,12 @@ func printAutodetectCard(u *ui, plan *Plan) {
 		fmt.Fprintf(u.out, "  • Инструкции:     %s\n", describeEmbedded(plan))
 	}
 	fmt.Fprintf(u.out, "  • Совет моделей:  %s\n", describeCouncil(plan))
+	if !plan.SelfHost && (plan.WorktreeIncludeExists || len(plan.WorktreeIncludeHints) > 0 || len(plan.CreateWorktreeInclude) > 0) {
+		fmt.Fprintf(u.out, "  • .worktreeinclude: %s\n", describeWorktreeInclude(plan))
+	}
+	if !plan.SelfHost && (plan.EnableClaudeBridge || (plan.ClaudeBridgeStatus != "" && plan.ClaudeBridgeStatus != installer.ClaudeBridgeAbsent)) {
+		fmt.Fprintf(u.out, "  • CLAUDE.md:        %s\n", describeClaudeBridge(plan, u))
+	}
 	fmt.Fprintf(u.out, "  • Автокоммит:     %s\n", commitLabel)
 	fmt.Fprintln(u.out, "")
 }
@@ -714,6 +772,12 @@ func configureOptionalMenu(
 		items = append(items, optionalMenuItem{id: "council", label: "Совет моделей (yah council)", state: describeCouncil(plan)})
 	}
 	items = append(items, optionalMenuItem{id: "hooks", label: "Git-хуки (pre-commit / pre-push)", state: describeHooks(plan)})
+	if !plan.SelfHost {
+		items = append(items,
+			optionalMenuItem{id: "worktreeinclude", label: ".worktreeinclude", state: describeWorktreeInclude(plan)},
+			optionalMenuItem{id: "claudebridge", label: "Мост CLAUDE.md → @AGENTS.md", state: describeClaudeBridge(plan, u)},
+		)
+	}
 
 	fmt.Fprintf(u.out, "\n%s\n", u.bold("Доступные опции настройки:"))
 	for i, it := range items {
@@ -906,6 +970,62 @@ func configureOptionalMenu(
 				}
 				plan.WithHooks = withHooks
 			}
+
+		case "worktreeinclude":
+			if plan.WorktreeIncludeExists {
+				fmt.Fprintln(u.out, u.dim("  .worktreeinclude уже существует — сохранён без перезаписи."))
+				continue
+			}
+			if len(plan.WorktreeIncludeHints) > 0 {
+				fmt.Fprintf(u.out, "  Найдены локальные файлы: %s\n", strings.Join(plan.WorktreeIncludeHints, ", "))
+			}
+			create, err := u.askYesNo("Создать .worktreeinclude для копирования локальных файлов в worktree?", len(plan.WorktreeIncludeHints) > 0)
+			if err != nil {
+				return err
+			}
+			if !create {
+				plan.CreateWorktreeInclude = nil
+				continue
+			}
+			prompt := "Список файлов через запятую (например .env, .env.local): "
+			if len(plan.WorktreeIncludeHints) > 0 {
+				prompt = fmt.Sprintf("Список файлов через запятую [Enter = %s]: ", strings.Join(plan.WorktreeIncludeHints, ", "))
+			}
+			raw, err := u.readLine(prompt)
+			if err != nil {
+				return err
+			}
+			if raw == "" {
+				plan.CreateWorktreeInclude = append([]string(nil), plan.WorktreeIncludeHints...)
+			} else {
+				var entries []string
+				for _, part := range strings.Split(raw, ",") {
+					if p := strings.TrimSpace(part); p != "" {
+						entries = append(entries, p)
+					}
+				}
+				plan.CreateWorktreeInclude = entries
+			}
+
+		case "claudebridge":
+			switch plan.ClaudeBridgeStatus {
+			case installer.ClaudeBridgeConnected:
+				fmt.Fprintln(u.out, u.green("  Мост CLAUDE.md → @AGENTS.md уже подключён."))
+			case installer.ClaudeBridgeNonRegular:
+				fmt.Fprintln(u.out, u.yellow("  CLAUDE.md не является обычным файлом — пропущено без перезаписи."))
+			case installer.ClaudeBridgeShadowing:
+				ok, err := u.askYesNo("CLAUDE.md сейчас затеняет AGENTS.md. Добавить @AGENTS.md в начало CLAUDE.md без перезаписи текста?", true)
+				if err != nil {
+					return err
+				}
+				plan.EnableClaudeBridge = ok
+			default:
+				ok, err := u.askYesNo("Создать минимальный CLAUDE.md с @AGENTS.md?", false)
+				if err != nil {
+					return err
+				}
+				plan.EnableClaudeBridge = ok
+			}
 		}
 	}
 	return nil
@@ -1038,13 +1158,15 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 	}
 
 	upgradeIn := installer.SyncUpgradeInput{
-		RootGitPreset:       plan.Git,
-		ServiceGitOverrides: plan.ServiceGitOverrides,
-		Council:             plan.Council,
-		EmbeddedDocs:        plan.EmbeddedDocs,
-		RoutineChecks:       plan.RoutineChecks,
-		SetRoutineChecks:    plan.SetRoutineChecks,
-		TimeoutSeconds:      plan.TimeoutSeconds,
+		RootGitPreset:         plan.Git,
+		ServiceGitOverrides:   plan.ServiceGitOverrides,
+		Council:               plan.Council,
+		EmbeddedDocs:          plan.EmbeddedDocs,
+		RoutineChecks:         plan.RoutineChecks,
+		SetRoutineChecks:      plan.SetRoutineChecks,
+		TimeoutSeconds:        plan.TimeoutSeconds,
+		CreateWorktreeInclude: plan.CreateWorktreeInclude,
+		EnableClaudeBridge:    plan.EnableClaudeBridge,
 	}
 	if !plan.SelfHost && !plan.HasSkippedStep {
 		upgradeIn.ConfigVersion = core.CurrentConfigVersion

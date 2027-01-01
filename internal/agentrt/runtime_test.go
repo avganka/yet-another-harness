@@ -414,3 +414,62 @@ func TestFetchedTicketBranch(t *testing.T) {
 		t.Fatalf("%+v %s", wt, local)
 	}
 }
+
+func TestCodexRuntimeDispatchRoleSandboxFlags(t *testing.T) {
+	base := t.TempDir()
+	_, _, git := initTestRepo(t, filepath.Join(base, "codex-repo"))
+	ctx := context.Background()
+	rt := agentrt.NewManualRuntime(git)
+	wt, err := rt.PrepareWorktree(ctx, core.WorktreeRequest{Repository: base + "/codex-repo", Slug: "cx-flags"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, core.DefaultGateConfig())
+
+	var calls [][]string
+	cx := agentrt.NewCodexRuntime(git)
+	cx.Exec = func(_ context.Context, _ string, _ string, args []string, _ string) (string, string, error) {
+		calls = append(calls, args)
+		return `{"thread_id":"t-1"}` + "\n", "", nil
+	}
+
+	// Default: both builder and reviewer get -s workspace-write, never --full-auto or -s read-only.
+	for _, role := range []string{"builder", "reviewer"} {
+		if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+			Role: role, Slug: "cx-flags", Worktree: wt, Dispatched: true, Fresh: true,
+		}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+			t.Fatalf("dispatch %s: %v", role, err)
+		}
+	}
+	for i, role := range []string{"builder", "reviewer"} {
+		joined := strings.Join(calls[i], " ")
+		if strings.Contains(joined, "--full-auto") || strings.Contains(joined, "-s read-only") {
+			t.Fatalf("role %s must not use --full-auto or -s read-only: %v", role, calls[i])
+		}
+		if !strings.Contains(joined, "-s workspace-write") {
+			t.Fatalf("role %s must use -s workspace-write: %v", role, calls[i])
+		}
+	}
+
+	// YAH_CODEX_SANDBOX override.
+	t.Setenv("YAH_CODEX_SANDBOX", "danger-full-access")
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "cx-flags", Worktree: wt, Dispatched: true, Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(calls[2], " "), "-s danger-full-access") {
+		t.Fatalf("expected YAH_CODEX_SANDBOX override, got %v", calls[2])
+	}
+
+	// YAH_CODEX_FULL_AUTO=0 disables -s flag.
+	t.Setenv("YAH_CODEX_FULL_AUTO", "0")
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "cx-flags", Worktree: wt, Dispatched: true, Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(calls[3], " "), " -s ") {
+		t.Fatalf("expected no -s flag when YAH_CODEX_FULL_AUTO=0, got %v", calls[3])
+	}
+}
