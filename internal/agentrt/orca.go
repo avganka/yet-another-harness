@@ -231,6 +231,7 @@ func (r *OrcaRuntime) DispatchRole(
 	if err != nil {
 		return core.DispatchResult{}, err
 	}
+	promptFile, _ := writePromptArtifact(ctx, r.Git, wtRoot, req.Slug, req.Role, prompt)
 
 	if reuseChat {
 		sid, _ := chat["orcaSessionId"].(string)
@@ -242,6 +243,7 @@ func (r *OrcaRuntime) DispatchRole(
 			Reused:         true,
 			RequestedModel: nil,
 			Delivery:       "sent",
+			PromptFile:     promptFile,
 		}, nil
 	}
 
@@ -252,6 +254,7 @@ func (r *OrcaRuntime) DispatchRole(
 	result.ArchivedID = archivedID
 	result.FallbackFrom = fallbackFrom
 	result.FreshContext = archivedID != "" && fallbackFrom == "" && req.Fresh
+	result.PromptFile = promptFile
 	return result, nil
 }
 

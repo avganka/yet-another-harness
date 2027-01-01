@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -333,14 +334,36 @@ func saveCLISession(ctx context.Context, git core.GitRunner, root, key, sessionI
 	_ = core.WriteFileAtomic(p, encoded, 0o600)
 }
 
-// writePromptArtifact saves a role's full assembled prompt under <git-dir>/orca-<slug>-<role>-prompt.md.
+// writePromptArtifact saves a role's full assembled prompt under <git-dir>/yah-<slug>-<role>-r<N>-prompt.md
+// without overwriting previous rounds.
 func writePromptArtifact(ctx context.Context, git core.GitRunner, root, slug, roleName, prompt string) (string, error) {
 	gitDir, err := git.Run(ctx, root, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(gitDir, fmt.Sprintf("yah-%s-%s-prompt.md", slug, roleName))
-	if err := os.WriteFile(path, []byte(prompt), 0o644); err != nil {
+	prefix := fmt.Sprintf("yah-%s-%s-r", slug, roleName)
+	const suffix = "-prompt.md"
+	maxRound := 0
+	if entries, err := os.ReadDir(gitDir); err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+				continue
+			}
+			numStr := strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix)
+			if n, err := strconv.Atoi(numStr); err == nil && n > maxRound {
+				maxRound = n
+			}
+		}
+	}
+	path := filepath.Join(gitDir, fmt.Sprintf("%s%d%s", prefix, maxRound+1, suffix))
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := io.WriteString(file, prompt)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(path)
 		return "", err
 	}
 	return path, nil

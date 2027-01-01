@@ -39,13 +39,13 @@
 * **Точки интеграции:** новый плагин `internal/plugins/editguard.go` + `internal/core/git.go`.
 * **Сложность:** средняя.
 
-### [ ] 5. Head + Tail preview при spill-to-file в `internal/ext/output.go`
+### [x] 5. Head + Tail preview при spill-to-file в `internal/ext/output.go`
 * **Боль:** сейчас при превышении лимита `yah ext` сбрасывает полный вывод коннектора в `yah-ext-out/`, но в inline-превью отдаёт только начало (`data[:n]`) — из-за этого агент теряет стектрейсы, ошибки сборки и итоги тестов, которые обычно находятся в конце вывода.
 * **Решение:** при spill-to-file отдавать комбинированное превью **~80% head + ~20% tail** по границам UTF-8 рун с явным маркером пропуска (`[elided: bytes X..Y, full output in <path>]`).
 * **Точки интеграции:** `internal/ext/output.go`, `internal/ext/ext_test.go`.
 * **Сложность:** низкая.
 
-### [ ] 6. Context Recovery Pointer в `FreshContextPlugin`
+### [x] 6. Context Recovery Pointer в `FreshContextPlugin`
 * **Боль:** при `fresh-context` handoff на повторных раундах `FLOW fix` (или после fallback) чистая сессия получает `review.md` и `git diff --stat`, но при нехватке точной verbatim-детали из предыдущего раунда агент рискует угадывать вместо проверки первоисточника.
 * **Решение:** добавлять в блок `FreshContextPlugin` компактный указатель на сохранённые артефакты/промпты/логи предыдущих раундов (точные пути, размеры/диапазоны) с инструкцией обращаться к ним точечно только при необходимости.
 * **Точки интеграции:** `internal/plugins/freshcontext.go`, `internal/agentrt/git_worktree.go`.

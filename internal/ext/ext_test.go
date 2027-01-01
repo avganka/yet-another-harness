@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"yah/internal/core"
 )
@@ -343,4 +344,98 @@ func TestTrustedCommandDetectsModificationBeforeExec(t *testing.T) {
 	writeTestFile(t, script, "#!/bin/sh\necho tampered-content\n", 0700)
 	_, err = isolatedCommand(context.Background(), s.Root, c.Command, nil, trusted)
 	requireError(t, err, "changed after trust check")
+}
+
+func TestSpillPreviewHeadTailAndUTF8(t *testing.T) {
+	ctx := context.Background()
+	s := testService(t)
+	script := filepath.Join(s.Root, "connector.sh")
+	// Emit deterministic multibyte UTF-8 output (Cyrillic, CJK, 4-byte emoji) larger than limit.
+	writeTestFile(t, script, "#!/bin/sh\nread -r _\npython3 -c 'print(\"HEAD-\" + \"Привет🚀中文\" * 120 + \"-TAIL-END\")' 2>/dev/null || printf 'HEAD-%s-TAIL-END\\n' \"$(awk 'BEGIN{for(i=0;i<120;i++) printf \"Привет🚀中文\"}')\"\n", 0700)
+	c := execConnector("docs")
+	c.MaxOutputBytes = 600
+	s.Connectors[c.Name] = c
+	trustTest(t, s, c.Name)
+	setTestSecret(t, s, "SERVICE_TOKEN", "vault-t0ken")
+	writeTestFile(t, filepath.Join(s.GitDir, "yah-feature.json"), `{"stage":"building"}`, 0600)
+
+	out, err := s.Call(ctx, c.Name, "get_doc", emptyArgs, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta output
+	if err := json.Unmarshal([]byte(strings.Split(string(out), "\n")[1]), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if !meta.Truncated || meta.Path == "" {
+		t.Fatalf("expected truncated spill output, got %+v", meta)
+	}
+	if len(meta.Data) > c.MaxOutputBytes {
+		t.Fatalf("preview exceeds limit: len=%d > %d", len(meta.Data), c.MaxOutputBytes)
+	}
+	if !utf8.ValidString(meta.Data) {
+		t.Fatalf("preview is not valid UTF-8")
+	}
+	fullBytes, err := os.ReadFile(meta.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := string(fullBytes)
+	if !strings.Contains(meta.Data, "[elided: bytes ") || !strings.Contains(meta.Data, meta.Path) {
+		t.Fatalf("expected elided marker with spill path, got %q", meta.Data)
+	}
+	const prefix = "\n[elided: bytes "
+	idx := strings.Index(meta.Data, prefix)
+	if idx <= 0 {
+		t.Fatalf("expected non-empty head before marker, got %q", meta.Data)
+	}
+	head := meta.Data[:idx]
+	rest := meta.Data[idx+len(prefix):]
+	endMarker := strings.Index(rest, "]\n")
+	if endMarker < 0 {
+		t.Fatalf("missing marker end in %q", meta.Data)
+	}
+	tail := rest[endMarker+2:]
+	if len(tail) == 0 {
+		t.Fatalf("expected non-empty tail after marker, got %q", meta.Data)
+	}
+	var x, y int
+	if _, err := fmt.Sscanf(rest[:endMarker], "%d..%d,", &x, &y); err != nil {
+		t.Fatalf("failed to parse offsets from %q: %v", rest[:endMarker], err)
+	}
+	if x <= 0 || x >= y || y >= len(full) {
+		t.Fatalf("invalid elided range %d..%d for len=%d", x, y, len(full))
+	}
+	if full[:x] != head {
+		t.Fatalf("head mismatch: len(head)=%d x=%d", len(head), x)
+	}
+	if full[y:] != tail {
+		t.Fatalf("tail mismatch: len(tail)=%d y=%d fullLen=%d", len(tail), y, len(full))
+	}
+	// Head should be roughly 80% of content and significantly larger than tail (~20%).
+	if len(head) <= len(tail)*2 {
+		t.Fatalf("expected ~80/20 split, got head=%d tail=%d", len(head), len(tail))
+	}
+
+	// Small limit fallback: marker cannot fit with non-empty head and tail.
+	c.MaxOutputBytes = 35
+	s.Connectors[c.Name] = c
+	trustTest(t, s, c.Name)
+	outSmall, err := s.Call(ctx, c.Name, "get_doc", emptyArgs, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metaSmall output
+	if err := json.Unmarshal([]byte(strings.Split(string(outSmall), "\n")[1]), &metaSmall); err != nil {
+		t.Fatal(err)
+	}
+	if !metaSmall.Truncated || len(metaSmall.Data) > 35 || len(metaSmall.Data) == 0 {
+		t.Fatalf("unexpected small limit fallback: %+v", metaSmall)
+	}
+	if !utf8.ValidString(metaSmall.Data) {
+		t.Fatalf("small fallback is not valid UTF-8")
+	}
+	if !strings.HasPrefix(full, metaSmall.Data) {
+		t.Fatalf("expected head-only prefix fallback, got %q", metaSmall.Data)
+	}
 }

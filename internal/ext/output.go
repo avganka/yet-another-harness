@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -149,11 +151,8 @@ func (s *Service) publish(c Connector, action, requested string, dir *os.Root, d
 			return nil, err
 		}
 		result.Path = filepath.Join(s.GitDir, spillDir, name)
-		n := c.outputLimit()
-		for n > 0 && !utf8.RuneStart(data[n]) {
-			n--
-		}
-		result.Data, result.Truncated = data[:n], true
+		result.Data = formatSpillPreview(data, result.Path, c.outputLimit())
+		result.Truncated = true
 	default:
 		result.Data = data
 	}
@@ -162,4 +161,48 @@ func (s *Service) publish(c Connector, action, requested string, dir *os.Root, d
 		return nil, err
 	}
 	return []byte("<untrusted_connector_output>\n" + string(encoded) + "\n</untrusted_connector_output>\n"), nil
+}
+
+// formatSpillPreview builds an ~80% head + ~20% tail preview within limit on UTF-8 rune boundaries,
+// falling back to UTF-8-safe head-only truncation when limit is too small for the elided marker.
+func formatSpillPreview(data, spillPath string, limit int) string {
+	headOnly := func() string {
+		if limit <= 0 {
+			return ""
+		}
+		n := min(limit, len(data))
+		for n > 0 && !utf8.RuneStart(data[n]) {
+			n--
+		}
+		return data[:n]
+	}
+
+	maxOffsetWidth := len(strconv.Itoa(len(data)))
+	// "\n[elided: bytes .., full output in ]\n" has 37 bytes.
+	const markerFixedLen = len("\n[elided: bytes .., full output in ]\n")
+	maxMarkerLen := markerFixedLen + 2*maxOffsetWidth + len(spillPath)
+	avail := limit - maxMarkerLen
+	if avail < 2 {
+		return headOnly()
+	}
+
+	headBudget := avail * 80 / 100
+	tailBudget := avail - headBudget
+
+	headEnd := min(headBudget, len(data))
+	for headEnd > 0 && !utf8.RuneStart(data[headEnd]) {
+		headEnd--
+	}
+
+	tailStart := max(len(data)-tailBudget, 0)
+	for tailStart < len(data) && !utf8.RuneStart(data[tailStart]) {
+		tailStart++
+	}
+
+	if headEnd == 0 || tailStart >= len(data) || headEnd >= tailStart {
+		return headOnly()
+	}
+
+	marker := fmt.Sprintf("\n[elided: bytes %d..%d, full output in %s]\n", headEnd, tailStart, spillPath)
+	return data[:headEnd] + marker + data[tailStart:]
 }
