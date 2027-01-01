@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"yah/internal/core"
@@ -65,7 +66,8 @@ func defaultOpenCodeDBPath() string {
 }
 
 // detectRoleFromText inspects prompt/title text for yah role markers such as
-// "Builder · <slug>", "Planner · <slug>", "Reviewer · <slug>", "Researcher · <slug>".
+// "Builder · <slug>", "<!-- yah:worker role=builder -->", "<!-- yah:role=builder -->",
+// "ты builder ·", or "роли builder ".
 func detectRoleFromText(text, slug string) (role string, matchedSlug bool) {
 	if text == "" {
 		return "", false
@@ -84,11 +86,48 @@ func detectRoleFromText(text, slug string) (role string, matchedSlug bool) {
 		}
 	}
 	for _, r := range roles {
-		if strings.Contains(lower, "ты "+r+" ·") || strings.Contains(lower, "роли "+r+" ") {
+		if strings.Contains(lower, "<!-- yah:worker role="+r+" -->") ||
+			strings.Contains(lower, "<!-- yah:role="+r+" -->") ||
+			strings.Contains(lower, "ты "+r+" ·") ||
+			strings.Contains(lower, "роли "+r+" ") {
 			return r, false
 		}
 	}
 	return "", false
+}
+
+// detectOtherWorkerSlug reports whether text contains an explicit yah worker header
+// ("<role> · <other-slug>") for a valid slug different from targetSlug.
+func detectOtherWorkerSlug(text, targetSlug string) bool {
+	targetLower := strings.ToLower(strings.TrimSpace(targetSlug))
+	if text == "" || targetLower == "" {
+		return false
+	}
+	lower := strings.ToLower(text)
+	roles := []string{"planner", "builder", "reviewer", "researcher"}
+	for _, r := range roles {
+		prefix := r + " · "
+		start := 0
+		for {
+			idx := strings.Index(lower[start:], prefix)
+			if idx < 0 {
+				break
+			}
+			pos := start + idx + len(prefix)
+			end := pos
+			for end < len(lower) && isSlugChar(lower[end]) {
+				end++
+			}
+			if end > pos {
+				cand := lower[pos:end]
+				if cand != targetLower && core.ValidSlug(cand) {
+					return true
+				}
+			}
+			start = pos
+		}
+	}
+	return false
 }
 
 // containsSlugMarker checks that needle appears in text and is NOT immediately followed
@@ -195,20 +234,26 @@ func parseAntigravityTranscript(path, convID, slug, wtRoot string, allowWorktree
 	modelTokens := map[string]int64{}
 	role := ""
 	matched := false
+	slugMatched := false
+	hasUserInput := false
+	hasSystemMessage := false
+	userInputTruncated := false
+	otherSlug := false
 
 	reader := bufio.NewReaderSize(fh, 64*1024)
 	for {
 		line, rerr := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			var step struct {
-				Type             string `json:"type"`
-				Model            string `json:"model"`
-				Content          string `json:"content"`
-				InputTokens      int64  `json:"input_tokens"`
-				CacheReadTokens  int64  `json:"cache_read_tokens"`
-				CacheWriteTokens int64  `json:"cache_write_tokens"`
-				OutputTokens     int64  `json:"output_tokens"`
-				ReasoningTokens  int64  `json:"reasoning_tokens"`
+				Type             string   `json:"type"`
+				Model            string   `json:"model"`
+				Content          string   `json:"content"`
+				TruncatedFields  []string `json:"truncated_fields"`
+				InputTokens      int64    `json:"input_tokens"`
+				CacheReadTokens  int64    `json:"cache_read_tokens"`
+				CacheWriteTokens int64    `json:"cache_write_tokens"`
+				OutputTokens     int64    `json:"output_tokens"`
+				ReasoningTokens  int64    `json:"reasoning_tokens"`
 				ToolCalls        []struct {
 					Args map[string]any `json:"args"`
 				} `json:"tool_calls"`
@@ -216,14 +261,26 @@ func parseAntigravityTranscript(path, convID, slug, wtRoot string, allowWorktree
 			if json.Unmarshal(line, &step) == nil {
 				switch step.Type {
 				case "USER_INPUT":
-					if r, slugHit := detectRoleFromText(step.Content, slug); r != "" {
-						if role == "" {
-							role = r
-						}
-						if slugHit {
-							matched = true
-						}
+					hasUserInput = true
+					if slices.Contains(step.TruncatedFields, "content") || strings.Contains(step.Content, "<truncated ") {
+						userInputTruncated = true
 					}
+					r, slugHit := detectRoleFromText(step.Content, slug)
+					if r != "" && role == "" {
+						role = r
+					}
+					if slugHit {
+						matched = true
+						slugMatched = true
+						otherSlug = false
+					} else if !slugMatched && detectOtherWorkerSlug(step.Content, slug) {
+						otherSlug = true
+					}
+					if allowWorktreeMatch && textReferencesWorktree(step.Content, wtRoot) {
+						matched = true
+					}
+				case "SYSTEM_MESSAGE":
+					hasSystemMessage = true
 					if allowWorktreeMatch && textReferencesWorktree(step.Content, wtRoot) {
 						matched = true
 					}
@@ -266,7 +323,39 @@ func parseAntigravityTranscript(path, convID, slug, wtRoot string, allowWorktree
 		}
 	}
 
-	if !matched || total.IsZero() {
+	if total.IsZero() {
+		return SessionUsage{}, false
+	}
+
+	if hasUserInput && (userInputTruncated || role == "" || !matched) {
+		if fullContent, ok := readFirstAntigravityUserInput(filepath.Join(filepath.Dir(path), "transcript_full.jsonl")); ok {
+			r, slugHit := detectRoleFromText(fullContent, slug)
+			if r != "" && role == "" {
+				role = r
+			}
+			if slugHit {
+				matched = true
+				slugMatched = true
+				otherSlug = false
+			} else if !slugMatched && detectOtherWorkerSlug(fullContent, slug) {
+				otherSlug = true
+			}
+			if allowWorktreeMatch && textReferencesWorktree(fullContent, wtRoot) {
+				matched = true
+			}
+		}
+	}
+
+	if otherSlug || !matched {
+		return SessionUsage{}, false
+	}
+	if hasUserInput {
+		if role == "" {
+			return SessionUsage{}, false
+		}
+	} else if hasSystemMessage {
+		role = "subagent"
+	} else {
 		return SessionUsage{}, false
 	}
 
@@ -278,6 +367,33 @@ func parseAntigravityTranscript(path, convID, slug, wtRoot string, allowWorktree
 		Source:    "local_log",
 		Usage:     total,
 	}, true
+}
+
+func readFirstAntigravityUserInput(path string) (string, bool) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer fh.Close()
+
+	const maxTranscriptReadBytes = 16 * 1024 * 1024
+	reader := bufio.NewReaderSize(io.LimitReader(fh, maxTranscriptReadBytes), 64*1024)
+	for {
+		line, rerr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			var step struct {
+				Type    string `json:"type"`
+				Content string `json:"content"`
+			}
+			if json.Unmarshal(line, &step) == nil && step.Type == "USER_INPUT" {
+				return step.Content, true
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	return "", false
 }
 
 // scanCodex scans ~/.codex/sessions/**/*.jsonl matching wtRoot via session_meta.payload.cwd.
@@ -630,7 +746,16 @@ func scanOpenCode(ctx context.Context, dbPath, slug, wtRoot string) []SessionUsa
 	escaped := strings.ReplaceAll(cleanWT, "'", "''")
 	likeReplacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	likePrefix := likeReplacer.Replace(escaped)
-	query := fmt.Sprintf(
+	queryWithTurns := fmt.Sprintf(
+		"SELECT s.id, s.directory, COALESCE(s.title, '') AS title, COALESCE(s.model, '') AS model, "+
+			"s.tokens_input, s.tokens_output, s.tokens_reasoning, s.tokens_cache_read, s.tokens_cache_write, "+
+			"(SELECT COUNT(*) FROM session_message m WHERE m.session_id = s.id AND m.type = 'assistant') AS turns "+
+			"FROM session_v2 s "+
+			"WHERE (s.directory = '%s' OR s.directory LIKE '%s/%%' ESCAPE '\\') "+
+			"AND (s.tokens_input > 0 OR s.tokens_cache_read > 0 OR s.tokens_output > 0 OR s.tokens_reasoning > 0);",
+		escaped, likePrefix,
+	)
+	fallbackQuery := fmt.Sprintf(
 		"SELECT id, directory, COALESCE(title, '') AS title, COALESCE(model, '') AS model, "+
 			"tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write "+
 			"FROM session_v2 "+
@@ -639,8 +764,10 @@ func scanOpenCode(ctx context.Context, dbPath, slug, wtRoot string) []SessionUsa
 		escaped, likePrefix,
 	)
 
-	cmd := exec.CommandContext(ctx, sqliteBin, "-readonly", "-json", dbPath, query)
-	out, err := cmd.Output()
+	out, err := exec.CommandContext(ctx, sqliteBin, "-readonly", "-json", dbPath, queryWithTurns).Output()
+	if err != nil {
+		out, err = exec.CommandContext(ctx, sqliteBin, "-readonly", "-json", dbPath, fallbackQuery).Output()
+	}
 	if err != nil || len(strings.TrimSpace(string(out))) == 0 {
 		return nil
 	}
@@ -655,6 +782,7 @@ func scanOpenCode(ctx context.Context, dbPath, slug, wtRoot string) []SessionUsa
 		TokensReasoning  int64  `json:"tokens_reasoning"`
 		TokensCacheRead  int64  `json:"tokens_cache_read"`
 		TokensCacheWrite int64  `json:"tokens_cache_write"`
+		Turns            int    `json:"turns"`
 	}
 	if json.Unmarshal(out, &rows) != nil {
 		return nil
@@ -668,6 +796,7 @@ func scanOpenCode(ctx context.Context, dbPath, slug, wtRoot string) []SessionUsa
 			CacheWriteTokens: r.TokensCacheWrite,
 			OutputTokens:     r.TokensOutput,
 			ReasoningTokens:  r.TokensReasoning,
+			Turns:            r.Turns,
 		}
 		if u.IsZero() {
 			continue

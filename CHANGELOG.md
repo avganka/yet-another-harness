@@ -7,6 +7,11 @@
 
 ### Добавлено
 
+- **Улучшения телеметрии токенов, длительности задач и профиль `planner_quick` (`internal/usage`, `internal/core`, `internal/plugins`, `internal/role`, `internal/agentrt`, `internal/flow`):**
+  - В `detectRoleFromText` добавлено распознавание статических маркеров `<!-- yah:worker role=<role> -->` и `<!-- yah:role=<role> -->`; в `parseAntigravityTranscript` добавлен fallback на чтение первого `USER_INPUT` из соседнего `transcript_full.jsonl` при обрезке или неопределённой роли/slug (с поддержкой строк >64 КБ), защита от кросс-загрязнения между фичами по чужому slug, классификация сабагентов (`SYSTEM_MESSAGE` без `USER_INPUT`) в роль `subagent` и исключение посторонних/оркестраторских чатов без маркера роли YAH.
+  - В `scanOpenCode` добавлен подсчёт `turns` из таблицы `session_message` (`type = 'assistant'`) с безопасным fallback на `0`, если таблица отсутствует.
+  - В `FlowState` добавлено поле `started_at` (и хелпер `EnsureStartedAt`, вызываемый при первом запуске `planner` и на `FLOW build`), а в `core.Context` — поле `Version`; `TelemetryPlugin` записывает `duration_sec`, `yah_version` и `target_branch` в `yah-metrics.jsonl`, а `yah usage <slug>` и `yah usage --all` вычисляют и отображают длительность, версию сборки и целевую ветку (в JSON и текстовом отчёте).
+  - Добавлена поддержка опционального ключа `planner_quick` в `role_models` и `runtime_models` для `yah role planner <slug> --quick` с автоматическим фолбэком на `planner` (обновлены `ConfigSchema()`, `models.md`, `previous-workflow.txt` и `.yah.json`).
 - **Пост-компакшн реориентация (`cmd/yah/main.go`, `internal/flow/reorient.go`, `internal/installer/claude_hook.go`, `internal/wizard/wizard.go`):**
   - Добавлен флаг `--reorient` для `yah flow [<slug>] status --reorient` с автодетектом активного `FlowState` (`ResolveActiveSlug`, исключая служебные файлы и стадии `merged`/`cancelled`, тихий выход `0` при отсутствии активной фичи) и компактным ≤20-строчным якорем состояния без утечки `token`.
   - Добавлено опциональное подключение Claude Code `SessionStart` хука (`"matcher": "compact"`, `"command": "yah flow status --reorient"`) в `.claude/settings.json` через `InspectClaudeSessionStartHook`/`EnsureClaudeSessionStartHook`, флаг `yah install --with-claude-hook`, пункт в мастере `yah install` и подсказку в `PrintOptionalHints`.

@@ -281,9 +281,26 @@ func stringField(v any) string {
 	return s
 }
 
+// ModelKey returns the config lookup key for role ("planner_quick" when role == "planner" && quick).
+func ModelKey(role string, quick bool) string {
+	if quick && role == "planner" {
+		return "planner_quick"
+	}
+	return role
+}
+
 // CandidatesForRole returns the user-configured (agent, model, effort) priority list
-// for role from GateConfig.RoleModels (deduplicated). No hardcoded default models are injected.
+// for role from GateConfig.RoleModels (deduplicated). When role is "planner_quick"
+// and not configured, it falls back to "planner". No hardcoded default models are injected.
 func CandidatesForRole(role string, cfg core.GateConfig) []ModelCandidate {
+	cands := candidatesFromConfig(role, cfg)
+	if len(cands) == 0 && role == "planner_quick" {
+		return candidatesFromConfig("planner", cfg)
+	}
+	return cands
+}
+
+func candidatesFromConfig(role string, cfg core.GateConfig) []ModelCandidate {
 	var out []ModelCandidate
 	seen := map[ModelPair]bool{}
 	if cfg.RoleModels != nil {

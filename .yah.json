@@ -18,6 +18,13 @@
         "effort": "high"
       }
     ],
+    "planner_quick": [
+      {
+        "agent": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "medium"
+      }
+    ],
     "builder": [
       {
         "agent": "antigravity",

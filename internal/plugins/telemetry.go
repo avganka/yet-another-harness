@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"yah/internal/core"
 )
@@ -23,7 +24,7 @@ func (p *TelemetryPlugin) Apply(ctx *core.Context) error {
 			if h.UsageSnapshot != nil {
 				usageSnap = h.UsageSnapshot(c, h.Root, ev.Slug)
 			}
-			_, err := RecordMetricWithUsage(c, h.Git, h.Root, ev.Slug, ev.State, ev.NextStage, h.Now().Unix(), usageSnap)
+			_, err := recordMetricWithMeta(c, h.Git, h.Root, ev.Slug, ev.State, ev.NextStage, h.Now().Unix(), usageSnap, h.Version, h.Config.EffectiveGit().DefaultBranch)
 			return err
 		}
 		return nil
@@ -34,7 +35,7 @@ func (p *TelemetryPlugin) Apply(ctx *core.Context) error {
 			if h.UsageSnapshot != nil {
 				usageSnap = h.UsageSnapshot(c, h.Root, ev.Slug)
 			}
-			_, err := RecordMetricWithUsage(c, h.Git, h.Root, ev.Slug, ev.State, "merged", h.Now().Unix(), usageSnap)
+			_, err := recordMetricWithMeta(c, h.Git, h.Root, ev.Slug, ev.State, "merged", h.Now().Unix(), usageSnap, h.Version, h.Config.EffectiveGit().DefaultBranch)
 			return err
 		}
 		return nil
@@ -49,6 +50,10 @@ func RecordMetric(ctx context.Context, git core.GitRunner, root, slug string, st
 
 // RecordMetricWithUsage appends one compact JSONL telemetry entry with an optional usage snapshot.
 func RecordMetricWithUsage(ctx context.Context, git core.GitRunner, root, slug string, state *core.FlowState, event string, ts int64, usageSnap any) (string, error) {
+	return recordMetricWithMeta(ctx, git, root, slug, state, event, ts, usageSnap, "", "")
+}
+
+func recordMetricWithMeta(ctx context.Context, git core.GitRunner, root, slug string, state *core.FlowState, event string, ts int64, usageSnap any, yahVersion, defaultBranch string) (string, error) {
 	commonDir, err := core.GitCommonDir(ctx, git, root)
 	if err != nil {
 		return "", err
@@ -71,6 +76,17 @@ func RecordMetricWithUsage(ctx context.Context, git core.GitRunner, root, slug s
 	}
 	if usageSnap != nil {
 		entry["usage"] = usageSnap
+	}
+	if state != nil && state.StartedAt > 0 && ts >= state.StartedAt {
+		entry["duration_sec"] = ts - state.StartedAt
+	}
+	if v := strings.TrimSpace(yahVersion); v != "" {
+		entry["yah_version"] = v
+	}
+	if state != nil {
+		if tb := strings.TrimSpace(state.Target(defaultBranch)); tb != "" {
+			entry["target_branch"] = tb
+		}
 	}
 	line, err := json.Marshal(entry)
 	if err != nil {

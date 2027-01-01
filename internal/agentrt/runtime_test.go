@@ -683,3 +683,78 @@ func TestRuntimeEffortPropagationAndEnvOverride(t *testing.T) {
 		t.Fatalf("env override leaked effort from .yah.json: %s", joined)
 	}
 }
+
+func TestPlannerQuickRouting(t *testing.T) {
+	ctx := t.Context()
+	mainDir, _, git := initTestRepo(t, filepath.Join(t.TempDir(), "repo"))
+	wt := core.WorktreeInfo{Path: mainDir}
+
+	cfg := core.DefaultGateConfig()
+	cfg.RuntimeModels = map[string]core.RuntimeModelConfig{
+		"planner":       {Model: "claude-opus", Effort: "xhigh"},
+		"planner_quick": {Model: "claude-sonnet", Effort: "medium"},
+	}
+
+	// OpenCodeRuntime uses planner_quick when Quick=true and planner when Quick=false.
+	var ocArgs [][]string
+	oc := agentrt.NewOpenCodeRuntime(git)
+	oc.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		ocArgs = append(ocArgs, append([]string(nil), args...))
+		return `{"sessionID":"oc-1"}`, "", nil
+	}
+	hctx := core.NewContext(mainDir, git, nil, core.NewSingleRepoScope(mainDir, "main"), nil, cfg)
+	if _, err := oc.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "planner", Slug: "q-test", Worktree: wt, Title: "Planner", Quick: true, Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("opencode quick: %v", err)
+	}
+	if _, err := oc.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "planner", Slug: "q-test", Worktree: wt, Title: "Planner", Quick: false, Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("opencode normal: %v", err)
+	}
+	if joined := strings.Join(ocArgs[0], " "); !strings.Contains(joined, "--model claude-sonnet#medium") {
+		t.Fatalf("opencode quick expected claude-sonnet#medium, got %s", joined)
+	}
+	if joined := strings.Join(ocArgs[1], " "); !strings.Contains(joined, "--model claude-opus#xhigh") {
+		t.Fatalf("opencode normal expected claude-opus#xhigh, got %s", joined)
+	}
+
+	// CodexRuntime and ClaudeRuntime fall back to planner when planner_quick is absent.
+	cfgNoQuick := core.DefaultGateConfig()
+	cfgNoQuick.RuntimeModels = map[string]core.RuntimeModelConfig{
+		"planner": {Model: "gpt-5", Effort: "high"},
+	}
+	hctxNoQuick := core.NewContext(mainDir, git, nil, core.NewSingleRepoScope(mainDir, "main"), nil, cfgNoQuick)
+	var codexArgs []string
+	cx := agentrt.NewCodexRuntime(git)
+	cx.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		codexArgs = append([]string(nil), args...)
+		return `{"thread_id":"cx-q"}` + "\n", "", nil
+	}
+	if _, err := cx.DispatchRole(ctx, hctxNoQuick, core.DispatchRequest{
+		Role: "planner", Slug: "q-test", Worktree: wt, Title: "Planner", Quick: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("codex quick fallback: %v", err)
+	}
+	if joined := strings.Join(codexArgs, " "); !strings.Contains(joined, "--model gpt-5") || !strings.Contains(joined, "--effort high") {
+		t.Fatalf("codex quick fallback expected gpt-5/high, got %s", joined)
+	}
+
+	// Env var takes precedence over planner_quick.
+	t.Setenv("YAH_CLAUDE_MODEL", "claude-haiku")
+	var claudeArgs []string
+	cl := agentrt.NewClaudeRuntime(git)
+	cl.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		claudeArgs = append([]string(nil), args...)
+		return `{"session_id":"cl-q","result":"ok"}`, "", nil
+	}
+	if _, err := cl.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "planner", Slug: "q-test", Worktree: wt, Title: "Planner", Quick: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("claude env override: %v", err)
+	}
+	if joined := strings.Join(claudeArgs, " "); !strings.Contains(joined, "--model claude-haiku") {
+		t.Fatalf("claude env override expected claude-haiku, got %s", joined)
+	}
+}

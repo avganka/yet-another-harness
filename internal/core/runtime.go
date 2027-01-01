@@ -65,6 +65,7 @@ type DispatchRequest struct {
 	Worktree    WorktreeInfo
 	Title       string
 	Dispatched  bool // true when dispatched by FLOW (builder/reviewer)
+	Quick       bool
 	Fallback    bool
 	Fresh       bool
 	Reuse       bool

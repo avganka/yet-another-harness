@@ -26,6 +26,27 @@ func FormatTokens(n int64) string {
 	}
 }
 
+// FormatDuration formats a duration in seconds compactly (e.g. 45s, 12m34s, 1h05m).
+func FormatDuration(sec int64) string {
+	if sec <= 0 {
+		return "0s"
+	}
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	if sec < 3600 {
+		m := sec / 60
+		s := sec % 60
+		if s == 0 {
+			return fmt.Sprintf("%dm", m)
+		}
+		return fmt.Sprintf("%dm%02ds", m, s)
+	}
+	h := sec / 3600
+	m := (sec % 3600) / 60
+	return fmt.Sprintf("%dh%02dm", h, m)
+}
+
 // FormatReport renders a human-readable summary table for a single task.
 func FormatReport(r TaskReport) string {
 	var b strings.Builder
@@ -36,6 +57,12 @@ func FormatReport(r TaskReport) string {
 	b.WriteByte('\n')
 	if r.Worktree != "" {
 		fmt.Fprintf(&b, "Worktree: %s\n", r.Worktree)
+	}
+	if r.TargetBranch != "" {
+		fmt.Fprintf(&b, "Целевая ветка: %s\n", r.TargetBranch)
+	}
+	if r.YahVersion != "" {
+		fmt.Fprintf(&b, "Версия yah: %s\n", r.YahVersion)
 	}
 
 	if r.Total.IsZero() {
@@ -56,6 +83,9 @@ func FormatReport(r TaskReport) string {
 	}
 	if r.Total.Turns > 0 {
 		fmt.Fprintf(&b, "  шагов (turns):    %d\n", r.Total.Turns)
+	}
+	if r.DurationSec > 0 {
+		fmt.Fprintf(&b, "  длительность:     %s\n", FormatDuration(r.DurationSec))
 	}
 
 	if len(r.ByRole) > 0 {
@@ -141,27 +171,50 @@ func FormatAllSummaries(items []TaskSummary) string {
 		return "В yah-metrics.jsonl пока нет записей с токенами.\n"
 	}
 	width := 12
+	targetWidth := 6
+	verWidth := 6
 	for _, it := range items {
 		if len(it.Slug) > width {
 			width = len(it.Slug)
 		}
+		if len(it.TargetBranch) > targetWidth {
+			targetWidth = len(it.TargetBranch)
+		}
+		if len(it.YahVersion) > verWidth {
+			verWidth = len(it.YahVersion)
+		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%-*s  %-8s  %9s  %10s  %9s  %9s  %7s  %s\n",
-		width, "Задача", "Статус", "Input", "CacheRead", "Output", "Total", "Cache%", "Дата")
+	fmt.Fprintf(&b, "%-*s  %-8s  %-*s  %-*s  %9s  %10s  %9s  %9s  %7s  %12s  %s\n",
+		width, "Задача", "Статус", targetWidth, "Цель", verWidth, "Версия", "Input", "CacheRead", "Output", "Total", "Cache%", "Длительность", "Дата")
 	for _, it := range items {
 		out := it.Usage.OutputTokens + it.Usage.ReasoningTokens
+		targetStr := it.TargetBranch
+		if targetStr == "" {
+			targetStr = "-"
+		}
+		verStr := it.YahVersion
+		if verStr == "" {
+			verStr = "-"
+		}
+		durStr := "-"
+		if it.DurationSec > 0 {
+			durStr = FormatDuration(it.DurationSec)
+		}
 		dateStr := ""
 		if it.Timestamp > 0 {
 			dateStr = time.Unix(it.Timestamp, 0).Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(&b, "%-*s  %-8s  %9s  %10s  %9s  %9s  %6.1f%%  %s\n",
+		fmt.Fprintf(&b, "%-*s  %-8s  %-*s  %-*s  %9s  %10s  %9s  %9s  %6.1f%%  %12s  %s\n",
 			width, it.Slug, it.Event,
+			targetWidth, targetStr,
+			verWidth, verStr,
 			FormatTokens(it.Usage.InputTokens),
 			FormatTokens(it.Usage.CacheReadTokens),
 			FormatTokens(out),
 			FormatTokens(it.Usage.TotalTokens),
 			it.Usage.CacheHitPct,
+			durStr,
 			dateStr,
 		)
 	}

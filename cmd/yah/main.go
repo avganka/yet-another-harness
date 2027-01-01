@@ -197,6 +197,7 @@ func buildHarnessContext(ctx context.Context, root, runtimeFlag string) (*core.C
 	store := core.NewFileStateStore(git)
 	hctx := core.NewContext(root, git, orca, scope, store, cfg)
 	hctx.Runtime = rt
+	hctx.Version = version
 	hctx.UsageSnapshot = func(c context.Context, r, slug string) any {
 		rep, uerr := usage.Collect(c, git, r, usage.Options{Slug: slug})
 		if uerr != nil || rep.Total.IsZero() {
@@ -343,8 +344,9 @@ func cmdUsage(ctx context.Context, args []string) error {
 		slug = positional[0]
 	}
 	rep, err := usage.Collect(ctx, git, root, usage.Options{
-		Slug:     slug,
-		Worktree: wtPath,
+		Slug:       slug,
+		Worktree:   wtPath,
+		YahVersion: version,
 	})
 	if err != nil {
 		return err

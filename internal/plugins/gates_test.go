@@ -354,4 +354,44 @@ func TestTelemetryPluginAppendsJSONL(t *testing.T) {
 	if row["slug"] != "demo" || row["event"] != "accepted" || row["fixes"] != float64(1) || row["fallbacks"] != float64(2) {
 		t.Fatalf("unexpected telemetry row: %v", row)
 	}
+	if _, hasDur := row["duration_sec"]; hasDur {
+		t.Fatalf("expected duration_sec to be omitted when StartedAt == 0, got %v", row["duration_sec"])
+	}
+	if _, hasVer := row["yah_version"]; hasVer {
+		t.Fatalf("expected yah_version to be omitted when empty, got %v", row["yah_version"])
+	}
+	if row["target_branch"] != "main" {
+		t.Fatalf("expected target_branch=main from default branch fallback, got %v", row["target_branch"])
+	}
+
+	// Verify duration_sec, yah_version, and explicit target_branch are recorded.
+	hctx.Version = "v0.4.0"
+	if err := hctx.Hooks.EmitAfterTransition(context.Background(), hctx, &core.TransitionEvent{
+		Slug:      "demo2",
+		NextStage: "accepted",
+		State:     &core.FlowState{StartedAt: 1699999700, TargetBranch: "release/v0.4.0", Fixes: 0, Fallbacks: 0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data2, err := os.ReadFile(filepath.Join(commonDir, "yah-metrics.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data2)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines in metrics file, got %d", len(lines))
+	}
+	var row2 map[string]any
+	if err := json.Unmarshal([]byte(lines[1]), &row2); err != nil {
+		t.Fatal(err)
+	}
+	if row2["duration_sec"] != float64(300) {
+		t.Fatalf("expected duration_sec=300, got %v", row2["duration_sec"])
+	}
+	if row2["yah_version"] != "v0.4.0" {
+		t.Fatalf("expected yah_version=v0.4.0, got %v", row2["yah_version"])
+	}
+	if row2["target_branch"] != "release/v0.4.0" {
+		t.Fatalf("expected target_branch=release/v0.4.0, got %v", row2["target_branch"])
+	}
 }

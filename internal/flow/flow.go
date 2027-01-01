@@ -763,6 +763,7 @@ func handleDispatch(
 		}
 		state.Spec = specDig
 		state.Rev = rev
+		core.EnsureStartedAt(state, hctx.Now().Unix())
 		nextStage = "building"
 
 	case "sync":
