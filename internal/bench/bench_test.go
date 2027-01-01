@@ -384,3 +384,126 @@ func TestLoadTemplateFilesNoFallbackWhenDirSet(t *testing.T) {
 		t.Fatal("expected missing file in explicit templatesDir not to fall back to embedded templates")
 	}
 }
+
+type inspectingEvalRunner struct {
+	inner      EvalRunner
+	noCodeEdit bool
+	seenBranch map[string]string
+}
+
+func (r *inspectingEvalRunner) Run(ctx context.Context, req EvalRunRequest) (EvalRunResult, error) {
+	if r.seenBranch == nil {
+		r.seenBranch = map[string]string{}
+	}
+	r.seenBranch[req.TaskID+":"+req.Role] = req.Branch
+
+	git := core.NewExecGitRunner()
+	curBranch, err := git.Run(ctx, req.WorkDir, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return EvalRunResult{}, err
+	}
+	wantBranch := "feature/" + req.Slug
+	if curBranch != wantBranch {
+		return EvalRunResult{}, os.ErrInvalid
+	}
+
+	if r.noCodeEdit {
+		return EvalRunResult{SessionID: "noop-" + req.TaskID + "-" + req.Role}, nil
+	}
+	return r.inner.Run(ctx, req)
+}
+
+func TestEvalFixtureBranchArtifactsAndDiffLines(t *testing.T) {
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+
+	// 1. Verify prepareFixtureRepo creates feature/<slug> and materializes spec.md/analysis.md with real baseSHA for T1, T3, T4, and not for T2.
+	for _, tid := range []string{"T1", "T2", "T3", "T4"} {
+		fx := allFixtures[tid]
+		workDir, baseSHA, err := prepareFixtureRepo(ctx, git, fx)
+		if err != nil {
+			t.Fatalf("prepareFixtureRepo(%s): %v", tid, err)
+		}
+		defer os.RemoveAll(workDir)
+
+		curBranch, err := git.Run(ctx, workDir, "rev-parse", "--abbrev-ref", "HEAD")
+		if err != nil {
+			t.Fatalf("%s rev-parse branch: %v", tid, err)
+		}
+		if curBranch != "feature/"+fx.Slug {
+			t.Fatalf("%s branch = %q, want %q", tid, curBranch, "feature/"+fx.Slug)
+		}
+		mainSHA, err := git.Run(ctx, workDir, "rev-parse", "main")
+		if err != nil || mainSHA != baseSHA {
+			t.Fatalf("%s main SHA = %q (%v), want baseSHA %q", tid, mainSHA, err, baseSHA)
+		}
+
+		featDir := filepath.Join(workDir, "docs", "features", fx.Slug)
+		if tid == "T2" {
+			if _, err := os.Stat(featDir); !os.IsNotExist(err) {
+				t.Fatalf("T2 must not pre-create %s", featDir)
+			}
+			continue
+		}
+
+		specBytes, err := os.ReadFile(filepath.Join(featDir, "spec.md"))
+		if err != nil {
+			t.Fatalf("%s read spec.md: %v", tid, err)
+		}
+		specStr := string(specBytes)
+		if !strings.Contains(specStr, "- Ревизия — 1") || !strings.Contains(specStr, "- Состояние — согласована") {
+			t.Fatalf("%s spec.md missing required revision/state:\n%s", tid, specStr)
+		}
+
+		analysisBytes, err := os.ReadFile(filepath.Join(featDir, "analysis.md"))
+		if err != nil {
+			t.Fatalf("%s read analysis.md: %v", tid, err)
+		}
+		analysisStr := string(analysisBytes)
+		if strings.Contains(analysisStr, "{{BASE_SHA}}") || !strings.Contains(analysisStr, baseSHA) {
+			t.Fatalf("%s analysis.md must contain baseSHA %q without placeholder:\n%s", tid, baseSHA, analysisStr)
+		}
+	}
+
+	// 2. Verify RunEval passes Branch in EvalRunRequest and excludes docs/features/<slug>/ from DiffLines.
+	inspector := &inspectingEvalRunner{inner: &fakeEvalRunner{}}
+	rep, err := RunEval(ctx, EvalOptions{
+		Runtime: "codex",
+		Tasks:   []string{"T1", "T2", "T3", "T4"},
+		Runs:    1,
+		Runner:  inspector,
+	})
+	if err != nil {
+		t.Fatalf("RunEval: %v", err)
+	}
+	for _, tid := range []string{"T1", "T2", "T3", "T4"} {
+		fx := allFixtures[tid]
+		want := "feature/" + fx.Slug
+		for k, got := range inspector.seenBranch {
+			if strings.HasPrefix(k, tid+":") && got != want {
+				t.Errorf("%s Branch = %q, want %q", k, got, want)
+			}
+		}
+	}
+	for _, rec := range rep.Records {
+		if rec.TaskID != "T2" && rec.DiffLines <= 0 {
+			t.Errorf("%s/%s DiffLines = %d, want > 0", rec.TaskID, rec.Variant, rec.DiffLines)
+		}
+	}
+
+	// 3. Verify DiffLines == 0 when no code edits are made despite docs/features/<slug>/ existing.
+	noEditRep, err := RunEval(ctx, EvalOptions{
+		Runtime: "codex",
+		Tasks:   []string{"T1"},
+		Runs:    1,
+		Runner:  &inspectingEvalRunner{noCodeEdit: true},
+	})
+	if err != nil {
+		t.Fatalf("RunEval(noCodeEdit): %v", err)
+	}
+	for _, rec := range noEditRep.Records {
+		if rec.DiffLines != 0 {
+			t.Errorf("noCodeEdit %s DiffLines = %d, want 0", rec.Variant, rec.DiffLines)
+		}
+	}
+}

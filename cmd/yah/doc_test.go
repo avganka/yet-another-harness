@@ -30,6 +30,7 @@ func TestEmbeddedDoc(t *testing.T) {
 		"packs/backend.md":            "docs/agent-workflow/packs/backend.md",
 		"backend-safety/db-migration": ".agents/skills/backend-safety/references/db-migration.md",
 		"ui-design/signs":             ".agents/skills/ui-design/references/signs.md",
+		"ui-design/landing":           ".agents/skills/ui-design/references/landing.md",
 	} {
 		var out strings.Builder
 		want, _ := templates.ReadDoc(rel)
