@@ -1,0 +1,16 @@
+{
+  "env_roots": [
+    "cmd/yah",
+    "internal/agentrt",
+    "internal/core/orca.go",
+    "internal/council",
+    "internal/ext",
+    "internal/updater",
+    "internal/usage",
+    "internal/wizard"
+  ],
+  "legacy_env_counts": {
+    "internal/installer": 9,
+    "internal/plugins": 2
+  }
+}

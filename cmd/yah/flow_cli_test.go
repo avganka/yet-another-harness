@@ -147,3 +147,55 @@ func TestRunMapsFlowExitCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestRunFlowReorient(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	_ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x\n"), 0o644)
+	for _, args := range [][]string{
+		{"add", "."},
+		{"commit", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	// 1. --reorient with non-status action returns ExitError.
+	if code := run([]string{"flow", "demo", "build", "--reorient"}); code != core.ExitError {
+		t.Fatalf("expected ExitError for build --reorient, got %d", code)
+	}
+
+	// 2. status --reorient with no active feature silently exits 0.
+	if code := run([]string{"flow", "status", "--reorient"}); code != core.ExitOK {
+		t.Fatalf("expected ExitOK for status --reorient with no active feature, got %d", code)
+	}
+
+	// 3. explicit slug status --reorient exits 0 even in stage new.
+	if code := run([]string{"flow", "demo", "status", "--reorient"}); code != core.ExitOK {
+		t.Fatalf("expected ExitOK for explicit demo status --reorient, got %d", code)
+	}
+
+	// 4. regular status without --reorient still works.
+	if code := run([]string{"flow", "demo", "status"}); code != core.ExitOK {
+		t.Fatalf("expected ExitOK for regular status, got %d", code)
+	}
+}

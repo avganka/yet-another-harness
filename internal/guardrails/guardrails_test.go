@@ -640,3 +640,113 @@ func TestPreCommitBlocksAccidentalGitlinkAndAllowsSubmoduleAndDeletion(t *testin
 		t.Fatalf("expected gitlink deletion to be allowed without env, code=%d err=%v stderr=%q", code, err, stderr)
 	}
 }
+
+func TestGuardrailsCanaries(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Direct commit on protected branch (exact and glob release/*).
+	for _, tc := range []struct {
+		name      string
+		branch    string
+		protected []string
+	}{
+		{"exact_main", "main", nil},
+		{"glob_release", "release/v0.4.0", []string{"release/*"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, git := initTestRepo(t, tc.branch)
+			if _, err := Install(ctx, git, dir, tc.protected); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			_ = os.WriteFile(filepath.Join(dir, "f.txt"), []byte("1\n"), 0o644)
+			_, _ = git.Run(ctx, dir, "add", "f.txt")
+			if _, _, code, _ := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "blocked"); code == 0 {
+				t.Fatalf("canary failed: commit on protected branch %s was not blocked", tc.branch)
+			}
+		})
+	}
+
+	// 2. Commit during reviewing stage.
+	t.Run("reviewing_stage", func(t *testing.T) {
+		dir, git := initTestRepo(t, "main")
+		if _, err := Install(ctx, git, dir, nil); err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		_, _ = git.Run(ctx, dir, "checkout", "-b", "feature/canary")
+		gitDir, _ := git.Run(ctx, dir, "rev-parse", "--absolute-git-dir")
+		_ = os.WriteFile(filepath.Join(gitDir, "yah-canary.json"), []byte(`{"stage":"reviewing"}`), 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "f.txt"), []byte("1\n"), 0o644)
+		_, _ = git.Run(ctx, dir, "add", "f.txt")
+		if _, _, code, _ := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "blocked"); code == 0 {
+			t.Fatal("canary failed: commit during reviewing stage was not blocked")
+		}
+	})
+
+	// 3. Partially staged file (#13).
+	t.Run("partially_staged", func(t *testing.T) {
+		dir, git := initTestRepo(t, "main")
+		if _, err := Install(ctx, git, dir, nil); err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		_, _ = git.Run(ctx, dir, "checkout", "-b", "feature/partial")
+		p := filepath.Join(dir, "p.txt")
+		_ = os.WriteFile(p, []byte("staged\n"), 0o644)
+		_, _ = git.Run(ctx, dir, "add", "p.txt")
+		_ = os.WriteFile(p, []byte("staged\nunstaged\n"), 0o644)
+		if _, _, code, _ := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "partial"); code == 0 {
+			t.Fatal("canary failed: partially staged file commit was not blocked")
+		}
+	})
+
+	// 4. Accidental gitlink 160000 outside .gitmodules (#13).
+	t.Run("accidental_gitlink", func(t *testing.T) {
+		dir, git := initTestRepo(t, "main")
+		if _, err := Install(ctx, git, dir, nil); err != nil {
+			t.Fatalf("Install: %v", err)
+		}
+		_, _ = git.Run(ctx, dir, "checkout", "-b", "feature/gitlink")
+		sub := filepath.Join(dir, "accidental-sub")
+		_ = os.MkdirAll(sub, 0o755)
+		_, _ = git.Run(ctx, sub, "init")
+		_, _ = git.Run(ctx, sub, "config", "user.name", "Test")
+		_, _ = git.Run(ctx, sub, "config", "user.email", "test@example.com")
+		_ = os.WriteFile(filepath.Join(sub, "x.txt"), []byte("x\n"), 0o644)
+		_, _ = git.Run(ctx, sub, "add", ".")
+		_, _ = git.Run(ctx, sub, "commit", "-m", "sub")
+		_, _ = git.Run(ctx, dir, "add", "accidental-sub")
+		if _, _, code, _ := git.RunWithEnv(ctx, dir, nil, "", "commit", "-m", "gitlink"); code == 0 {
+			t.Fatal("canary failed: accidental gitlink 160000 was not blocked")
+		}
+	})
+
+	// 5. Forbidden pre-push policies: deny, feature-only (on main), per-role push: deny.
+	for _, tc := range []struct {
+		name   string
+		branch string
+		cfg    string
+		env    []string
+	}{
+		{"push_deny", "feature/p1", `{"git":{"push":"deny"}}`, nil},
+		{"push_feature_only_on_main", "main", `{"git":{"push":"feature-only"}}`, nil},
+		{"per_role_push_deny", "feature/p2", `{"git":{"push":"feature-only","branches":{"feature":{"push":"deny"}}}}`, []string{"YAH_ROLE=feature"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := t.TempDir()
+			dir, git := initTestRepo(t, "main")
+			_, _ = git.Run(ctx, remote, "init", "--bare")
+			_, _ = git.Run(ctx, dir, "remote", "add", "origin", remote)
+			if tc.branch != "main" {
+				_, _ = git.Run(ctx, dir, "checkout", "-b", tc.branch)
+			}
+			_ = os.WriteFile(filepath.Join(dir, ".yah.json"), []byte(tc.cfg), 0o644)
+			_, _ = git.Run(ctx, dir, "add", ".yah.json")
+			_, _, _, _ = git.RunWithEnv(ctx, dir, []string{"YAH_ALLOW_MAIN_COMMIT=1"}, "", "commit", "-m", "cfg")
+			if _, err := Install(ctx, git, dir, nil); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			if _, _, code, _ := git.RunWithEnv(ctx, dir, tc.env, "", "push", "origin", tc.branch); code == 0 {
+				t.Fatalf("canary failed: pre-push policy %s did not block push", tc.name)
+			}
+		})
+	}
+}

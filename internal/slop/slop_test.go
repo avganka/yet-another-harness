@@ -1,10 +1,13 @@
 package slop
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"yah/internal/core"
 )
 
 func hasCategory(findings []Finding, cat string) bool {
@@ -374,5 +377,160 @@ func TestAllowHandlesMarkdownHyphensAndLineAnchors(t *testing.T) {
 	}
 	if _, err := ScanTextWithRules("тест и ещё текст\n", zwRules); err != nil {
 		t.Fatalf("zero-width regex scan failed: %v", err)
+	}
+}
+
+func TestSlopCanaries(t *testing.T) {
+	// 1. Every built-in text category must have a working negative canary fixture.
+	textCanaries := map[string]string{
+		"ai-artifact":       "См. https://example.com?utm_source=chatgpt.com\n",
+		"ai-vocab-density":  "Эта инновационная платформа формирует устойчивую экосистему и ускоряет трансформацию процессов.\n",
+		"bot-bureaucracy":   "Ваш запрос успешно обработан, благодарим за обращение.\n",
+		"bureaucratic":      "Применим комплексный подход в целях обеспечения надёжности.\n",
+		"canned-assurance":  "Реализовано в соответствии с лучшими практиками, сохраняя существующее поведение.\n",
+		"chatbot-filler":    "Отличный вопрос! Вот вариант решения:\n",
+		"contrast-cliche":   "Это не просто обновление, а целая революция.\n",
+		"copula-avoidance":  "Сервис выступает в качестве шлюза.\n",
+		"emoji-list":        "- 🚀 Быстрый запуск\n- ✨ Чистый код\n- 🔥 Высокая скорость\n",
+		"empty-intro":       "В современном мире технологии развиваются стремительно.\n",
+		"filler-phrase":     "Стоит отметить, что система работает стабильно.\n",
+		"inline-bold-list":  "- **Скорость:** высокая производительность.\n- **Надёжность:** строгие проверки.\n- **Простота:** минимум настроек.\n",
+		"marketing-cliche":  "Откройте новые горизонты с нашим решением!\n",
+		"neuro-trope":       "Это решение обеспечивает бесшовную интеграцию.\n",
+		"significance-puff": "Этот релиз является свидетельством зрелости команды.\n",
+		"superficial-tail":  "Добавили кэш, тем самым обеспечивая высокую скорость.\n",
+		"vague-attribution": "На основе доступной информации, эксперты отмечают рост.\n",
+	}
+
+	builtinText := BuiltinCategories()
+	for _, cat := range builtinText {
+		sample, ok := textCanaries[cat]
+		if !ok {
+			t.Fatalf("missing negative canary fixture for BuiltinCategories() entry %q", cat)
+		}
+		findings := ScanText(sample)
+		if !hasCategory(findings, cat) {
+			t.Fatalf("canary for %q did not trigger; findings=%+v", cat, findings)
+		}
+	}
+
+	// 2. Every built-in code-slop category (#9) must have a working negative canary fixture.
+	codeCanaries := map[string]map[string][]byte{
+		"duplicate-test-bodies": {
+			"dup_test.go": []byte(`package sample
+import "testing"
+func helperCheck(t *testing.T, v int) {
+	if v <= 0 { t.Fatal("bad") }
+}
+func TestOne(t *testing.T) {
+	x := 1 + 2
+	y := x * 3
+	if y != 9 { t.Fatalf("got %d", y) }
+	helperCheck(t, y)
+}
+func TestTwo(t *testing.T) {
+	x := 1 + 2
+	y := x * 3
+	if y != 9 { t.Fatalf("got %d", y) }
+	helperCheck(t, y)
+}
+`),
+		},
+		"forwarding-functions": {
+			"fwd.go": []byte(`package sample
+func target(a, b int) int { return a + b }
+func wrapper(a, b int) int { return target(a, b) }
+`),
+		},
+		"identical-functions": {
+			"ident.go": []byte(`package sample
+func calcA(x int) int {
+	res := x * 2
+	res += 5
+	if res > 10 { return res }
+	return 10
+}
+func calcB(x int) int {
+	res := x * 2
+	res += 5
+	if res > 10 { return res }
+	return 10
+}
+`),
+		},
+		"mock-only-tests": {
+			"mock_test.go": []byte(`package sample
+import "testing"
+type fakeRepo struct{ val string }
+func (f *fakeRepo) Get() string { return f.val }
+func TestMockOnly(t *testing.T) {
+	repo := &fakeRepo{val: "ok"}
+	if repo.Get() != "ok" {
+		t.Fatal("fail")
+	}
+}
+`),
+		},
+		"skipped-tests": {
+			"skip_test.go": []byte(`package sample
+import "testing"
+func TestSkipped(t *testing.T) {
+	t.Skip("not implemented")
+}
+`),
+		},
+	}
+
+	builtinCode := BuiltinCodeCategories()
+	for _, cat := range builtinCode {
+		files, ok := codeCanaries[cat]
+		if !ok {
+			t.Fatalf("missing negative canary fixture for BuiltinCodeCategories() entry %q", cat)
+		}
+		findings, err := ScanGoFiles(files, nil)
+		if err != nil {
+			t.Fatalf("ScanGoFiles(%s): %v", cat, err)
+		}
+		found := false
+		for _, f := range findings {
+			if f.Category == cat {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("code-slop canary for %q did not trigger; findings=%+v", cat, findings)
+		}
+	}
+
+	// 3. Canary: disabling a rule in .yah/slop.json relative to base commit is blocked by CheckCodeRatchet.
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+	} {
+		if _, err := git.Run(ctx, repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.MkdirAll(filepath.Join(repo, ".yah"), 0o755)
+	_ = os.WriteFile(filepath.Join(repo, ".yah", "slop.json"), []byte(`{"disable_categories":[]}`), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n"), 0o644)
+	_, _ = git.Run(ctx, repo, "add", ".")
+	_, _ = git.Run(ctx, repo, "commit", "-m", "base")
+	baseSHA, _ := git.Run(ctx, repo, "rev-parse", "HEAD")
+
+	_ = os.WriteFile(filepath.Join(repo, ".yah", "slop.json"), []byte(`{"disable_categories":["skipped-tests"]}`), 0o644)
+	_, _ = git.Run(ctx, repo, "add", ".yah/slop.json")
+	_, _ = git.Run(ctx, repo, "commit", "-m", "weaken slop")
+
+	if _, err := CheckCodeRatchet(ctx, git, CodeRatchetOptions{
+		Root:    repo,
+		BaseRef: baseSHA,
+	}); err == nil {
+		t.Fatal("canary failed: disabling a rule in .yah/slop.json relative to base was not blocked")
 	}
 }

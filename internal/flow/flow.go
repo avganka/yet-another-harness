@@ -41,6 +41,7 @@ type Options struct {
 	StepTimeout string // --step-timeout 15m
 	MaxSteps    int    // --max-steps 8
 	Draft       bool   // --draft on `finish-plan` / `finish`
+	Reorient    bool   // --reorient on `status`
 	NowFn       func() int64
 	// DispatchFn overrides in-process role.Launch (useful in unit tests).
 	DispatchFn func(ctx context.Context, hctx *core.Context, opts role.LaunchOptions) (map[string]any, error)
@@ -173,6 +174,19 @@ func transitionLocked(
 
 	switch action {
 	case "status":
+		if opts.Reorient {
+			guidance := ""
+			if stage == "accepted" && state.Auto != nil && state.Auto.Active &&
+				(state.Auto.StopAt == "draft-pr" || state.Auto.StopAt == "finish") {
+				guidance = autopilotAcceptedGuidance(slug, state.Auto.StopAt)
+			} else {
+				guidance = plannerStageGuidance(slug, stage, false, state.RepeatedRejection)
+			}
+			if hctx.Stdout != nil {
+				fmt.Fprintln(hctx.Stdout, formatReorientAnchor(ctx, hctx, slug, state, stage, guidance))
+			}
+			return nil, nil
+		}
 		payload := state.PublicMap()
 		if active := preview.Status(hctx.Root, slug); len(active) > 0 {
 			payload["preview"] = active

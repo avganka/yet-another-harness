@@ -11,6 +11,7 @@ import (
 
 	"yah/internal/agentrt"
 	"yah/internal/core"
+	"yah/internal/installer"
 )
 
 func initRepo(t *testing.T, dir string, files map[string]string) string {
@@ -446,6 +447,9 @@ func TestWizardOptInWorktreeIncludeAndClaudeBridge(t *testing.T) {
 	if string(claude1) != "# Existing Claude Rules\n" {
 		t.Fatalf("1-Enter install must not modify CLAUDE.md, got %q", string(claude1))
 	}
+	if _, err := os.Lstat(filepath.Join(dir1, ".claude", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("1-Enter install must not create .claude/settings.json")
+	}
 
 	// 2. Selective options (items 7 and 8 when council is hidden) create .worktreeinclude,
 	// prepend @AGENTS.md to shadowing CLAUDE.md, and include both in the single autocommit.
@@ -521,5 +525,31 @@ func TestWizardOptInWorktreeIncludeAndClaudeBridge(t *testing.T) {
 	claude3, err := os.ReadFile(filepath.Join(dir3, "CLAUDE.md"))
 	if err != nil || string(claude3) != "@AGENTS.md\n" {
 		t.Fatalf("expected minimal CLAUDE.md, got %q err=%v", string(claude3), err)
+	}
+
+	// 4. Opt-in item 9 (claudehook) creates .claude/settings.json with SessionStart compact hook.
+	dir4 := initRepo(t, filepath.Join(t.TempDir(), "claudehook"), map[string]string{
+		"go.mod": "module claudehook\ngo 1.24\n",
+	})
+	in4 := strings.NewReader("2\n9\ny\n1\n")
+	var out4, err4 bytes.Buffer
+	plan4, err := Run(ctx, Options{
+		Target:   dir4,
+		In:       in4,
+		Out:      &out4,
+		Err:      &err4,
+		LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+		InspectRuntimes: func(context.Context, string) ([]agentrt.RuntimeInfo, string, error) {
+			return []agentrt.RuntimeInfo{{Name: "claude", Available: true}}, "claude", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("claudehook wizard failed: %v\n%s", err, err4.String())
+	}
+	if !plan4.EnableClaudeHook {
+		t.Fatalf("expected EnableClaudeHook=true, got %+v", plan4)
+	}
+	if st, err := installer.InspectClaudeSessionStartHook(dir4); err != nil || st != installer.ClaudeHookConnected {
+		t.Fatalf("expected ClaudeHookConnected after wizard opt-in, got %q err=%v", st, err)
 	}
 }

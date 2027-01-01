@@ -481,3 +481,83 @@ func TestConfigGuardMultiRepoAllowlist(t *testing.T) {
 		t.Fatalf("expected multi-repo allowlist to pass, got: %v", err)
 	}
 }
+
+func TestArchBaselineConfigGuard(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	git := core.NewExecGitRunner()
+	_, initSHA := initRepo(t, dir, map[string]string{"go.mod": "module demo\ngo 1.24\n"})
+
+	commitBaseline := func(content string, msg string) string {
+		t.Helper()
+		p := filepath.Join(dir, archBaselinePath)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, dir, "add", archBaselinePath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git.Run(ctx, dir, "commit", "-m", msg); err != nil {
+			t.Fatal(err)
+		}
+		sha, err := git.Run(ctx, dir, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha
+	}
+
+	// 1. Primary creation when absent in baseSHA is allowed without approval.
+	baseSHA := commitBaseline(`{"env_roots":["cmd/yah"],"legacy_env_counts":{"internal/installer":9,"internal/plugins":2}}`, "create arch baseline")
+	if err := CheckConfigGuard(ctx, git, dir, initSHA, baseSHA); err != nil {
+		t.Fatalf("expected primary creation of arch_baseline.json to be allowed, got: %v", err)
+	}
+
+	// 2. Ratchet-down (lowering count or removing a package) is allowed without approval.
+	ratchetSHA := commitBaseline(`{"env_roots":["cmd/yah"],"legacy_env_counts":{"internal/installer":6}}`, "ratchet down")
+	if err := CheckConfigGuard(ctx, git, dir, baseSHA, ratchetSHA); err != nil {
+		t.Fatalf("expected ratchet-down to be allowed without approval, got: %v", err)
+	}
+
+	// 3. Adding env_roots, adding package, increasing count, invalid JSON, or deletion are blocked.
+	for _, tc := range []struct {
+		name    string
+		content string
+		del     bool
+	}{
+		{"add_env_root", `{"env_roots":["cmd/yah","internal/flow"],"legacy_env_counts":{"internal/installer":9,"internal/plugins":2}}`, false},
+		{"add_legacy_pkg", `{"env_roots":["cmd/yah"],"legacy_env_counts":{"internal/installer":9,"internal/plugins":2,"internal/flow":1}}`, false},
+		{"increase_count", `{"env_roots":["cmd/yah"],"legacy_env_counts":{"internal/installer":10,"internal/plugins":2}}`, false},
+		{"invalid_json", `{bad`, false},
+		{"deleted", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			branchDir := t.TempDir()
+			_, bSHA := initRepo(t, branchDir, map[string]string{
+				archBaselinePath: `{"env_roots":["cmd/yah"],"legacy_env_counts":{"internal/installer":9,"internal/plugins":2}}`,
+			})
+			if tc.del {
+				if _, err := git.Run(ctx, branchDir, "rm", archBaselinePath); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile(filepath.Join(branchDir, archBaselinePath), []byte(tc.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := git.Run(ctx, branchDir, "add", archBaselinePath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := git.Run(ctx, branchDir, "commit", "-m", "weaken "+tc.name); err != nil {
+				t.Fatal(err)
+			}
+			eSHA, _ := git.Run(ctx, branchDir, "rev-parse", "HEAD")
+			if err := CheckConfigGuard(ctx, git, branchDir, bSHA, eSHA); err == nil {
+				t.Fatalf("expected CheckConfigGuard to block %s", tc.name)
+			}
+		})
+	}
+}

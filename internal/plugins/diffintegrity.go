@@ -142,6 +142,57 @@ func isCheckConfigPath(relPath string) (isCheckCfg bool, isYahCfg bool) {
 	return false, false
 }
 
+const archBaselinePath = "internal/arch_baseline.json"
+
+type archBaselineConfig struct {
+	EnvRoots        []string       `json:"env_roots"`
+	LegacyEnvCounts map[string]int `json:"legacy_env_counts"`
+}
+
+func isArchBaselineWeakened(ctx context.Context, git core.GitRunner, repoPath, baseSHA, endSHA, status, relPath string) (bool, string) {
+	baseRaw, _, baseCode, baseErr := git.RunWithEnv(ctx, repoPath, nil, "", "show", baseSHA+":"+relPath)
+	if baseErr != nil || baseCode != 0 {
+		// Primary creation when file did not exist in baseSHA is allowed.
+		return false, ""
+	}
+	if status == "D" {
+		return true, "файл удалён"
+	}
+	endRaw, _, endCode, endErr := git.RunWithEnv(ctx, repoPath, nil, "", "show", endSHA+":"+relPath)
+	if endErr != nil || endCode != 0 {
+		return true, "не удалось прочитать arch_baseline.json на end-коммите"
+	}
+	var baseCfg, endCfg archBaselineConfig
+	if err := json.Unmarshal([]byte(baseRaw), &baseCfg); err != nil {
+		return true, "невалидный JSON в базовом коммите"
+	}
+	if err := json.Unmarshal([]byte(endRaw), &endCfg); err != nil {
+		return true, "невалидный JSON в arch_baseline.json"
+	}
+	baseRoots := make(map[string]bool, len(baseCfg.EnvRoots))
+	for _, r := range baseCfg.EnvRoots {
+		baseRoots[r] = true
+	}
+	for _, r := range endCfg.EnvRoots {
+		if !baseRoots[r] {
+			return true, fmt.Sprintf("добавлена новая запись в env_roots (%s)", r)
+		}
+	}
+	for pkg, endCount := range endCfg.LegacyEnvCounts {
+		if endCount <= 0 {
+			return true, fmt.Sprintf("некорректный счётчик <= 0 для %s (%d)", pkg, endCount)
+		}
+		baseCount, existed := baseCfg.LegacyEnvCounts[pkg]
+		if !existed {
+			return true, fmt.Sprintf("добавлен новый пакет в legacy_env_counts (%s)", pkg)
+		}
+		if endCount > baseCount {
+			return true, fmt.Sprintf("увеличен счётчик legacy_env_counts для %s (%d -> %d)", pkg, baseCount, endCount)
+		}
+	}
+	return false, ""
+}
+
 func isTestFilePath(relPath string) bool {
 	norm := strings.ToLower(filepath.ToSlash(strings.TrimSpace(relPath)))
 	base := path.Base(norm)
@@ -511,6 +562,15 @@ func (p *DiffIntegrityPlugin) checkConfigGuard(ctx context.Context, hctx *core.C
 			prefix = t.Name + ":"
 		}
 		for _, entry := range entries {
+			if filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(entry.path), "./")) == archBaselinePath {
+				if isConfigChangeAllowed(allowed, t.Name, entry.path) {
+					continue
+				}
+				if weakened, reason := isArchBaselineWeakened(ctx, hctx.Git, t.Path, t.BaseSHA, t.EndSHA, entry.status, entry.path); weakened {
+					violations = append(violations, fmt.Sprintf("  - %s%s (%s)", prefix, entry.path, reason))
+				}
+				continue
+			}
 			isCfg, isYah := isCheckConfigPath(entry.path)
 			if !isCfg {
 				continue
@@ -575,6 +635,15 @@ func CheckConfigGuard(ctx context.Context, git core.GitRunner, root, baseSHA, en
 	}
 	var violations []string
 	for _, entry := range entries {
+		if filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(entry.path), "./")) == archBaselinePath {
+			if hasAllowConfigTrailer(ctx, git, root, baseSHA, endSHA, entry.path) {
+				continue
+			}
+			if weakened, reason := isArchBaselineWeakened(ctx, git, root, baseSHA, endSHA, entry.status, entry.path); weakened {
+				violations = append(violations, fmt.Sprintf("  - %s (%s)", entry.path, reason))
+			}
+			continue
+		}
 		isCfg, isYah := isCheckConfigPath(entry.path)
 		if !isCfg {
 			continue
