@@ -540,7 +540,7 @@ func TestApplySyncUpgradeLegacyConfigAndRuntimeFields(t *testing.T) {
 		RoleModels: map[string][]core.RoleModelConfig{
 			"builder": {{Model: "test-model"}},
 		},
-		RuntimeModels: map[string]string{"codex": "gpt-5"},
+		RuntimeModels: map[string]core.RuntimeModelConfig{"codex": {Model: "gpt-5"}},
 		ConfigVersion: 1,
 	})
 	if err != nil {
@@ -561,5 +561,15 @@ func TestApplySyncUpgradeLegacyConfigAndRuntimeFields(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Fatalf("expected %s in legacy config, got:\n%s", want, s)
 		}
+	}
+
+	gotCLIs := DetectCouncilCLIs(func(bin string) (string, error) {
+		if bin == "agy" || bin == "codex" {
+			return "/usr/bin/" + bin, nil
+		}
+		return "", os.ErrNotExist
+	})
+	if len(gotCLIs) != 2 || gotCLIs[0] != "codex" || gotCLIs[1] != "antigravity" {
+		t.Fatalf("DetectCouncilCLIs = %v, want [codex antigravity]", gotCLIs)
 	}
 }

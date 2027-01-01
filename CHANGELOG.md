@@ -7,6 +7,13 @@
 
 ### Добавлено
 
+- **Унификация идентификаторов агентов, моделей и `effort` (`internal/core`, `internal/council`, `internal/agentrt`, `internal/role`, `internal/installer`, `internal/wizard`):**
+  - В `internal/core` добавлены `NormalizeAgentID` (`"agy"` → `"antigravity"`) и `NormalizeModelEffort` (отделение legacy-суффиксов `-low`/`-medium`/`-high`/`-xhigh` строго для `antigravity` без повреждения базовых моделей вроде `gemini-pro-orchestrator-neon` или `opencode-go/qwen3.8-max`, а также разбор `provider/model#variant` для `opencode`).
+  - `CouncilMemberConfig` переведён на каноническое поле `"agent"` (с обратной совместимостью legacy `"cli"` и `"agy"` при загрузке и ошибкой при их конфликте), `GateConfig.RuntimeModels` переведён на `RuntimeModelConfig` (`"<model>"` или `{"model", "effort?"}` с компактным маршалингом и поддержкой в `QueryConfig`), обновлена `ConfigSchema()`.
+  - `yah council` (`internal/council`, `cmd/yah/council.go`) унифицирован на `agent` (`antigravity` → бинарник `agy` / `YAH_AGY_BIN`), поддерживает `--members <agent>[:<model>[#<effort>]][@<lens>]`, передаёт `--model` + `--effort` в `agy`/`codex`/`claude` и `--model <model>#<effort>` в `opencode`.
+  - CLI-рантаймы `CodexRuntime` (`exec` / `exec resume`, без `--effort` в интерактивном `codex`), `ClaudeRuntime` (`-p` и интерактивный режим) и `OpenCodeRuntime` (`run`) передают `effort` из объектного `runtime_models` без утечки при env-переопределении; `internal/role` и `ParseOrcaModelsJSON` нормализуют алиас `agy` и legacy-суффиксы.
+  - `yah migrate --plan` детектирует legacy-идентификаторы в `.yah.json` (`normalized_fields`, `warnings`, `agent_analyze`, `fingerprint`), а `yah migrate --apply` идемпотентно нормализует их in-place; мастер `yah install`/`yah sync` и `DetectCouncilCLIs` записывают канонический формат; обновлены `.yah.json` репозитория, встроенные шаблоны (`previous-workflow.txt`) и документация.
+
 - **Head + Tail preview при spill-to-file (`internal/ext/output.go`):** при превышении `MaxOutputBytes` inline-превью в `data` теперь формируется как ~80% head + ~20% tail по границам UTF-8 рун с маркером `\n[elided: bytes X..Y, full output in <path>]\n`, строгим соблюдением `len(data) <= limit` и безопасным fallback на head-only при малом лимите.
 
 - **Версионирование промптов и Context Recovery Pointer (`internal/agentrt`, `internal/plugins/freshcontext.go`):**

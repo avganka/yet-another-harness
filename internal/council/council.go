@@ -29,8 +29,8 @@ const (
 )
 
 var (
-	// AutoDetectOrder defines the priority order when auto-discovering installed CLIs.
-	AutoDetectOrder = []string{"claude", "codex", "agy", "opencode"}
+	// AutoDetectOrder defines the priority order when auto-discovering installed agents.
+	AutoDetectOrder = []string{"claude", "codex", "antigravity", "opencode"}
 	// DefaultLensOrder assigns distinct adversarial lenses across up to 3 panelists.
 	DefaultLensOrder = []string{LensCritic, LensMinimalist, LensArchitect}
 )
@@ -44,7 +44,7 @@ type LookPathFunc func(file string) (string, error)
 // Member defines one resolved council participant.
 type Member struct {
 	Name   string `json:"name"`
-	CLI    string `json:"cli"`
+	Agent  string `json:"agent"`
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
 	Lens   string `json:"lens"`
@@ -85,14 +85,17 @@ type Report struct {
 	Results          []MemberResult `json:"results"`
 }
 
+// ValidAgent reports whether agent is a supported council runner (including legacy alias "agy").
+func ValidAgent(agent string) bool { return core.ValidCouncilAgent(agent) }
+
 // ValidCLI reports whether cli is a supported council runner.
-func ValidCLI(cli string) bool { return core.ValidCouncilCLI(cli) }
+func ValidCLI(cli string) bool { return core.ValidCouncilAgent(cli) }
 
 // ValidLens reports whether lens is a supported council lens.
 func ValidLens(lens string) bool { return core.ValidCouncilLens(lens) }
 
-// ParseMemberSpecs parses a comma-separated list of "<cli>[:<model>][@<lens>]" specs.
-// Example: "claude:sonnet@critic,codex@minimalist,opencode:openai/gpt-5@architect".
+// ParseMemberSpecs parses a comma-separated list of "<agent>[:<model>[#<effort>]][@<lens>]" specs.
+// Example: "claude:sonnet@critic,codex@minimalist,antigravity:gemini-4-neon#high@architect".
 func ParseMemberSpecs(raw string) ([]Member, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -113,23 +116,37 @@ func ParseMemberSpecs(raw string) ([]Member, error) {
 				return nil, fmt.Errorf("неизвестная линза %q в %q (допустимо: critic, minimalist, architect)", lens, p)
 			}
 		}
-		cliPart, modelPart, _ := strings.Cut(token, ":")
-		cli := strings.ToLower(strings.TrimSpace(cliPart))
-		model := strings.TrimSpace(modelPart)
-		if !ValidCLI(cli) {
-			return nil, fmt.Errorf("неизвестный CLI %q в %q (допустимо: claude, codex, agy, opencode, manual)", cli, p)
+		agentPart, modelPart, _ := strings.Cut(token, ":")
+		agent := core.NormalizeAgentID(agentPart)
+		if !ValidAgent(agent) {
+			return nil, fmt.Errorf("неизвестный агент %q в %q (допустимо: claude, codex, antigravity, opencode, manual)", agentPart, p)
 		}
-		if !core.ValidCouncilFlagValue(model) {
+		model := strings.TrimSpace(modelPart)
+		var effort string
+		if idx := strings.LastIndex(model, "#"); idx > 0 {
+			base := strings.TrimSpace(model[:idx])
+			eff := strings.TrimSpace(model[idx+1:])
+			if base != "" && eff != "" {
+				model = base
+				effort = eff
+			}
+		}
+		model, effort = core.NormalizeModelEffort(agent, model, effort)
+		if !core.ValidFlagValue(model) {
 			return nil, fmt.Errorf("некорректное имя модели %q в %q", model, p)
+		}
+		if !core.ValidFlagValue(effort) {
+			return nil, fmt.Errorf("некорректное значение effort %q в %q", effort, p)
 		}
 		memberIdx := len(out)
 		if lens == "" {
 			lens = DefaultLensOrder[memberIdx%len(DefaultLensOrder)]
 		}
 		out = append(out, normalizeMember(Member{
-			CLI:   cli,
-			Model: model,
-			Lens:  lens,
+			Agent:  agent,
+			Model:  model,
+			Effort: effort,
+			Lens:   lens,
 		}, memberIdx))
 	}
 	if len(out) == 0 {
@@ -159,7 +176,7 @@ func ResolveMembers(explicit []Member, cfg *core.CouncilConfig, lookPath LookPat
 		for i, cm := range cfg.Members {
 			out = append(out, normalizeMember(Member{
 				Name:   cm.Name,
-				CLI:    cm.CLI,
+				Agent:  cm.Agent,
 				Model:  cm.Model,
 				Effort: cm.Effort,
 				Lens:   cm.Lens,
@@ -171,10 +188,10 @@ func ResolveMembers(explicit []Member, cfg *core.CouncilConfig, lookPath LookPat
 		lookPath = exec.LookPath
 	}
 	var found []string
-	for _, cli := range AutoDetectOrder {
-		bin := resolveCLIBinary(cli)
+	for _, agent := range AutoDetectOrder {
+		bin := resolveCLIBinary(agent)
 		if _, err := lookPath(bin); err == nil {
-			found = append(found, cli)
+			found = append(found, agent)
 			if len(found) == 3 {
 				break
 			}
@@ -183,21 +200,21 @@ func ResolveMembers(explicit []Member, cfg *core.CouncilConfig, lookPath LookPat
 	switch len(found) {
 	case 0:
 		return []Member{
-			normalizeMember(Member{CLI: "manual", Lens: LensCritic}, 0),
-			normalizeMember(Member{CLI: "manual", Lens: LensMinimalist}, 1),
+			normalizeMember(Member{Agent: "manual", Lens: LensCritic}, 0),
+			normalizeMember(Member{Agent: "manual", Lens: LensMinimalist}, 1),
 		}, nil
 	case 1:
 		// Single CLI available: still break sycophancy via 2 isolated sessions with opposing lenses.
 		return []Member{
-			normalizeMember(Member{CLI: found[0], Lens: LensCritic}, 0),
-			normalizeMember(Member{CLI: found[0], Lens: LensMinimalist}, 1),
+			normalizeMember(Member{Agent: found[0], Lens: LensCritic}, 0),
+			normalizeMember(Member{Agent: found[0], Lens: LensMinimalist}, 1),
 		}, nil
 	default:
 		out := make([]Member, 0, len(found))
-		for i, cli := range found {
+		for i, agent := range found {
 			out = append(out, normalizeMember(Member{
-				CLI:  cli,
-				Lens: DefaultLensOrder[i%len(DefaultLensOrder)],
+				Agent: agent,
+				Lens:  DefaultLensOrder[i%len(DefaultLensOrder)],
 			}, i))
 		}
 		return out, nil
@@ -205,9 +222,8 @@ func ResolveMembers(explicit []Member, cfg *core.CouncilConfig, lookPath LookPat
 }
 
 func normalizeMember(m Member, idx int) Member {
-	m.CLI = strings.ToLower(strings.TrimSpace(m.CLI))
-	m.Model = strings.TrimSpace(m.Model)
-	m.Effort = strings.TrimSpace(m.Effort)
+	m.Agent = core.NormalizeAgentID(m.Agent)
+	m.Model, m.Effort = core.NormalizeModelEffort(m.Agent, m.Model, m.Effort)
 	m.Lens = strings.ToLower(strings.TrimSpace(m.Lens))
 	if !ValidLens(m.Lens) {
 		m.Lens = DefaultLensOrder[idx%len(DefaultLensOrder)]
@@ -215,9 +231,13 @@ func normalizeMember(m Member, idx int) Member {
 	m.Name = strings.TrimSpace(m.Name)
 	if m.Name == "" {
 		if m.Model != "" {
-			m.Name = fmt.Sprintf("%s/%s (%s)", m.CLI, m.Model, m.Lens)
+			if m.Effort != "" {
+				m.Name = fmt.Sprintf("%s/%s#%s (%s)", m.Agent, m.Model, m.Effort, m.Lens)
+			} else {
+				m.Name = fmt.Sprintf("%s/%s (%s)", m.Agent, m.Model, m.Lens)
+			}
 		} else {
-			m.Name = fmt.Sprintf("%s (%s)", m.CLI, m.Lens)
+			m.Name = fmt.Sprintf("%s (%s)", m.Agent, m.Lens)
 		}
 	}
 	return m
@@ -321,7 +341,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			mStart := time.Now()
 			prompt := BuildBlindPrompt(dir, m.Lens, brief)
 
-			if opts.DryRun || m.CLI == "manual" {
+			if opts.DryRun || m.Agent == "manual" {
 				results[idx] = MemberResult{
 					Member:     m,
 					Status:     StatusManual,

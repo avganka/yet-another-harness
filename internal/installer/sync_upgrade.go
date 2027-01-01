@@ -414,15 +414,24 @@ func AuditLegacyCLI(absTarget string) ([]LegacyCLIHit, error) {
 	return hits, nil
 }
 
-// DetectCouncilCLIs returns supported council CLI names found via lookPath.
+// DetectCouncilCLIs returns canonical council agent names whose CLI binaries are found via lookPath.
 func DetectCouncilCLIs(lookPath func(string) (string, error)) []string {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
+	candidates := []struct {
+		agent string
+		bin   string
+	}{
+		{"claude", "claude"},
+		{"codex", "codex"},
+		{"antigravity", "agy"},
+		{"opencode", "opencode"},
+	}
 	var found []string
-	for _, cli := range []string{"claude", "codex", "agy", "opencode"} {
-		if _, err := lookPath(cli); err == nil {
-			found = append(found, cli)
+	for _, c := range candidates {
+		if _, err := lookPath(c.bin); err == nil {
+			found = append(found, c.agent)
 		}
 	}
 	return found
@@ -516,7 +525,7 @@ type SyncUpgradeInput struct {
 	ConfigVersion       int
 	Runtime             string
 	RoleModels          map[string][]core.RoleModelConfig
-	RuntimeModels       map[string]string
+	RuntimeModels       map[string]core.RuntimeModelConfig
 	RootGitPreset       map[string]any
 	ServiceGitOverrides map[string]map[string]any // key: relative service path
 	Council             *core.CouncilConfig

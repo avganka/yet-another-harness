@@ -122,7 +122,7 @@ func TestOpenCodeCodexClaudeDispatchAndSessionResume(t *testing.T) {
 	}
 
 	cfg := core.DefaultGateConfig()
-	cfg.RuntimeModels = map[string]string{"builder": "opencode-go/glm-5.4"}
+	cfg.RuntimeModels = map[string]core.RuntimeModelConfig{"builder": {Model: "opencode-go/glm-5.4", Effort: "high"}}
 	hctx := core.NewContext(wt.Path, git, nil, core.NewSingleRepoScope(wt.Path, "main"), nil, cfg)
 	hctx.Runtime = oc
 
@@ -142,7 +142,7 @@ func TestOpenCodeCodexClaudeDispatchAndSessionResume(t *testing.T) {
 		t.Fatalf("unexpected res1: %+v", res1)
 	}
 	joined1 := strings.Join(calls[0], " ")
-	if !strings.Contains(joined1, "--auto") || !strings.Contains(joined1, "--model opencode-go/glm-5.4") || strings.Contains(joined1, "--session") {
+	if !strings.Contains(joined1, "--auto") || !strings.Contains(joined1, "--model opencode-go/glm-5.4#high") || strings.Contains(joined1, "--session") {
 		t.Fatalf("unexpected opencode args 1: %s", joined1)
 	}
 
@@ -610,5 +610,70 @@ func TestVersionedPromptArtifactsAcrossRuntimes(t *testing.T) {
 	ob2, _ := os.ReadFile(orcaRes2.PromptFile)
 	if string(ob1) != "ORCA ROUND 1" || string(ob2) != "ORCA ROUND 2" {
 		t.Fatalf("orca prompt contents mismatch: r1=%q r2=%q", string(ob1), string(ob2))
+	}
+}
+
+func TestRuntimeEffortPropagationAndEnvOverride(t *testing.T) {
+	ctx := context.Background()
+	mainDir, _, git := initTestRepo(t, filepath.Join(t.TempDir(), "repo"))
+	wt := core.WorktreeInfo{Path: mainDir}
+
+	cfg := core.DefaultGateConfig()
+	cfg.RuntimeModels = map[string]core.RuntimeModelConfig{
+		"builder": {Model: "gpt-6.3-astra", Effort: "high"},
+		"planner": {Model: "claude-opus", Effort: "xhigh"},
+	}
+
+	// CodexRuntime passes --model and --effort in exec & exec resume.
+	var codexCalls [][]string
+	cx := agentrt.NewCodexRuntime(git)
+	cx.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		codexCalls = append(codexCalls, append([]string(nil), args...))
+		return `{"thread_id":"cx-1"}` + "\n", "", nil
+	}
+	hctx := core.NewContext(mainDir, git, nil, core.NewSingleRepoScope(mainDir, "main"), nil, cfg)
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "effort-test", Worktree: wt, Title: "Builder",
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("codex exec: %v", err)
+	}
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "effort-test", Worktree: wt, Title: "Builder",
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("codex resume: %v", err)
+	}
+	for i, call := range codexCalls {
+		joined := strings.Join(call, " ")
+		if !strings.Contains(joined, "--model gpt-6.3-astra") || !strings.Contains(joined, "--effort high") {
+			t.Fatalf("codex call %d missing --model/--effort: %s", i, joined)
+		}
+	}
+
+	// ClaudeRuntime passes --model and --effort in -p.
+	var claudeArgs []string
+	cl := agentrt.NewClaudeRuntime(git)
+	cl.Exec = func(_ context.Context, _, _ string, args []string, _ string) (string, string, error) {
+		claudeArgs = append([]string(nil), args...)
+		return `{"session_id":"cl-1","result":"ok"}`, "", nil
+	}
+	if _, err := cl.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "planner", Slug: "effort-test", Worktree: wt, Title: "Planner",
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("claude -p: %v", err)
+	}
+	if joined := strings.Join(claudeArgs, " "); !strings.Contains(joined, "--model claude-opus") || !strings.Contains(joined, "--effort xhigh") {
+		t.Fatalf("claude -p missing --model/--effort: %s", joined)
+	}
+
+	// Env override must NOT leak effort from .yah.json.
+	t.Setenv("YAH_CODEX_MODEL", "gpt-5-mini")
+	codexCalls = nil
+	if _, err := cx.DispatchRole(ctx, hctx, core.DispatchRequest{
+		Role: "builder", Slug: "effort-test", Worktree: wt, Title: "Builder", Fresh: true,
+	}, func(bool) (string, error) { return "PROMPT", nil }); err != nil {
+		t.Fatalf("codex env override: %v", err)
+	}
+	if joined := strings.Join(codexCalls[0], " "); !strings.Contains(joined, "--model gpt-5-mini") || strings.Contains(joined, "--effort") {
+		t.Fatalf("env override leaked effort from .yah.json: %s", joined)
 	}
 }

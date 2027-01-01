@@ -316,8 +316,8 @@ func askCouncilStep(
 		members := make([]core.CouncilMemberConfig, 0, limit)
 		for idx := 0; idx < limit; idx++ {
 			members = append(members, core.CouncilMemberConfig{
-				CLI:  clis[idx],
-				Lens: lenses[idx],
+				Agent: clis[idx],
+				Lens:  lenses[idx],
 			})
 		}
 		upgradeIn.Council = &core.CouncilConfig{Members: members}

@@ -47,7 +47,7 @@ func FormatMarkdown(r *Report) string {
 		fmt.Fprintf(&b, "\n> **Внимание:** %s\n", warning)
 	}
 	b.WriteString("\n## Сводка участников\n\n")
-	b.WriteString("| Участник | CLI / Модель | Линза | Статус | Вердикт | Время |\n")
+	b.WriteString("| Участник | Агент / Модель | Линза | Статус | Вердикт | Время |\n")
 	b.WriteString("|---|---|---|---|---|---|\n")
 	for _, res := range r.Results {
 		modelSpec := memberSpec(res.Member)
@@ -94,10 +94,16 @@ func escapePipe(s string) string {
 }
 
 func memberSpec(m Member) string {
+	spec := m.Agent
 	if m.Model != "" {
-		return m.CLI + "/" + m.Model
+		spec += "/" + m.Model
+		if m.Effort != "" {
+			spec += "#" + m.Effort
+		}
+	} else if m.Effort != "" {
+		spec += "#" + m.Effort
 	}
-	return m.CLI
+	return spec
 }
 
 func normalizeProviderFamily(provider string) string {
@@ -154,21 +160,26 @@ func inferModelFamily(model string) string {
 }
 
 func memberFamily(m Member) string {
-	cli := strings.ToLower(strings.TrimSpace(m.CLI))
+	agent := strings.ToLower(strings.TrimSpace(m.Agent))
+	if agent == "agy" {
+		agent = "antigravity"
+	}
 	model := strings.ToLower(strings.TrimSpace(m.Model))
 	if fam := inferModelFamily(model); fam != "" {
 		return fam
 	}
-	switch cli {
+	switch agent {
 	case "claude":
 		return "anthropic"
 	case "codex":
 		return "openai"
+	case "antigravity":
+		return "google"
 	default:
 		if model == "" {
-			return cli
+			return agent
 		}
-		return cli + "/" + model
+		return agent + "/" + model
 	}
 }
 

@@ -945,3 +945,69 @@ func TestDetectHookCandidates(t *testing.T) {
 		t.Fatalf("unexpected hook candidate sources: %v", sources)
 	}
 }
+
+func TestMigrateNormalizesLegacyAgentAndModelIDsIdempotently(t *testing.T) {
+	dir := t.TempDir()
+	migrationFile(t, dir, ".yah.json", `{
+		"config_version": 1,
+		"embedded_docs": true,
+		"custom_keep": {"nested": 42},
+		"runtime_models": {
+			"builder": {"model": "gpt-6.3-astra", "effort": "high"},
+			"planner": "gpt-5"
+		},
+		"role_models": {
+			"builder": [{"agent": "agy", "model": "gemini-4-neon-xhigh"}]
+		},
+		"council": {
+			"timeout_seconds": 180,
+			"members": [
+				{"cli": "agy", "model": "gemini-4-neon-high", "lens": "minimalist"},
+				{"agent": "opencode", "model": "opencode-go/glm-5.4#high", "lens": "critic"}
+			]
+		},
+		"git": {"branches": {"main": {"tags": "v*"}, "feature": {"branch": "feature/{slug}", "into": "main", "default": true}}}
+	}`)
+
+	r1 := report(t, MigrationOptions{Target: dir, ConfigOnly: true})
+	if len(r1.NormalizedFields) == 0 {
+		t.Fatalf("expected normalized_fields in plan, got %+v", r1)
+	}
+	for _, want := range []string{"council.members[].cli", "council.members[].model", "role_models.builder[].agent", "role_models.builder[].model"} {
+		if !slices.Contains(r1.NormalizedFields, want) {
+			t.Fatalf("missing %q in normalized_fields: %v", want, r1.NormalizedFields)
+		}
+	}
+	if len(r1.Warnings) == 0 || !strings.Contains(strings.Join(r1.Warnings, "\n"), "устаревшие идентификаторы") {
+		t.Fatalf("expected warning about legacy IDs, got %v", r1.Warnings)
+	}
+	if !strings.Contains(strings.Join(r1.AgentAnalyze, "\n"), "normalized_fields:") {
+		t.Fatalf("expected normalized_fields in agent_analyze, got %v", r1.AgentAnalyze)
+	}
+	if r1.Fingerprint == "" {
+		t.Fatal("expected non-empty fingerprint")
+	}
+
+	rApply := report(t, MigrationOptions{Target: dir, ConfigOnly: true, Apply: r1.Fingerprint})
+	if !rApply.Applied {
+		t.Fatal("expected Applied=true")
+	}
+
+	rawAfter, err := os.ReadFile(filepath.Join(dir, ".yah.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(rawAfter)
+	if strings.Contains(s, `"cli"`) || strings.Contains(s, `"agy"`) || strings.Contains(s, `gemini-4-neon-high`) || strings.Contains(s, `gemini-4-neon-xhigh`) {
+		t.Fatalf("expected legacy fields removed in-place, got:\n%s", s)
+	}
+	if !strings.Contains(s, `"custom_keep"`) {
+		t.Fatalf("expected custom_keep preserved, got:\n%s", s)
+	}
+
+	// Second --plan must be completely idempotent (no normalized_fields).
+	r2 := report(t, MigrationOptions{Target: dir, ConfigOnly: true})
+	if len(r2.NormalizedFields) != 0 {
+		t.Fatalf("expected idempotent second plan without normalized_fields, got %v", r2.NormalizedFields)
+	}
+}
