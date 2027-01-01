@@ -350,6 +350,7 @@ func TestAntigravityRoleDetectionFallbackSubagentAndIsolation(t *testing.T) {
 	}
 
 	// Conv 1: Truncated USER_INPUT in transcript.jsonl -> fallback to >64KB transcript_full.jsonl (planner, old format without <!-- yah:worker -->)
+	// Also includes a follow-up USER_INPUT quoting another slug to verify it does not falsely discard the matched session.
 	bigPad := strings.Repeat("x", 70*1024)
 	fullConv1, _ := json.Marshal(map[string]any{
 		"type":    "USER_INPUT",
@@ -357,6 +358,7 @@ func TestAntigravityRoleDetectionFallbackSubagentAndIsolation(t *testing.T) {
 	})
 	makeConv("c-planner",
 		`{"type":"USER_INPUT","content":"<truncated 70000 chars>","truncated_fields":["content"]}`+"\n"+
+			`{"type":"USER_INPUT","content":"Сравни с Planner · other-feat"}`+"\n"+
 			`{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","input_tokens":100,"cache_read_tokens":900,"output_tokens":50}`+"\n",
 		string(fullConv1)+"\n",
 	)
@@ -457,8 +459,10 @@ INSERT INTO session_v2 VALUES ('oc-2', '%s', 'Planner · demo', 'opencode-go/glm
 	if len(got2) != 1 || got2[0].Usage.Turns != 0 || got2[0].Role != "planner" {
 		t.Fatalf("expected 1 session with Turns=0 and role=planner, got %+v", got2)
 	}
+}
 
-	// 3. Duration, target_branch, yah_version formatting in FormatAllSummaries & FormatReport
+func TestDurationAndMetaFormatting(t *testing.T) {
+	// Duration, target_branch, yah_version formatting in FormatAllSummaries & FormatReport
 	summaries := []TaskSummary{
 		{Slug: "with-dur", Event: "accepted", Timestamp: 1700000000, DurationSec: 3900, TargetBranch: "main", YahVersion: "v0.4.0", Usage: MetricsSnapshot{TokenUsage: core.TokenUsage{InputTokens: 100}, TotalTokens: 100}},
 		{Slug: "old-task", Event: "merged", Timestamp: 1699990000, DurationSec: 0, Usage: MetricsSnapshot{TokenUsage: core.TokenUsage{InputTokens: 100}, TotalTokens: 100}},

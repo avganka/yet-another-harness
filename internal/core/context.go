@@ -27,16 +27,16 @@ func Require(ok bool, msg string) error {
 
 // Context is the DI container passed to the thin core and all plugins.
 type Context struct {
-	Root     string
-	Git      GitRunner
-	Orca     OrcaClient
-	Runtime  Runtime
-	Scope    RepoScope
-	Store    StateStore
-	Config   GateConfig
-	Hooks    *HookBus
-	Stdout   io.Writer
-	Stderr   io.Writer
+	Root          string
+	Git           GitRunner
+	Orca          OrcaClient
+	Runtime       Runtime
+	Scope         RepoScope
+	Store         StateStore
+	Config        GateConfig
+	Hooks         *HookBus
+	Stdout        io.Writer
+	Stderr        io.Writer
 	Now           func() time.Time
 	Version       string
 	UsageSnapshot func(ctx context.Context, root, slug string) any

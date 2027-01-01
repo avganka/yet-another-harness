@@ -195,53 +195,11 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	} else if workCtx.Store != nil && (dispatched || roleName == "planner") {
 		stPath, err := workCtx.Store.StatePath(ctx, wtRoot, slug)
 		if err != nil {
-			if roleName == "planner" {
-		if opts.StateOverride != nil {
-			core.EnsureStartedAt(state, workCtx.Now().Unix())
-		} else if workCtx.Store != nil && (state == nil || state.StartedAt == 0) {
-			_ = workCtx.Store.WithLock(ctx, wtRoot, slug, func(s *core.FlowState, save func(string) error) error {
-				if s.StartedAt > 0 {
-					cloned := s.Clone()
-					state = &cloned
-					return nil
-				}
-				core.EnsureStartedAt(s, workCtx.Now().Unix())
-				if err := save(s.EffectiveStage()); err != nil {
-					return err
-				}
-				cloned := s.Clone()
-				state = &cloned
-				return nil
-			})
-		}
-	}
-
-	if dispatched {
+			if dispatched {
 				return nil, err
 			}
 		} else if loaded, err := workCtx.Store.Load(stPath); err != nil {
-			if roleName == "planner" {
-		if opts.StateOverride != nil {
-			core.EnsureStartedAt(state, workCtx.Now().Unix())
-		} else if workCtx.Store != nil && (state == nil || state.StartedAt == 0) {
-			_ = workCtx.Store.WithLock(ctx, wtRoot, slug, func(s *core.FlowState, save func(string) error) error {
-				if s.StartedAt > 0 {
-					cloned := s.Clone()
-					state = &cloned
-					return nil
-				}
-				core.EnsureStartedAt(s, workCtx.Now().Unix())
-				if err := save(s.EffectiveStage()); err != nil {
-					return err
-				}
-				cloned := s.Clone()
-				state = &cloned
-				return nil
-			})
-		}
-	}
-
-	if dispatched {
+			if dispatched {
 				return nil, err
 			}
 		} else {
@@ -281,27 +239,6 @@ func Launch(ctx context.Context, hctx *core.Context, opts LaunchOptions) (map[st
 	}
 
 	scopeNote := ""
-	if roleName == "planner" {
-		if opts.StateOverride != nil {
-			core.EnsureStartedAt(state, workCtx.Now().Unix())
-		} else if workCtx.Store != nil && (state == nil || state.StartedAt == 0) {
-			_ = workCtx.Store.WithLock(ctx, wtRoot, slug, func(s *core.FlowState, save func(string) error) error {
-				if s.StartedAt > 0 {
-					cloned := s.Clone()
-					state = &cloned
-					return nil
-				}
-				core.EnsureStartedAt(s, workCtx.Now().Unix())
-				if err := save(s.EffectiveStage()); err != nil {
-					return err
-				}
-				cloned := s.Clone()
-				state = &cloned
-				return nil
-			})
-		}
-	}
-
 	if dispatched {
 		scopeNote, err = Snapshot(ctx, workCtx.Git, workCtx.Scope, slug, roleName, state)
 		if err != nil {

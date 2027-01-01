@@ -234,6 +234,7 @@ func parseAntigravityTranscript(path, convID, slug, wtRoot string, allowWorktree
 	modelTokens := map[string]int64{}
 	role := ""
 	matched := false
+	slugMatched := false
 	hasUserInput := false
 	hasSystemMessage := false
 	userInputTruncated := false
@@ -270,7 +271,9 @@ func parseAntigravityTranscript(path, convID, slug, wtRoot string, allowWorktree
 					}
 					if slugHit {
 						matched = true
-					} else if detectOtherWorkerSlug(step.Content, slug) {
+						slugMatched = true
+						otherSlug = false
+					} else if !slugMatched && detectOtherWorkerSlug(step.Content, slug) {
 						otherSlug = true
 					}
 					if allowWorktreeMatch && textReferencesWorktree(step.Content, wtRoot) {
@@ -332,8 +335,9 @@ func parseAntigravityTranscript(path, convID, slug, wtRoot string, allowWorktree
 			}
 			if slugHit {
 				matched = true
+				slugMatched = true
 				otherSlug = false
-			} else if detectOtherWorkerSlug(fullContent, slug) {
+			} else if !slugMatched && detectOtherWorkerSlug(fullContent, slug) {
 				otherSlug = true
 			}
 			if allowWorktreeMatch && textReferencesWorktree(fullContent, wtRoot) {
@@ -372,7 +376,8 @@ func readFirstAntigravityUserInput(path string) (string, bool) {
 	}
 	defer fh.Close()
 
-	reader := bufio.NewReaderSize(fh, 64*1024)
+	const maxTranscriptReadBytes = 16 * 1024 * 1024
+	reader := bufio.NewReaderSize(io.LimitReader(fh, maxTranscriptReadBytes), 64*1024)
 	for {
 		line, rerr := reader.ReadBytes('\n')
 		if len(line) > 0 {

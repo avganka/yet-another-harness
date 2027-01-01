@@ -19,11 +19,11 @@ import (
 
 // SessionUsage records normalized token usage for a single agent session.
 type SessionUsage struct {
-	Provider  string          `json:"provider"`   // "antigravity" | "codex" | "claude" | "opencode"
+	Provider  string          `json:"provider"` // "antigravity" | "codex" | "claude" | "opencode"
 	SessionID string          `json:"session_id"`
-	Role      string          `json:"role"`       // "planner" | "builder" | "reviewer" | "researcher" | "unknown"
+	Role      string          `json:"role"` // "planner" | "builder" | "reviewer" | "researcher" | "unknown"
 	Model     string          `json:"model,omitempty"`
-	Source    string          `json:"source"`     // "local_log" | "cli_dispatch"
+	Source    string          `json:"source"` // "local_log" | "cli_dispatch"
 	Usage     core.TokenUsage `json:"usage"`
 }
 
@@ -36,11 +36,11 @@ type TaskReport struct {
 	YahVersion   string                     `json:"yah_version,omitempty"`
 	TargetBranch string                     `json:"target_branch,omitempty"`
 	Total        core.TokenUsage            `json:"total"`
-	CacheHit    float64                    `json:"cache_hit_pct"`
-	ByRole      map[string]core.TokenUsage `json:"by_role,omitempty"`
-	ByProvider  map[string]core.TokenUsage `json:"by_provider,omitempty"`
-	ByModel     map[string]core.TokenUsage `json:"by_model,omitempty"`
-	Sessions    []SessionUsage             `json:"sessions,omitempty"`
+	CacheHit     float64                    `json:"cache_hit_pct"`
+	ByRole       map[string]core.TokenUsage `json:"by_role,omitempty"`
+	ByProvider   map[string]core.TokenUsage `json:"by_provider,omitempty"`
+	ByModel      map[string]core.TokenUsage `json:"by_model,omitempty"`
+	Sessions     []SessionUsage             `json:"sessions,omitempty"`
 }
 
 // MetricsSnapshot is the compact usage block embedded into yah-metrics.jsonl.
@@ -528,7 +528,13 @@ func loadLiveFlowMeta(ctx context.Context, git core.GitRunner, slug, wtRoot, roo
 		}
 		if stPath, err := store.StatePath(ctx, dir, slug); err == nil {
 			if st, err := store.Load(stPath); err == nil && (st.StartedAt > 0 || st.TargetBranch != "") {
-				return st.StartedAt, strings.TrimSpace(st.TargetBranch)
+				defaultBranch := "main"
+				if cfg, cerr := core.LoadGateConfig(dir); cerr == nil {
+					if db := strings.TrimSpace(cfg.EffectiveGit().DefaultBranch); db != "" {
+						defaultBranch = db
+					}
+				}
+				return st.StartedAt, strings.TrimSpace(st.Target(defaultBranch))
 			}
 		}
 	}
