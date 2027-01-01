@@ -7,6 +7,14 @@
 
 ### Добавлено
 
+- **Пост-компакшн реориентация (`cmd/yah/main.go`, `internal/flow/reorient.go`, `internal/installer/claude_hook.go`, `internal/wizard/wizard.go`):**
+  - Добавлен флаг `--reorient` для `yah flow [<slug>] status --reorient` с автодетектом активного `FlowState` (`ResolveActiveSlug`, исключая служебные файлы и стадии `merged`/`cancelled`, тихий выход `0` при отсутствии активной фичи) и компактным ≤20-строчным якорем состояния без утечки `token`.
+  - Добавлено опциональное подключение Claude Code `SessionStart` хука (`"matcher": "compact"`, `"command": "yah flow status --reorient"`) в `.claude/settings.json` через `InspectClaudeSessionStartHook`/`EnsureClaudeSessionStartHook`, флаг `yah install --with-claude-hook`, пункт в мастере `yah install` и подсказку в `PrintOptionalHints`.
+- **Усиление архитектурных/качественных проверок и drift-проверка `.yah.json` (`internal/arch_baseline.json`, `internal/architecture_test.go`, `internal/plugins/diffintegrity.go`, `internal/core/`):**
+  - Добавлен `internal/arch_baseline.json` (`env_roots` allowlist + `legacy_env_counts` + `strict_zero`), AST-проверка `os.Getenv`/`os.LookupEnv` (включая alias-импорты `"os"`) с ratchet-down в `internal/architecture_test.go` и anti-gaming защита baseline в `DiffIntegrityPlugin` (`checkConfigGuard` / `CheckConfigGuard`).
+  - Добавлены негативные canary-фикстуры `TestArchitectureCanaries`, `TestGuardrailsCanaries` и `TestSlopCanaries` (программно покрывающие все категории `BuiltinCategories()` и `BuiltinCodeCategories()`).
+  - Поддержан ключ `git.warn_base_overlap` в `internal/core/config_query.go`, добавлен `internal/core/config_drift_test.go` (сверка JSON-полей ↔ `ConfigSchema()` ↔ `QueryConfig()`/`QueryConfigSchema()` ↔ документация) и обновлены `docs/runtimes.md`, `docs/lifecycle.md`, `docs/gitflow.md`, `docs/migration.md`, `ROADMAP.md`.
+
 - **Anti-gaming / Config Loosening Guard (`internal/plugins/diffintegrity.go`, `cmd/yah/main.go`):**
   - В `DiffIntegrityPlugin` на `OnValidateDone(15)` (до `ProjectGatesPlugin(30)`) добавлена блокирующая проверка несанкционированных изменений policy-секций YAH-конфигов (`.yah.json`, `docs/agent-workflow/config.json`: `routine_checks`, `timeout_seconds`, `hooks`, `git`, `auto`, удаление или невалидный JSON), git-хуков (`.husky/**`, `.githooks/**`, `.pre-commit-config.*`, `lefthook*`) и конфигов линтеров/форматтеров/тайпчекеров/тестов в single-repo и multi-repo.
   - Внутри `FLOW` разрешение задаётся только через опциональное поле `- Разрешённые изменения конфигов — <пути/глобы>` в согласованной `spec.md` (с поддержкой `repo:pattern` и игнорированием `*`/`**`), без обхода через env или git-trailer.

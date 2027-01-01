@@ -62,6 +62,8 @@ type Plan struct {
 	CreateWorktreeInclude []string
 	ClaudeBridgeStatus    installer.ClaudeBridgeStatus
 	EnableClaudeBridge    bool
+	ClaudeHookStatus      installer.ClaudeHookStatus
+	EnableClaudeHook      bool
 	AutoCommit            bool
 	SelfHost              bool
 	HasSkippedStep        bool
@@ -323,6 +325,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 	var wtExists bool
 	var wtHints []string
 	var cbStatus installer.ClaudeBridgeStatus
+	var chStatus installer.ClaudeHookStatus
 	if !selfHost {
 		if _, wtErr := os.Lstat(filepath.Join(targetAbs, ".worktreeinclude")); wtErr == nil {
 			wtExists = true
@@ -330,6 +333,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 			wtHints = installer.DetectWorktreeIncludeHints(targetAbs)
 		}
 		cbStatus, _ = installer.InspectClaudeBridge(targetAbs)
+		chStatus, _ = installer.InspectClaudeSessionStartHook(targetAbs)
 	}
 
 	plan := &Plan{
@@ -355,6 +359,7 @@ func Run(ctx context.Context, opts Options) (*Plan, error) {
 		WorktreeIncludeExists: wtExists,
 		WorktreeIncludeHints:  wtHints,
 		ClaudeBridgeStatus:    cbStatus,
+		ClaudeHookStatus:      chStatus,
 		AutoCommit:            isGitRepo && !opts.NoCommit,
 		SelfHost:              selfHost,
 	}
@@ -698,6 +703,22 @@ func describeClaudeBridge(plan *Plan, u *ui) string {
 	}
 }
 
+func describeClaudeHook(plan *Plan, u *ui) string {
+	if plan.EnableClaudeHook {
+		return u.green("будет добавлен в .claude/settings.json")
+	}
+	switch plan.ClaudeHookStatus {
+	case installer.ClaudeHookConnected:
+		return u.green("подключён")
+	case installer.ClaudeHookNonRegular:
+		return u.yellow("не обычный файл (пропущен)")
+	case installer.ClaudeHookInvalidJSON:
+		return u.yellow("невалидный JSON (пропущен)")
+	default:
+		return "отключён"
+	}
+}
+
 func printAutodetectCard(u *ui, plan *Plan) {
 	status := "новая установка"
 	if plan.Installed {
@@ -776,6 +797,7 @@ func configureOptionalMenu(
 		items = append(items,
 			optionalMenuItem{id: "worktreeinclude", label: ".worktreeinclude", state: describeWorktreeInclude(plan)},
 			optionalMenuItem{id: "claudebridge", label: "Мост CLAUDE.md → @AGENTS.md", state: describeClaudeBridge(plan, u)},
+			optionalMenuItem{id: "claudehook", label: "Хук Claude Code SessionStart (--reorient)", state: describeClaudeHook(plan, u)},
 		)
 	}
 
@@ -1026,6 +1048,22 @@ func configureOptionalMenu(
 				}
 				plan.EnableClaudeBridge = ok
 			}
+
+		case "claudehook":
+			switch plan.ClaudeHookStatus {
+			case installer.ClaudeHookConnected:
+				fmt.Fprintln(u.out, u.green("  Хук Claude Code SessionStart (--reorient) уже подключён."))
+			case installer.ClaudeHookNonRegular:
+				fmt.Fprintln(u.out, u.yellow("  .claude или .claude/settings.json не является обычным файлом/директорией — пропущено без перезаписи."))
+			case installer.ClaudeHookInvalidJSON:
+				fmt.Fprintln(u.out, u.yellow("  .claude/settings.json содержит невалидный JSON — пропущено без перезаписи."))
+			default:
+				ok, err := u.askYesNo("Добавить SessionStart хук (yah flow status --reorient) в .claude/settings.json?", false)
+				if err != nil {
+					return err
+				}
+				plan.EnableClaudeHook = ok
+			}
 		}
 	}
 	return nil
@@ -1170,6 +1208,7 @@ func applyPlan(ctx context.Context, git core.GitRunner, plan *Plan, out, errOut 
 		TimeoutSeconds:        plan.TimeoutSeconds,
 		CreateWorktreeInclude: plan.CreateWorktreeInclude,
 		EnableClaudeBridge:    plan.EnableClaudeBridge,
+		EnableClaudeHook:      plan.EnableClaudeHook,
 	}
 	if !plan.SelfHost && !plan.HasSkippedStep {
 		upgradeIn.ConfigVersion = core.CurrentConfigVersion

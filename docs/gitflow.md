@@ -62,6 +62,7 @@ yah worktree . urgent --type hotfix
     "protected_branches": ["release/*"],
     "remote": "origin",
     "fetch_before_branch": true,
+    "warn_base_overlap": true,
     "branch_template": "feature/{ticket}-{slug}",
     "branch_pattern": "^(feature|fix)/{ticket}-[a-z0-9-]+$",
     "ticket_pattern": "[A-Z]+-[0-9]+",

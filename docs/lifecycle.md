@@ -73,5 +73,6 @@
   ```bash
   yah dump <slug> [--with-artifacts] [-o ./dir]
   ```
+- **Пост-компакшн реориентация (`yah flow [<slug>] status --reorient`):** выводит компактный (≤20 строк) якорь состояния — приоритет файлов/команд над summary компакшна, стадию `FLOW`, текущую ветку и `HEAD`, `next_guidance`, пути `docs/features/<slug>/*.md`, усечённый `git status --short` и последние 3 коммита. Без `<slug>` команда `yah flow status --reorient` автодетектит активную фичу (при >1 матчит текущую ветку) и тихо завершается с кодом `0` при отсутствии активной фичи. Для Claude Code хук `SessionStart` (`"matcher": "compact"`) подключается опционально через `yah install --with-claude-hook` или пункт меню `2. Настроить опции` мастера `yah install`.
 
 Настройка веток, тикетов и Git-хуков описана в [gitflow.md](gitflow.md).

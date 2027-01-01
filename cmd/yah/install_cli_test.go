@@ -80,4 +80,21 @@ func TestCmdInstallFlagsDiagnosticsAndSyncCompat(t *testing.T) {
 	if err := cmdInstall(ctx, []string{nonGit, "--yes", "--with-hooks", "--no-commit"}); err != nil {
 		t.Fatalf("cmdInstall outside git failed: %v", err)
 	}
+
+	// 6. --yes must NOT create .claude/settings.json, while --with-claude-hook does (and respects --dry-run).
+	if _, err := os.Stat(filepath.Join(dir, ".claude", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("cmdInstall --yes must not create .claude/settings.json")
+	}
+	if err := cmdInstall(ctx, []string{dir, "--with-claude-hook", "--dry-run"}); err != nil {
+		t.Fatalf("cmdInstall --with-claude-hook --dry-run failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".claude", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("cmdInstall --with-claude-hook --dry-run must not create .claude/settings.json")
+	}
+	if err := cmdInstall(ctx, []string{dir, "--with-claude-hook", "--no-commit"}); err != nil {
+		t.Fatalf("cmdInstall --with-claude-hook failed: %v", err)
+	}
+	if st, err := installer.InspectClaudeSessionStartHook(dir); err != nil || st != installer.ClaudeHookConnected {
+		t.Fatalf("expected ClaudeHookConnected after --with-claude-hook, got %q err=%v", st, err)
+	}
 }

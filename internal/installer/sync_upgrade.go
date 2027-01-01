@@ -628,6 +628,7 @@ type SyncUpgradeInput struct {
 	TimeoutSeconds        int
 	CreateWorktreeInclude []string
 	EnableClaudeBridge    bool
+	EnableClaudeHook      bool
 }
 
 // SyncUpgradeResult describes files modified by ApplySyncUpgrade.
@@ -767,6 +768,16 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 		}
 		if touched {
 			res.RootTouched = append(res.RootTouched, "CLAUDE.md")
+		}
+	}
+
+	if in.EnableClaudeHook {
+		changed, err := EnsureClaudeSessionStartHook(root, false)
+		if err != nil {
+			return res, err
+		}
+		if changed {
+			res.RootTouched = append(res.RootTouched, ".claude/settings.json")
 		}
 	}
 

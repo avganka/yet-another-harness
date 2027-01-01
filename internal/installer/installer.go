@@ -20,12 +20,13 @@ import (
 
 // Options configures a non-interactive `yah install` invocation.
 type Options struct {
-	Target        string
-	DryRun        bool
-	WithHooks     bool
-	WorkspaceMode bool
-	NoCommit      bool
-	SkipHints     bool
+	Target         string
+	DryRun         bool
+	WithHooks      bool
+	WithClaudeHook bool
+	WorkspaceMode  bool
+	NoCommit       bool
+	SkipHints      bool
 
 	Stdout io.Writer
 	Stderr io.Writer
@@ -33,14 +34,15 @@ type Options struct {
 
 // BaseLayerOptions configures the shared base installation/sync layer.
 type BaseLayerOptions struct {
-	Target        string
-	DryRun        bool
-	WorkspaceMode bool
-	InitWorkspace bool
-	SyncWorkspace bool
-	WithHooks     bool
-	Stdout        io.Writer
-	Stderr        io.Writer
+	Target         string
+	DryRun         bool
+	WorkspaceMode  bool
+	InitWorkspace  bool
+	SyncWorkspace  bool
+	WithHooks      bool
+	WithClaudeHook bool
+	Stdout         io.Writer
+	Stderr         io.Writer
 }
 
 // BaseLayerResult describes files and hooks touched by ApplyBaseLayer.
@@ -181,6 +183,21 @@ func ApplyBaseLayer(ctx context.Context, git core.GitRunner, opts BaseLayerOptio
 					return res, err
 				}
 				printGuardrailsResult(stdout, hookRes, "")
+			}
+		}
+	}
+
+	if opts.WithClaudeHook {
+		changed, err := EnsureClaudeSessionStartHook(absTarget, opts.DryRun)
+		if err != nil {
+			return res, err
+		}
+		if changed {
+			if opts.DryRun {
+				fmt.Fprintln(stdout, "Подключить Claude Code SessionStart хук — .claude/settings.json")
+			} else {
+				res.RootTouched = append(res.RootTouched, ".claude/settings.json")
+				fmt.Fprintln(stdout, "Подключён Claude Code SessionStart хук — .claude/settings.json")
 			}
 		}
 	}
@@ -408,14 +425,15 @@ func Run(ctx context.Context, git core.GitRunner, opts Options) error {
 	wsMode := opts.WorkspaceMode || wsExisted
 
 	baseRes, err := ApplyBaseLayer(ctx, git, BaseLayerOptions{
-		Target:        absTarget,
-		DryRun:        opts.DryRun,
-		WorkspaceMode: wsMode,
-		InitWorkspace: opts.WorkspaceMode,
-		SyncWorkspace: wsMode,
-		WithHooks:     withHooks,
-		Stdout:        stdout,
-		Stderr:        stderr,
+		Target:         absTarget,
+		DryRun:         opts.DryRun,
+		WorkspaceMode:  wsMode,
+		InitWorkspace:  opts.WorkspaceMode,
+		SyncWorkspace:  wsMode,
+		WithHooks:      withHooks,
+		WithClaudeHook: opts.WithClaudeHook,
+		Stdout:         stdout,
+		Stderr:         stderr,
 	})
 	if err != nil {
 		return err
@@ -738,6 +756,11 @@ func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, 
 	}
 	if gbStatus, err := InspectGeminiBridge(target); err == nil && gbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(target, "GEMINI.md") {
 		hints = append(hints, "GEMINI.md не содержит @AGENTS.md и затеняет AGENTS.md для Gemini — добавь @AGENTS.md или оберни управляемый блок маркерами <!-- yah:start --> / <!-- yah:end -->.")
+	}
+	if hasClaudeProjectMarkers(target) {
+		if chStatus, err := InspectClaudeSessionStartHook(target); err == nil && chStatus != ClaudeHookConnected && chStatus != ClaudeHookNonRegular {
+			hints = append(hints, "Для авто-реориентации Claude Code после компакшна подключи SessionStart хук: `yah install --with-claude-hook` (или в `yah install` → Настроить опции).")
+		}
 	}
 	hints = append(hints, extraHints...)
 	if len(hints) > 0 {
