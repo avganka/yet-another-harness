@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
 
+	"yah/internal/core"
 	"yah/internal/slop"
 )
 
@@ -29,6 +31,7 @@ func loadExplicitRulesFile(path string) (*slop.ProjectRules, error) {
 func runGatesSlop(args []string) error {
 	const usage = `Использование:
   yah gates slop [--rules <path> | --no-project-rules] <files...>
+  yah gates slop --code [--base <ref>] [--rules <path> | --no-project-rules] [paths...]
   yah gates slop rules [--file <path>]
   yah gates slop learn [--file <path>] [--ban <шаблон> [--regex] [--replace <замена>] [--category <категория>] [--note <пояснение>]] [--allow <термин>] [--rule <правило> [--type all|article|ticket|docs|public]] [--example-bad <было> --example-good <стало>] [--disable <категория>] [--enable <категория>]`
 	if len(args) == 0 {
@@ -48,9 +51,19 @@ func runGatesSlop(args []string) error {
 	var explicitRulesPath string
 	hasExplicitRules := false
 	noProjectRules := false
+	codeMode := false
+	var baseRef string
 	var files []string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--code":
+			codeMode = true
+		case "--base":
+			if i+1 >= len(args) {
+				return exitCodeError{code: 2, msg: "Флаг --base требует ref или SHA."}
+			}
+			i++
+			baseRef = args[i]
 		case "--rules":
 			if i+1 >= len(args) {
 				return exitCodeError{code: 2, msg: "Флаг --rules требует путь к файлу."}
@@ -70,7 +83,10 @@ func runGatesSlop(args []string) error {
 	if hasExplicitRules && noProjectRules {
 		return exitCodeError{code: 2, msg: "Флаги --rules и --no-project-rules несовместимы."}
 	}
-	if len(files) == 0 {
+	if baseRef != "" && !codeMode {
+		return exitCodeError{code: 2, msg: "Флаг --base используется только вместе с --code."}
+	}
+	if !codeMode && len(files) == 0 {
 		return exitCodeError{code: 2, msg: usage}
 	}
 
@@ -81,6 +97,34 @@ func runGatesSlop(args []string) error {
 			return err
 		}
 		explicitRules = loaded
+	}
+
+	if codeMode {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return exitCodeError{code: 1, msg: err.Error()}
+		}
+		res, err := slop.CheckCodeRatchet(context.Background(), core.NewExecGitRunner(), slop.CodeRatchetOptions{
+			Root:           cwd,
+			BaseRef:        baseRef,
+			Paths:          files,
+			ExplicitRules:  explicitRules,
+			NoProjectRules: noProjectRules,
+		})
+		if err != nil {
+			return exitCodeError{code: 1, msg: err.Error()}
+		}
+		if res.Passed {
+			fmt.Println("CLEAN")
+			return nil
+		}
+		for _, v := range res.Violations {
+			fmt.Printf("ratchet [%s]: %d -> %d\n", v.Category, v.BaseCount, v.CurrentCount)
+		}
+		for _, f := range res.Findings {
+			fmt.Printf("%s:%d: [%s] %s\n", f.File, f.Line, f.Category, f.Snippet)
+		}
+		return exitCodeError{code: 1}
 	}
 
 	total := 0
@@ -288,9 +332,10 @@ func runGatesSlopLearn(args []string) error {
 		return exitCodeError{code: 2, msg: "Для примера передайте оба флага: --example-bad и --example-good."}
 	}
 
+	allCats := append(slop.BuiltinCategories(), slop.BuiltinCodeCategories()...)
 	for _, cat := range disableCats {
 		if !slop.IsBuiltinCategory(cat) {
-			return exitCodeError{code: 2, msg: fmt.Sprintf("Неизвестная категория %q для --disable (доступны: %s).", cat, strings.Join(slop.BuiltinCategories(), ", "))}
+			return exitCodeError{code: 2, msg: fmt.Sprintf("Неизвестная категория %q для --disable (доступны: %s).", cat, strings.Join(allCats, ", "))}
 		}
 	}
 
@@ -313,7 +358,7 @@ func runGatesSlopLearn(args []string) error {
 				}
 			}
 			if !foundDisabled {
-				return exitCodeError{code: 2, msg: fmt.Sprintf("Неизвестная категория %q для --enable (доступны: %s).", cat, strings.Join(slop.BuiltinCategories(), ", "))}
+				return exitCodeError{code: 2, msg: fmt.Sprintf("Неизвестная категория %q для --enable (доступны: %s).", cat, strings.Join(allCats, ", "))}
 			}
 		}
 	}

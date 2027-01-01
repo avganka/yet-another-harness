@@ -118,7 +118,7 @@ func TestDiffIntegrityPluginAndRoutineChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	dirtyEnd := commitFiles(t, dir, map[string]string{
-		"main_test.go":   "package main\nimport \"testing\"\nfunc TestAdd(t *testing.T) { t.Skip(\"flaky\") }\n",
+		"main_test.go":   "package main\nimport \"testing\"\nfunc TestAdd(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip(\"requires full integration environment\")\n\t}\n}\n",
 		"lib_test.rs":    "#[test]\n#[ignore = \"slow\"]\nfn it_works() {}\n",
 		"main.go":        "package main\n//nolint:all\nfunc add(a, b int) int { return a + b }\n",
 		".eslintrc.json": "{}",

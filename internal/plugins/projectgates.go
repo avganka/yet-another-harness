@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ func (p *ProjectGatesPlugin) Name() string       { return "projectgates" }
 
 func (p *ProjectGatesPlugin) Apply(ctx *core.Context) error {
 	ctx.Hooks.OnValidateDone(30, p.runRoutineChecks)
+	ctx.Hooks.OnValidateDone(32, p.runCodeSlopGate)
 	ctx.Hooks.OnPromptDynamic(47, p.injectRoutineChecksPassed)
 
 	// Wire external project shell hooks onto every lifecycle hook point.
@@ -198,8 +200,73 @@ func CheckProjectGateWithCount(ctx context.Context, root string, fallbackChecks 
 			}
 			return ran, fmt.Errorf("Гейт проекта не прошёл (`%s`, код %d).%s", cmdStr, code, detail)
 		}
+		if reason, zero := detectZeroTestsRan(combined); zero {
+			return ran, fmt.Errorf("Гейт проекта не прошёл (`%s`: выполнено 0 тестов — %s).", cmdStr, reason)
+		}
 	}
 	return ran, nil
+}
+
+var (
+	ansiEscapeRe       = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+	goTestOkPkgRe      = regexp.MustCompile(`^ok\s+\S+`)
+	goTestNoTestFileRe = regexp.MustCompile(`^\?\s+\S+\s+\[no test files\]`)
+	cargoResultRe      = regexp.MustCompile(`(?i)test result:\s*ok\.\s*(\d+)\s+passed\b`)
+	positivePassedRe   = regexp.MustCompile(`(?i)\b[1-9]\d*\s+passed\b`)
+	pytestZeroRe       = regexp.MustCompile(`(?i)(?:collected 0 items|no tests ran in\s+)`)
+	jestVitestZeroRe   = regexp.MustCompile(`(?i)(?:no tests found|no test files found|tests:\s+0 total\b|test files\s+0\b)`)
+)
+
+func detectZeroTestsRan(raw string) (string, bool) {
+	cleaned := ansiEscapeRe.ReplaceAllString(raw, "")
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+
+	// 1. Go test: at least one zero-run line and zero real passed packages/tests.
+	hasGoZero := false
+	hasGoPass := false
+	for _, line := range strings.Split(cleaned, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.Contains(trimmed, "[no tests to run]") ||
+			goTestNoTestFileRe.MatchString(trimmed) ||
+			strings.Contains(trimmed, "testing: warning: no tests to run") {
+			hasGoZero = true
+			continue
+		}
+		if goTestOkPkgRe.MatchString(trimmed) || strings.HasPrefix(trimmed, "--- PASS:") {
+			hasGoPass = true
+		}
+	}
+	if hasGoZero && !hasGoPass {
+		return "go test: [no tests to run] / [no test files]", true
+	}
+
+	// 2. Cargo test: at least one `test result: ok. N passed` line and sum of passed == 0.
+	cargoMatches := cargoResultRe.FindAllStringSubmatch(cleaned, -1)
+	if len(cargoMatches) > 0 {
+		totalPassed := 0
+		for _, m := range cargoMatches {
+			n, _ := strconv.Atoi(m[1])
+			totalPassed += n
+		}
+		if totalPassed == 0 {
+			return "cargo test: 0 passed", true
+		}
+	}
+
+	// 3. Pytest: collected 0 items / no tests ran and no positive passed count.
+	if pytestZeroRe.MatchString(cleaned) && !positivePassedRe.MatchString(cleaned) {
+		return "pytest: collected 0 items / no tests ran", true
+	}
+
+	// 4. Jest / Vitest: No tests found / 0 total / Test Files 0 and no positive passed count.
+	if jestVitestZeroRe.MatchString(cleaned) && !positivePassedRe.MatchString(cleaned) {
+		return "jest/vitest: 0 tests ran", true
+	}
+
+	return "", false
 }
 
 type hookOutput struct {
