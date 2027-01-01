@@ -293,6 +293,8 @@ func queryGit(g GitConfig, key string, rest []string) (any, bool, error) {
 		return queryLeaf(key, rest[1:], g.Remote, true)
 	case "fetch_before_branch":
 		return queryLeaf(key, rest[1:], g.FetchEnabled(), true)
+	case "warn_base_overlap":
+		return queryLeaf(key, rest[1:], g.WarnBaseOverlapEnabled(), true)
 	case "branches":
 		return queryGitBranches(g.Branches, key, rest[1:])
 	case "branch_template":

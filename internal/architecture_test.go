@@ -1,11 +1,14 @@
 package internal_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -92,18 +95,25 @@ func scanRepoFiles(t *testing.T) []packageFile {
 }
 
 func TestCoreHasNoInternalDependencies(t *testing.T) {
-	for _, f := range scanInternalFiles(t) {
+	for _, errMsg := range checkCoreNoInternalDeps(scanInternalFiles(t)) {
+		t.Error(errMsg)
+	}
+}
+
+func checkCoreNoInternalDeps(files []packageFile) []string {
+	var errs []string
+	for _, f := range files {
 		if f.pkg != "internal/core" {
 			continue
 		}
 		for _, imp := range f.imports {
-			t.Errorf("%s must not import internal package %q (core is the dependency root)", f.relPath, imp)
+			errs = append(errs, fmt.Sprintf("%s must not import internal package %q (core is the dependency root)", f.relPath, imp))
 		}
 	}
+	return errs
 }
 
-func TestLayerBoundaries(t *testing.T) {
-	forbidden := map[string][]string{
+var layerForbiddenMatrix = map[string][]string{
 		"internal/plugins": {
 			"internal/flow",
 			"internal/role",
@@ -332,36 +342,52 @@ func TestLayerBoundaries(t *testing.T) {
 		},
 	}
 
+func TestLayerBoundaries(t *testing.T) {
 	repoFiles := scanRepoFiles(t)
+	for _, errMsg := range checkLayerBoundaries(repoFiles) {
+		t.Error(errMsg)
+	}
+}
+
+func checkLayerBoundaries(repoFiles []packageFile) []string {
+	var errs []string
 	for _, f := range repoFiles {
 		if strings.HasPrefix(f.pkg, "internal/") && f.pkg != "internal/core" {
-			if _, ok := forbidden[f.pkg]; !ok {
-				t.Errorf("package %s is missing from TestLayerBoundaries matrix", f.pkg)
+			if _, ok := layerForbiddenMatrix[f.pkg]; !ok {
+				errs = append(errs, fmt.Sprintf("package %s is missing from TestLayerBoundaries matrix", f.pkg))
 			}
 		}
 		if strings.HasPrefix(f.pkg, "internal/") {
 			for _, imp := range f.imports {
 				if strings.HasPrefix(imp, "cmd/") {
-					t.Errorf("%s must not import cmd package %q", f.relPath, imp)
+					errs = append(errs, fmt.Sprintf("%s must not import cmd package %q", f.relPath, imp))
 				}
 			}
 		}
-		denied, ok := forbidden[f.pkg]
+		denied, ok := layerForbiddenMatrix[f.pkg]
 		if !ok {
 			continue
 		}
 		for _, imp := range f.imports {
 			for _, bad := range denied {
 				if imp == bad || strings.HasPrefix(imp, bad+"/") {
-					t.Errorf("layer violation: %s (%s) imports forbidden package %q", f.relPath, f.pkg, imp)
+					errs = append(errs, fmt.Sprintf("layer violation: %s (%s) imports forbidden package %q", f.relPath, f.pkg, imp))
 				}
 			}
 		}
 	}
+	return errs
 }
 
 func TestOnlyCoreExecutesGitDirectly(t *testing.T) {
-	for _, f := range scanRepoFiles(t) {
+	for _, errMsg := range checkOnlyCoreExecutesGit(scanRepoFiles(t)) {
+		t.Error(errMsg)
+	}
+}
+
+func checkOnlyCoreExecutesGit(files []packageFile) []string {
+	var errs []string
+	for _, f := range files {
 		if f.relPath == "internal/core/git.go" {
 			continue
 		}
@@ -395,9 +421,249 @@ func TestOnlyCoreExecutesGitDirectly(t *testing.T) {
 				return true
 			}
 			if val, err := strconv.Unquote(lit.Value); err == nil && val == "git" {
-				t.Errorf("%s calls exec.%s(\"git\", ...) directly; use core.GitRunner instead", f.relPath, sel.Sel.Name)
+				errs = append(errs, fmt.Sprintf("%s calls exec.%s(\"git\", ...) directly; use core.GitRunner instead", f.relPath, sel.Sel.Name))
 			}
 			return true
 		})
+	}
+	return errs
+}
+
+type archBaseline struct {
+	EnvRoots        []string       `json:"env_roots"`
+	LegacyEnvCounts map[string]int `json:"legacy_env_counts"`
+}
+
+func loadArchBaseline(t *testing.T) archBaseline {
+	t.Helper()
+	data, err := os.ReadFile("arch_baseline.json")
+	if err != nil {
+		t.Fatalf("read arch_baseline.json: %v", err)
+	}
+	var b archBaseline
+	if err := json.Unmarshal(data, &b); err != nil {
+		t.Fatalf("parse arch_baseline.json: %v", err)
+	}
+	return b
+}
+
+func TestEnvAccessPolicy(t *testing.T) {
+	baseline := loadArchBaseline(t)
+	for _, errMsg := range checkEnvAccessPolicy(scanRepoFiles(t), baseline) {
+		t.Error(errMsg)
+	}
+}
+
+func checkEnvAccessPolicy(files []packageFile, baseline archBaseline) []string {
+	var errs []string
+	rootSet := make(map[string]bool, len(baseline.EnvRoots))
+	for _, r := range baseline.EnvRoots {
+		if r == "" {
+			errs = append(errs, "arch_baseline.json: empty entry in env_roots")
+			continue
+		}
+		rootSet[r] = true
+	}
+	for pkg, limit := range baseline.LegacyEnvCounts {
+		if limit <= 0 {
+			errs = append(errs, fmt.Sprintf("arch_baseline.json: legacy_env_counts[%q] must be > 0, got %d", pkg, limit))
+		}
+		if rootSet[pkg] {
+			errs = append(errs, fmt.Sprintf("arch_baseline.json: %q cannot appear in both env_roots and legacy_env_counts", pkg))
+		}
+		for r := range rootSet {
+			if strings.HasPrefix(r, pkg+"/") || strings.HasPrefix(pkg, r+"/") {
+				errs = append(errs, fmt.Sprintf("arch_baseline.json: overlap between env_roots %q and legacy_env_counts %q", r, pkg))
+			}
+		}
+	}
+
+	counts := make(map[string]int)
+	for _, f := range files {
+		if rootSet[f.relPath] || rootSet[f.pkg] {
+			continue
+		}
+		calls := countEnvCallsInFile(f.astFile)
+		if calls > 0 {
+			counts[f.pkg] += calls
+		}
+	}
+
+	for pkg, limit := range baseline.LegacyEnvCounts {
+		actual := counts[pkg]
+		if actual > limit {
+			errs = append(errs, fmt.Sprintf("env_policy: %s has %d os.Getenv/os.LookupEnv calls, exceeding legacy_env_counts (%d)", pkg, actual, limit))
+		} else if actual < limit {
+			errs = append(errs, fmt.Sprintf("env_policy ratchet-down: %s now has %d os.Getenv/os.LookupEnv calls (< baseline %d); lower ceiling in internal/arch_baseline.json", pkg, actual, limit))
+		}
+	}
+
+	var strictViolations []string
+	for pkg, actual := range counts {
+		if _, isLegacy := baseline.LegacyEnvCounts[pkg]; isLegacy {
+			continue
+		}
+		strictViolations = append(strictViolations, fmt.Sprintf("env_policy strict_zero: %s has %d os.Getenv/os.LookupEnv call(s), want 0", pkg, actual))
+	}
+	sort.Strings(strictViolations)
+	errs = append(errs, strictViolations...)
+	return errs
+}
+
+func countEnvCallsInFile(astFile *ast.File) int {
+	if astFile == nil {
+		return 0
+	}
+	osIdents := make(map[string]bool)
+	dotImport := false
+	for _, imp := range astFile.Imports {
+		unquoted, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || unquoted != "os" {
+			continue
+		}
+		if imp.Name == nil {
+			osIdents["os"] = true
+		} else if imp.Name.Name == "." {
+			dotImport = true
+		} else if imp.Name.Name != "_" {
+			osIdents[imp.Name.Name] = true
+		}
+	}
+	if len(osIdents) == 0 && !dotImport {
+		return 0
+	}
+	count := 0
+	ast.Inspect(astFile, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch fn := call.Fun.(type) {
+		case *ast.SelectorExpr:
+			ident, ok := fn.X.(*ast.Ident)
+			if ok && osIdents[ident.Name] && (fn.Sel.Name == "Getenv" || fn.Sel.Name == "LookupEnv") {
+				count++
+			}
+		case *ast.Ident:
+			if dotImport && (fn.Name == "Getenv" || fn.Name == "LookupEnv") {
+				count++
+			}
+		}
+		return true
+	})
+	return count
+}
+
+func parseSyntheticFile(t *testing.T, pkg, relPath, src string) packageFile {
+	t.Helper()
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, relPath, src, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", relPath, err)
+	}
+	var imps []string
+	for _, imp := range parsed.Imports {
+		unquoted, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		if strings.HasPrefix(unquoted, modulePrefix) {
+			imps = append(imps, strings.TrimPrefix(unquoted, modulePrefix))
+		}
+	}
+	return packageFile{
+		pkg:     pkg,
+		relPath: relPath,
+		imports: imps,
+		astFile: parsed,
+	}
+}
+
+func TestArchitectureCanaries(t *testing.T) {
+	// 1. internal/core importing internal/* must fail.
+	coreViol := parseSyntheticFile(t, "internal/core", "internal/core/bad.go", `package core
+import _ "yah/internal/flow"
+`)
+	if errs := checkCoreNoInternalDeps([]packageFile{coreViol}); len(errs) == 0 {
+		t.Fatal("canary failed: internal/core importing internal/flow was not caught")
+	}
+
+	// 2. Forbidden layer import and internal/* -> cmd/* must fail.
+	layerViol := parseSyntheticFile(t, "internal/plugins", "internal/plugins/bad.go", `package plugins
+import _ "yah/internal/flow"
+`)
+	if errs := checkLayerBoundaries([]packageFile{layerViol}); len(errs) == 0 {
+		t.Fatal("canary failed: internal/plugins importing internal/flow was not caught")
+	}
+	cmdViol := parseSyntheticFile(t, "internal/flow", "internal/flow/bad.go", `package flow
+import _ "yah/cmd/yah"
+`)
+	if errs := checkLayerBoundaries([]packageFile{cmdViol}); len(errs) == 0 {
+		t.Fatal("canary failed: internal/flow importing cmd/yah was not caught")
+	}
+
+	// 3. Direct exec.Command("git", ...) and exec.CommandContext(ctx, "git", ...) must fail.
+	execCmdViol := parseSyntheticFile(t, "internal/flow", "internal/flow/exec_bad.go", `package flow
+import "os/exec"
+func bad() { _ = exec.Command("git", "status") }
+`)
+	if errs := checkOnlyCoreExecutesGit([]packageFile{execCmdViol}); len(errs) == 0 {
+		t.Fatal("canary failed: exec.Command(\"git\", ...) was not caught")
+	}
+	execCtxViol := parseSyntheticFile(t, "internal/flow", "internal/flow/exec_ctx_bad.go", `package flow
+import (
+	"context"
+	"os/exec"
+)
+func bad(ctx context.Context) { _ = exec.CommandContext(ctx, "git", "status") }
+`)
+	if errs := checkOnlyCoreExecutesGit([]packageFile{execCtxViol}); len(errs) == 0 {
+		t.Fatal("canary failed: exec.CommandContext(ctx, \"git\", ...) was not caught")
+	}
+
+	// 4. os.Getenv / os.LookupEnv (including alias import) in strict_zero package,
+	// non-allowlisted core file, exceeding legacy_env_counts, and unratcheted ratchet-down.
+	base := archBaseline{
+		EnvRoots:        []string{"internal/core/orca.go"},
+		LegacyEnvCounts: map[string]int{"internal/installer": 2},
+	}
+
+	strictZeroViol := parseSyntheticFile(t, "internal/flow", "internal/flow/env_bad.go", `package flow
+import myos "os"
+func bad() string {
+	_, _ = myos.LookupEnv("X")
+	return myos.Getenv("Y")
+}
+`)
+	if errs := checkEnvAccessPolicy([]packageFile{strictZeroViol}, archBaseline{EnvRoots: []string{"internal/core/orca.go"}}); len(errs) == 0 {
+		t.Fatal("canary failed: aliased os.Getenv/LookupEnv in strict_zero package was not caught")
+	}
+
+	coreOtherViol := parseSyntheticFile(t, "internal/core", "internal/core/other.go", `package core
+import "os"
+func bad() string { return os.Getenv("X") }
+`)
+	if errs := checkEnvAccessPolicy([]packageFile{coreOtherViol}, archBaseline{EnvRoots: []string{"internal/core/orca.go"}}); len(errs) == 0 {
+		t.Fatal("canary failed: os.Getenv in non-allowlisted internal/core/other.go was not caught")
+	}
+
+	legacyExceed := parseSyntheticFile(t, "internal/installer", "internal/installer/exceed.go", `package installer
+import "os"
+func bad() {
+	_ = os.Getenv("A")
+	_ = os.Getenv("B")
+	_, _ = os.LookupEnv("C")
+}
+`)
+	if errs := checkEnvAccessPolicy([]packageFile{legacyExceed}, base); len(errs) == 0 {
+		t.Fatal("canary failed: exceeding legacy_env_counts was not caught")
+	}
+
+	legacyRatchetDown := parseSyntheticFile(t, "internal/installer", "internal/installer/less.go", `package installer
+import "os"
+func ok() { _ = os.Getenv("A") }
+`)
+	if errs := checkEnvAccessPolicy([]packageFile{legacyRatchetDown}, base); len(errs) == 0 {
+		t.Fatal("canary failed: unratcheted decrease below legacy_env_counts was not caught")
 	}
 }

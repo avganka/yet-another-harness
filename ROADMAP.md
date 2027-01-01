@@ -71,13 +71,13 @@
 * **Точки интеграции:** `internal/slop`, `internal/plugins/projectgates.go`, `internal/templates/files/docs/agent-workflow/role-builder.md`, `role-reviewer.md`.
 * **Сложность:** средняя.
 
-### [ ] 10. Пост-компакшн реориентация (`yah flow <slug> status --reorient` + Claude `SessionStart` хук)
+### [x] 10. Пост-компакшн реориентация (`yah flow <slug> status --reorient` + Claude `SessionStart` хук)
 * **Боль:** после авто-компакшна контекста агент теряет точное состояние ветки, текущей стадии `FLOW` и актуальных артефактов, опираясь на сжатый пересказ вместо реальных файлов.
 * **Решение:** добавить команду `yah flow <slug> status --reorient`, выводящую компактный 15–20-строчный якорь состояния (стадия `FLOW`, `git status --short`, последние коммиты, пути артефактов и правило «файлы и команды главнее summary компакшна»), с опциональным подключением в `.claude/settings.json` как `SessionStart` хук напрямую через бинарник `yah` без Python.
 * **Точки интеграции:** `cmd/yah/`, `internal/flow/`, `internal/installer/`.
 * **Сложность:** низкая.
 
-### [ ] 11. Усиление архитектурных AST-тестов (`env_roots` allowlist + ratchet-baseline + canary-фикстуры и drift-проверка `.yah.json`)
+### [x] 11. Усиление архитектурных AST-тестов (`env_roots` allowlist + ratchet-baseline + canary-фикстуры и drift-проверка `.yah.json`)
 * **Боль:** помимо импортов и вызовов `git`, в коде могут появляться разрозненные обращения к `os.Getenv`/`os.LookupEnv` в обход централизованной конфигурации; внедрять строгие правила без поломки легаси-пакетов неудобно без фиксации базового уровня (при этом агент не должен иметь права сам поднимать baseline), правила могут тихо деградировать без негативных тестов, а поля конфига `.yah.json` — расходиться с документацией и `yah info config`.
 * **Решение:**
   * расширить `internal/architecture_test.go` проверкой allowlist разрешённых точек чтения окружения (`env_roots`, модель `conform.toml`) для `os.Getenv`/`os.LookupEnv` и добавить ratchet-baseline с политикой `strict_zero` для новых пакетов (модель `xtask/src/fs_guard.rs`) с запретом поднятия baseline;

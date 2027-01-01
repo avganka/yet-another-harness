@@ -363,7 +363,7 @@ func cmdUsage(ctx context.Context, args []string) error {
 
 func cmdFlow(ctx context.Context, args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Println("Использование: yah flow <slug> <action> [arg] [--auto] [--until accepted|draft-pr|finish] [--max-wall-time 30m] [--step-timeout 15m] [--max-steps 8] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime auto|orca|opencode|codex|claude|manual]")
+		fmt.Println("Использование: yah flow [<slug>] <action> [arg] [--reorient] [--auto] [--until accepted|draft-pr|finish] [--max-wall-time 30m] [--step-timeout 15m] [--max-steps 8] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime auto|orca|opencode|codex|claude|manual]")
 		return nil
 	}
 	// Parse flexible order: flags may appear anywhere.
@@ -378,6 +378,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 	stepTimeoutFlag := ""
 	maxStepsFlag := 0
 	draftFlag := false
+	reorientFlag := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--fresh":
@@ -390,6 +391,8 @@ func cmdFlow(ctx context.Context, args []string) error {
 			autoFlag = true
 		case "--draft":
 			draftFlag = true
+		case "--reorient":
+			reorientFlag = true
 		case "--until":
 			if i+1 >= len(args) {
 				return errors.New("--until требует значение.")
@@ -434,14 +437,20 @@ func cmdFlow(ctx context.Context, args []string) error {
 			positional = append(positional, args[i])
 		}
 	}
-	if len(positional) < 2 || len(positional) > 3 {
-		return errors.New("Использование: yah flow <slug> <action> [arg] [--auto] [--until ...] [--max-wall-time ...] [--step-timeout ...] [--max-steps ...] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime ...]")
+	var slug, action, arg string
+	if len(positional) == 1 && positional[0] == "status" && reorientFlag {
+		action = "status"
+	} else if len(positional) >= 2 && len(positional) <= 3 {
+		slug = positional[0]
+		action = positional[1]
+		if len(positional) == 3 {
+			arg = positional[2]
+		}
+	} else {
+		return errors.New("Использование: yah flow [<slug>] <action> [arg] [--reorient] [--auto] [--until ...] [--max-wall-time ...] [--step-timeout ...] [--max-steps ...] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime ...]")
 	}
-	slug := positional[0]
-	action := positional[1]
-	arg := ""
-	if len(positional) == 3 {
-		arg = positional[2]
+	if reorientFlag && action != "status" {
+		return errors.New("Флаг --reorient поддерживается только для action=status.")
 	}
 	root, err := gitTopLevel(ctx)
 	if err != nil {
@@ -450,6 +459,16 @@ func cmdFlow(ctx context.Context, args []string) error {
 	hctx, err := buildHarnessContext(ctx, root, runtimeFlag)
 	if err != nil {
 		return err
+	}
+	if reorientFlag && slug == "" {
+		resolved, err := flow.ResolveActiveSlug(ctx, hctx.Git, root)
+		if err != nil {
+			return err
+		}
+		if resolved == "" {
+			return nil
+		}
+		slug = resolved
 	}
 	return flow.Run(ctx, hctx, flow.Options{
 		Slug:        slug,
@@ -465,6 +484,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 		StepTimeout: stepTimeoutFlag,
 		MaxSteps:    maxStepsFlag,
 		Draft:       draftFlag,
+		Reorient:    reorientFlag,
 	})
 }
 
@@ -1811,6 +1831,7 @@ func cmdInstall(ctx context.Context, args []string) error {
   -y, --yes                         Не запрашивать интерактивный ввод (для скриптов и агентов)
   --workspace                       Инициализировать multi-repo контейнер (workspace.json)
   --with-hooks                      Установить/обновить git-гардрейлы
+  --with-claude-hook                Подключить SessionStart хук (yah flow status --reorient) в .claude/settings.json
   --dry-run                         Показать план без записи
   --no-commit                       Не создавать автоматический коммит
 `)
@@ -1830,6 +1851,9 @@ func cmdInstall(ctx context.Context, args []string) error {
 			nonInteractiveFlag = true
 		case arg == "--with-hooks":
 			opts.WithHooks = true
+			nonInteractiveFlag = true
+		case arg == "--with-claude-hook":
+			opts.WithClaudeHook = true
 			nonInteractiveFlag = true
 		case arg == "--workspace":
 			opts.WorkspaceMode = true
