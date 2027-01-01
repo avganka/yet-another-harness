@@ -38,6 +38,7 @@ type Context struct {
 	Stdout   io.Writer
 	Stderr   io.Writer
 	Now           func() time.Time
+	Version       string
 	UsageSnapshot func(ctx context.Context, root, slug string) any
 	Services      map[string]any
 

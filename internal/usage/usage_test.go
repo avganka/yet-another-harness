@@ -324,9 +324,10 @@ func TestAntigravityRoleDetectionFallbackSubagentAndIsolation(t *testing.T) {
 	if resolved, err := filepath.EvalSymlinks(wt); err == nil {
 		wt = resolved
 	}
-	// Set StartedAt in FlowState for live duration_sec test.
+	// Set StartedAt and TargetBranch in FlowState for live duration_sec/target_branch test.
 	if err := core.NewFileStateStore(git).WithLock(context.Background(), repo, "my-feat", func(s *core.FlowState, save func(string) error) error {
 		s.StartedAt = 1700000000
+		s.TargetBranch = "release/v0.4.0"
 		return save("building")
 	}); err != nil {
 		t.Fatal(err)
@@ -389,6 +390,7 @@ func TestAntigravityRoleDetectionFallbackSubagentAndIsolation(t *testing.T) {
 		ClaudeProjectsDir: filepath.Join(t.TempDir(), "none"),
 		OpenCodeDBPath:    filepath.Join(t.TempDir(), "none.db"),
 		Now:               func() time.Time { return time.Unix(1700000754, 0) }, // 754s = 12m34s
+		YahVersion:        "v0.4.0",
 	})
 	if err != nil {
 		t.Fatalf("Collect: %v", err)
@@ -408,9 +410,12 @@ func TestAntigravityRoleDetectionFallbackSubagentAndIsolation(t *testing.T) {
 	if rep.DurationSec != 754 {
 		t.Errorf("expected DurationSec=754, got %d", rep.DurationSec)
 	}
+	if rep.TargetBranch != "release/v0.4.0" || rep.YahVersion != "v0.4.0" {
+		t.Errorf("expected TargetBranch=release/v0.4.0 YahVersion=v0.4.0, got %q / %q", rep.TargetBranch, rep.YahVersion)
+	}
 	formatted := FormatReport(rep)
-	if !strings.Contains(formatted, "subagent") || !strings.Contains(formatted, "12m34s") {
-		t.Errorf("FormatReport missing subagent or 12m34s:\n%s", formatted)
+	if !strings.Contains(formatted, "subagent") || !strings.Contains(formatted, "12m34s") || !strings.Contains(formatted, "release/v0.4.0") || !strings.Contains(formatted, "v0.4.0") {
+		t.Errorf("FormatReport missing subagent, 12m34s, target_branch, or yah_version:\n%s", formatted)
 	}
 }
 
@@ -453,17 +458,17 @@ INSERT INTO session_v2 VALUES ('oc-2', '%s', 'Planner · demo', 'opencode-go/glm
 		t.Fatalf("expected 1 session with Turns=0 and role=planner, got %+v", got2)
 	}
 
-	// 3. Duration formatting in FormatAllSummaries & FormatReport (omitted when 0, '-' in --all)
+	// 3. Duration, target_branch, yah_version formatting in FormatAllSummaries & FormatReport
 	summaries := []TaskSummary{
-		{Slug: "with-dur", Event: "accepted", Timestamp: 1700000000, DurationSec: 3900, Usage: MetricsSnapshot{TokenUsage: core.TokenUsage{InputTokens: 100}, TotalTokens: 100}},
+		{Slug: "with-dur", Event: "accepted", Timestamp: 1700000000, DurationSec: 3900, TargetBranch: "main", YahVersion: "v0.4.0", Usage: MetricsSnapshot{TokenUsage: core.TokenUsage{InputTokens: 100}, TotalTokens: 100}},
 		{Slug: "old-task", Event: "merged", Timestamp: 1699990000, DurationSec: 0, Usage: MetricsSnapshot{TokenUsage: core.TokenUsage{InputTokens: 100}, TotalTokens: 100}},
 	}
 	allOut := FormatAllSummaries(summaries)
-	if !strings.Contains(allOut, "1h05m") || !strings.Contains(allOut, " - ") {
+	if !strings.Contains(allOut, "1h05m") || !strings.Contains(allOut, "main") || !strings.Contains(allOut, "v0.4.0") || !strings.Contains(allOut, " - ") {
 		t.Errorf("unexpected FormatAllSummaries output:\n%s", allOut)
 	}
 	noDurReport := FormatReport(TaskReport{Slug: "old-task", Source: "metrics_history", Total: core.TokenUsage{InputTokens: 100}})
-	if strings.Contains(noDurReport, "длительность") {
-		t.Errorf("expected no duration line when DurationSec == 0:\n%s", noDurReport)
+	if strings.Contains(noDurReport, "длительность") || strings.Contains(noDurReport, "Целевая ветка") || strings.Contains(noDurReport, "Версия yah") {
+		t.Errorf("expected no empty metadata lines when DurationSec/TargetBranch/YahVersion are empty:\n%s", noDurReport)
 	}
 }

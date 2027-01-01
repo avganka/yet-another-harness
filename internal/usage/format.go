@@ -58,6 +58,12 @@ func FormatReport(r TaskReport) string {
 	if r.Worktree != "" {
 		fmt.Fprintf(&b, "Worktree: %s\n", r.Worktree)
 	}
+	if r.TargetBranch != "" {
+		fmt.Fprintf(&b, "Целевая ветка: %s\n", r.TargetBranch)
+	}
+	if r.YahVersion != "" {
+		fmt.Fprintf(&b, "Версия yah: %s\n", r.YahVersion)
+	}
 
 	if r.Total.IsZero() {
 		b.WriteString("\nДанных о токенах для этой задачи не найдено.\n")
@@ -165,16 +171,32 @@ func FormatAllSummaries(items []TaskSummary) string {
 		return "В yah-metrics.jsonl пока нет записей с токенами.\n"
 	}
 	width := 12
+	targetWidth := 6
+	verWidth := 6
 	for _, it := range items {
 		if len(it.Slug) > width {
 			width = len(it.Slug)
 		}
+		if len(it.TargetBranch) > targetWidth {
+			targetWidth = len(it.TargetBranch)
+		}
+		if len(it.YahVersion) > verWidth {
+			verWidth = len(it.YahVersion)
+		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%-*s  %-8s  %9s  %10s  %9s  %9s  %7s  %12s  %s\n",
-		width, "Задача", "Статус", "Input", "CacheRead", "Output", "Total", "Cache%", "Длительность", "Дата")
+	fmt.Fprintf(&b, "%-*s  %-8s  %-*s  %-*s  %9s  %10s  %9s  %9s  %7s  %12s  %s\n",
+		width, "Задача", "Статус", targetWidth, "Цель", verWidth, "Версия", "Input", "CacheRead", "Output", "Total", "Cache%", "Длительность", "Дата")
 	for _, it := range items {
 		out := it.Usage.OutputTokens + it.Usage.ReasoningTokens
+		targetStr := it.TargetBranch
+		if targetStr == "" {
+			targetStr = "-"
+		}
+		verStr := it.YahVersion
+		if verStr == "" {
+			verStr = "-"
+		}
 		durStr := "-"
 		if it.DurationSec > 0 {
 			durStr = FormatDuration(it.DurationSec)
@@ -183,8 +205,10 @@ func FormatAllSummaries(items []TaskSummary) string {
 		if it.Timestamp > 0 {
 			dateStr = time.Unix(it.Timestamp, 0).Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(&b, "%-*s  %-8s  %9s  %10s  %9s  %9s  %6.1f%%  %12s  %s\n",
+		fmt.Fprintf(&b, "%-*s  %-8s  %-*s  %-*s  %9s  %10s  %9s  %9s  %6.1f%%  %12s  %s\n",
 			width, it.Slug, it.Event,
+			targetWidth, targetStr,
+			verWidth, verStr,
 			FormatTokens(it.Usage.InputTokens),
 			FormatTokens(it.Usage.CacheReadTokens),
 			FormatTokens(out),
