@@ -882,22 +882,32 @@ func SyncWorkspace(ctx context.Context, git core.GitRunner, workspaceRoot string
 			continue
 		}
 		synced[name] = map[string]any{
-			"status":         "ok",
-			"kind":           r.Kind,
-			"is_frontend":    r.IsFrontend,
-			"ui_stack":       r.UIStack,
-			"has_design_doc": r.HasDesignDoc,
-			"languages":      r.Languages,
-			"contracts":      r.Contracts,
-			"profile_files":  r.ProfileFiles,
-			"routine_checks": r.RoutineChecks,
-			"synced_skills":  r.SyncedSkills,
+			"status":            "ok",
+			"kind":              r.Kind,
+			"is_frontend":       r.IsFrontend,
+			"ui_stack":          r.UIStack,
+			"has_design_doc":    r.HasDesignDoc,
+			"languages":         r.Languages,
+			"contracts":         r.Contracts,
+			"profile_files":     r.ProfileFiles,
+			"routine_checks":    r.RoutineChecks,
+			"synced_skills":     r.SyncedSkills,
+			"instruction_files": r.InstructionFiles,
+		}
+	}
+	nestedFindings := AuditWorkspaceInstructions(resolved, cfg, idx)
+	conflictCount := 0
+	for _, f := range nestedFindings {
+		if f.Conflict {
+			conflictCount++
 		}
 	}
 	return map[string]any{
-		"services_doc":        doc,
-		"mount_mode":          cfg.EffectiveMountMode(),
-		"prompt_mode":         cfg.EffectivePromptMode(),
+		"services_doc":          doc,
+		"mount_mode":            cfg.EffectiveMountMode(),
+		"prompt_mode":           cfg.EffectivePromptMode(),
+		"nested_instructions":   nestedFindings,
+		"instruction_conflicts": conflictCount,
 		"sync_service_skills": doSyncSkills,
 		"repos":               synced,
 	}, nil

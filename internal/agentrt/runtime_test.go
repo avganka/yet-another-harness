@@ -200,6 +200,12 @@ func TestOpenCodeCodexClaudeDispatchAndSessionResume(t *testing.T) {
 	if cxStdins[0] != "REVIEW PROMPT" || !strings.Contains(strings.Join(cxArgs[1], " "), "exec resume --json cx-thread-9 -") {
 		t.Fatalf("unexpected codex invocation: args=%v", cxArgs)
 	}
+	for i, args := range cxArgs {
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "-c project_doc_max_bytes=0") {
+			t.Fatalf("codex call %d missing -c project_doc_max_bytes=0: %v", i, args)
+		}
+	}
 
 	// 3. Claude Code CLI adapter check (--permission-mode acceptEdits + --resume).
 	cl := agentrt.NewClaudeRuntime(git)

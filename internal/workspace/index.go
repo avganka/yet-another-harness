@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	indexVersion  = 2
+	indexVersion  = 3
 	indexFileName = "yah-workspace-index.json"
 )
 
@@ -40,8 +40,9 @@ type RepoIndexEntry struct {
 	ProfileFiles  []string `json:"profile_files,omitempty"`
 	RoutineChecks []string `json:"routine_checks,omitempty"`
 	ArchDigest    []string `json:"arch_digest,omitempty"`
-	LocalSkills   []string `json:"local_skills,omitempty"`
-	SyncedSkills  []string `json:"synced_skills,omitempty"`
+	LocalSkills      []string                   `json:"local_skills,omitempty"`
+	SyncedSkills     []string                   `json:"synced_skills,omitempty"`
+	InstructionFiles []NestedInstructionFinding `json:"instruction_files,omitempty"`
 }
 
 // Index is the persisted cache of all repositories in a workspace.
@@ -216,6 +217,7 @@ func inspectRepoIndexEntry(ctx context.Context, git core.GitRunner, workspaceRoo
 	entry.Languages = detectLanguages(info.MainPath)
 	entry.Contracts = detectContractFiles(info.MainPath)
 	entry.LocalSkills = ListCustomSkills(info.MainPath)
+	entry.InstructionFiles = scanInstructionFiles(info.MainPath, "service", info.Name, 3, nil)
 	if entry.Summary == "" {
 		entry.Summary = detectRepoSummary(info.MainPath, sctx.ArchDigest)
 	}

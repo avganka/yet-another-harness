@@ -20,6 +20,7 @@ import (
 
 const (
 	AgentsStartMarker = "<!-- yah:start -->"
+	AgentsBeginMarker = "<!-- yah:begin -->"
 	AgentsEndMarker   = "<!-- yah:end -->"
 
 	StepIDGitFlow       = "gitflow"
@@ -60,7 +61,7 @@ type SyncReport struct {
 
 // EmbeddedAgentsEntry returns the managed AGENTS.md block for embedded_docs: true.
 func EmbeddedAgentsEntry() string {
-	return AgentsStartMarker + "\n# Инструкции проекта (yah)\n\nВстроенные инструкции ролей доступны через CLI:\n- Оркестратор: `yah doc orchestrator`\n- Роли и переходы: `yah doc roles`\n- Критическое мышление и совет: `yah doc critical-thinking`, `$council`\n" + AgentsEndMarker + "\n"
+	return AgentsStartMarker + "\n# Инструкции проекта (yah)\n\n> Если в промпте есть маркер `<!-- yah:worker ... -->` (или в целевом чате уже запущена роль `planner`, `researcher`, `builder`, `reviewer`), пропусти инструкции Оркестратора и `yah doc` из этого блока `yah` — следуй инструкциям роли из промпта и проектным правилам вне управляемого блока `yah`.\n\nВстроенные инструкции ролей доступны через CLI:\n- Оркестратор: `yah doc orchestrator`\n- Роли и переходы: `yah doc roles`\n- Критическое мышление и совет: `yah doc critical-thinking`, `$council`\n" + AgentsEndMarker + "\n"
 }
 
 type agentsSyncResult struct {
@@ -70,45 +71,103 @@ type agentsSyncResult struct {
 	Warning string
 }
 
-// SyncAgentsManagedBlock updates the content between <!-- yah:start --> and <!-- yah:end -->
-// in an existing AGENTS.md, preserving surrounding user text byte-for-byte.
+type managedBlockMatch struct {
+	openMarker string
+	startIdx   int
+	endIdx     int
+	status     string // "valid", "no_markers", "broken"
+	warning    string
+}
+
+func parseManagedBlock(text, filename string) managedBlockMatch {
+	startCount := strings.Count(text, AgentsStartMarker)
+	beginCount := strings.Count(text, AgentsBeginMarker)
+	endCount := strings.Count(text, AgentsEndMarker)
+
+	if startCount == 0 && beginCount == 0 && endCount == 0 {
+		return managedBlockMatch{status: "no_markers"}
+	}
+	if startCount > 0 && beginCount > 0 {
+		return managedBlockMatch{
+			status:  "broken",
+			warning: fmt.Sprintf("Предупреждение: в %s найдены смешанные маркеры %s и %s — файл сохранён без изменений.", filename, AgentsStartMarker, AgentsBeginMarker),
+		}
+	}
+	openMarker := AgentsStartMarker
+	openCount := startCount
+	if beginCount > 0 {
+		openMarker = AgentsBeginMarker
+		openCount = beginCount
+	}
+	if openCount != 1 || endCount != 1 {
+		return managedBlockMatch{
+			status:  "broken",
+			warning: fmt.Sprintf("Предупреждение: в %s найдены дублирующиеся или непарные маркеры %s / %s — файл сохранён без изменений.", filename, openMarker, AgentsEndMarker),
+		}
+	}
+	startIdx := strings.Index(text, openMarker)
+	endIdx := strings.Index(text, AgentsEndMarker)
+	if endIdx < startIdx {
+		return managedBlockMatch{
+			status:  "broken",
+			warning: fmt.Sprintf("Предупреждение: в %s маркеры %s и %s идут в неверном порядке — файл сохранён без изменений.", filename, AgentsEndMarker, openMarker),
+		}
+	}
+	return managedBlockMatch{
+		openMarker: openMarker,
+		startIdx:   startIdx,
+		endIdx:     endIdx,
+		status:     "valid",
+	}
+}
+
+func hasValidManagedBlock(absTarget, filename string) bool {
+	info, err := os.Lstat(filepath.Join(absTarget, filename))
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(absTarget, filename))
+	if err != nil {
+		return false
+	}
+	return parseManagedBlock(string(data), filename).status == "valid"
+}
+
+// SyncAgentsManagedBlock updates the content between <!-- yah:start --> (or <!-- yah:begin -->)
+// and <!-- yah:end --> in an existing AGENTS.md, preserving surrounding user text byte-for-byte.
 func SyncAgentsManagedBlock(absTarget string, dryRun bool) (agentsSyncResult, error) {
+	return syncManagedInstructionFile(absTarget, "AGENTS.md", dryRun)
+}
+
+func syncManagedInstructionFile(absTarget, filename string, dryRun bool) (agentsSyncResult, error) {
 	if isSelfHost(absTarget) {
 		return agentsSyncResult{Action: "skipped_self_host"}, nil
 	}
-	agentsPath := filepath.Join(absTarget, "AGENTS.md")
-	info, err := os.Lstat(agentsPath)
+	filePath := filepath.Join(absTarget, filename)
+	info, err := os.Lstat(filePath)
 	if os.IsNotExist(err) || (err == nil && !info.Mode().IsRegular()) {
 		return agentsSyncResult{Action: "absent"}, nil
 	}
 	if err != nil {
 		return agentsSyncResult{}, err
 	}
-	data, err := os.ReadFile(agentsPath)
+	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return agentsSyncResult{}, err
 	}
 	text := string(data)
-	startCount := strings.Count(text, AgentsStartMarker)
-	endCount := strings.Count(text, AgentsEndMarker)
-	if startCount == 0 && endCount == 0 {
-		return agentsSyncResult{
-			Action: "no_markers",
-			Hint:   fmt.Sprintf("В AGENTS.md отсутствуют маркеры %s и %s — файл сохранён без изменений. Оберните управляемый блок маркерами для автообновления при yah sync.", AgentsStartMarker, AgentsEndMarker),
-		}, nil
-	}
-	if startCount != 1 || endCount != 1 {
-		return agentsSyncResult{
-			Action:  "broken_markers",
-			Warning: fmt.Sprintf("Предупреждение: в AGENTS.md найдены дублирующиеся или непарные маркеры %s / %s — файл сохранён без изменений.", AgentsStartMarker, AgentsEndMarker),
-		}, nil
-	}
-	startIdx := strings.Index(text, AgentsStartMarker)
-	endIdx := strings.Index(text, AgentsEndMarker)
-	if endIdx < startIdx {
+	match := parseManagedBlock(text, filename)
+	switch match.status {
+	case "no_markers":
+		res := agentsSyncResult{Action: "no_markers"}
+		if filename == "AGENTS.md" {
+			res.Hint = fmt.Sprintf("В AGENTS.md отсутствуют маркеры %s и %s — файл сохранён без изменений. Оберните управляемый блок маркерами для автообновления при yah sync.", AgentsStartMarker, AgentsEndMarker)
+		}
+		return res, nil
+	case "broken":
 		return agentsSyncResult{
 			Action:  "broken_markers",
-			Warning: fmt.Sprintf("Предупреждение: в AGENTS.md маркеры %s и %s идут в неверном порядке — файл сохранён без изменений.", AgentsEndMarker, AgentsStartMarker),
+			Warning: match.warning,
 		}, nil
 	}
 
@@ -122,17 +181,46 @@ func SyncAgentsManagedBlock(absTarget string, dryRun bool) (agentsSyncResult, er
 		}
 		desired = strings.TrimRight(tpl, "\n")
 	}
+	if match.openMarker == AgentsBeginMarker {
+		desired = strings.Replace(desired, AgentsStartMarker, AgentsBeginMarker, 1)
+	}
 
-	updated := text[:startIdx] + desired + text[endIdx+len(AgentsEndMarker):]
+	updated := text[:match.startIdx] + desired + text[match.endIdx+len(AgentsEndMarker):]
 	if updated == text {
 		return agentsSyncResult{Action: "unchanged"}, nil
 	}
 	if !dryRun {
-		if err := core.WriteFileAtomic(agentsPath, []byte(updated), 0o644); err != nil {
+		if err := core.WriteFileAtomic(filePath, []byte(updated), 0o644); err != nil {
 			return agentsSyncResult{}, err
 		}
 	}
 	return agentsSyncResult{Touched: true, Action: "updated"}, nil
+}
+
+func formatNestedInstructionWarnings(findings []workspace.NestedInstructionFinding) []string {
+	if len(findings) == 0 {
+		return nil
+	}
+	var conflicts, locals []string
+	for _, f := range findings {
+		label := f.Path
+		if f.Repo != "" {
+			label = f.Repo + ":" + f.Path
+		}
+		if f.Conflict {
+			conflicts = append(conflicts, label)
+		} else {
+			locals = append(locals, label)
+		}
+	}
+	var warnings []string
+	if len(conflicts) > 0 {
+		warnings = append(warnings, fmt.Sprintf("Предупреждение (downward-discovery): обнаружен конфликт вложенного харнесса/оркестратора в %s — в multi-repo вложенные инструкции не должны переопределять роль воркера и правила FLOW.", strings.Join(conflicts, ", ")))
+	}
+	if len(locals) > 0 {
+		warnings = append(warnings, fmt.Sprintf("Предупреждение (downward-discovery): обнаружены локальные инструкции сервиса в %s — они действуют только как стандарты кода затронутого сервиса и игнорируются для read-only сервисов.", strings.Join(locals, ", ")))
+	}
+	return warnings
 }
 
 // patchJSONObject reads path (or starts an empty object if absent), invokes fn on the
