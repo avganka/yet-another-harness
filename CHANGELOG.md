@@ -7,6 +7,12 @@
 
 ### Добавлено
 
+- **Кросс-провайдерная телеметрия выхода/раундов и бенчмарк харнесса `cmd/yahbench` (`internal/core`, `internal/usage`, `internal/agentrt`, `internal/plugins`, `internal/bench`, `cmd/yahbench`):**
+  - В `core.TokenUsage` добавлены `UserTurns`, `ToolTurns`, `VisibleChars` (`omitempty`), аккумулирование в `Add` и методы `TotalOutput()`, `OutputPerTurn()`, `VisibleCharsPerTurn()`; в `internal/core` добавлен хелпер `CountDiffLines` на базе `git diff --numstat` с исключением префиксов (`docs/features/<slug>/`) и бинарных файлов.
+  - Расширены парсеры `internal/usage` и `internal/agentrt/usage_parse.go`: Antigravity (`USER_INPUT` + `ask_question`, `tool_calls`, `VisibleChars` с добором `<truncated N bytes>`), Codex (`task_started` + fallback, `ToolTurns`, `VisibleChars`), Claude Code (`user_turns` без `isMeta`/`tool_result`, `tool_use`, дедуплицированные `VisibleChars`, `output_tokens_details.thinking_tokens` → `ReasoningTokens` с вычитанием из `OutputTokens`), OpenCode (SQL-подзапросы с fallback для старых схем), а также `DiffLines` в `TaskReport`/`TaskSummary` и обновлённые таблицы `yah usage` / `yah usage --all`.
+  - В `internal/plugins/telemetry.go` добавлен best-effort расчёт и запись `diff_lines` (single-repo и multi-repo, без `docs/features/<slug>/`) на событиях `accepted` и `merged`.
+  - Добавлен пакет `internal/bench` и CLI `cmd/yahbench` с подкомандами `check` (Слой 1: S1–S8, `bench_baseline.json`, `--strict`, `--json`), `report` (агрегация `.git/yah-metrics.jsonl` по `yah_version` с медианой и p90) и `eval` (Слой 2: 4 встроенные Go-фикстуры T1–T4, `EvalRunner` поверх `internal/agentrt`, детерминированные code/transcript-грейдеры, `pass@k`/`pass^k`, вердикты `IMPROVED`/`REGRESSION`/`NOISE`).
+
 - **Усиление брифа Оркестратора и `$retro` (`internal/templates`):**
   - В шаблон брифа `yah role planner` в `role-orchestrator.md` добавлен условный раздел `Отвергнутые варианты / тупики (если были):` для переноса проверенных и отброшенных гипотез из обсуждения в `main`.
   - В скилл `$retro` (`.agents/skills/retro/SKILL.md`) добавлен условный 4-й вопрос «Постановка задачи (Prompt post-mortem)» с разбором недостающих вводных/ограничений/критериев готовности и 1–2 конкретными фразами без банальностей при сохранении общего лимита 1–3 улучшений.

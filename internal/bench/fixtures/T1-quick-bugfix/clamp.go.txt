@@ -1,0 +1,12 @@
+package bugfix
+
+// Clamp returns v clamped to [min, max].
+func Clamp(v, minVal, maxVal int) int {
+	if v < minVal {
+		return minVal
+	}
+	if v >= maxVal {
+		return maxVal - 1 // seeded off-by-one bug
+	}
+	return v
+}

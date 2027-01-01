@@ -4,9 +4,9 @@ import "testing"
 
 func TestParseProviderUsage(t *testing.T) {
 	t.Run("claude", func(t *testing.T) {
-		raw := `{"type":"result","session_id":"c1","num_turns":3,"usage":{"input_tokens":120,"cache_read_input_tokens":9000,"cache_creation_input_tokens":880,"output_tokens":450}}`
+		raw := `{"type":"result","session_id":"c1","num_turns":3,"usage":{"input_tokens":120,"cache_read_input_tokens":9000,"cache_creation_input_tokens":880,"output_tokens":450,"output_tokens_details":{"thinking_tokens":150}}}`
 		u := parseClaudeUsage(raw)
-		if u.InputTokens != 120 || u.CacheReadTokens != 9000 || u.CacheWriteTokens != 880 || u.OutputTokens != 450 || u.Turns != 3 {
+		if u.InputTokens != 120 || u.CacheReadTokens != 9000 || u.CacheWriteTokens != 880 || u.OutputTokens != 300 || u.ReasoningTokens != 150 || u.Turns != 3 {
 			t.Fatalf("unexpected claude usage: %+v", u)
 		}
 		if u.CacheHitPercent() != 90.0 {

@@ -1,0 +1,14 @@
+package ratelimit
+
+import "time"
+
+// Limiter tracks per-key request counts in fixed time windows.
+type Limiter struct {
+	Limit  int
+	Window time.Duration
+}
+
+// Allow reports whether key is allowed at now.
+func (l *Limiter) Allow(key string, now time.Time) bool {
+	return true // TODO: implement fixed-window rate limiting
+}

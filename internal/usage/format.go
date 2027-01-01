@@ -77,12 +77,31 @@ func FormatReport(r TaskReport) string {
 	if r.Total.CacheWriteTokens > 0 {
 		fmt.Fprintf(&b, "  cache_write:      %s\n", FormatTokens(r.Total.CacheWriteTokens))
 	}
-	fmt.Fprintf(&b, "  output:           %s\n", FormatTokens(r.Total.OutputTokens))
+	fmt.Fprintf(&b, "  output:           %s", FormatTokens(r.Total.OutputTokens))
+	var outMeta []string
+	if r.Total.Turns > 0 {
+		outMeta = append(outMeta, fmt.Sprintf("Out/t: %s", FormatTokens(r.Total.OutputPerTurn())))
+	}
+	if r.DiffLines > 0 {
+		outMeta = append(outMeta, fmt.Sprintf("Out/Diff: %.1f", float64(r.Total.TotalOutput())/float64(r.DiffLines)))
+	}
+	if len(outMeta) > 0 {
+		fmt.Fprintf(&b, " (%s)", strings.Join(outMeta, ", "))
+	}
+	b.WriteByte('\n')
 	if r.Total.ReasoningTokens > 0 {
 		fmt.Fprintf(&b, "  reasoning:        %s\n", FormatTokens(r.Total.ReasoningTokens))
 	}
 	if r.Total.Turns > 0 {
-		fmt.Fprintf(&b, "  шагов (turns):    %d\n", r.Total.Turns)
+		if r.Total.ToolTurns > 0 || r.Total.UserTurns > 0 || r.Total.VisibleChars > 0 {
+			fmt.Fprintf(&b, "  шагов (turns):    %d (tool: %d, user: %d, visible: %d симв.)\n",
+				r.Total.Turns, r.Total.ToolTurns, r.Total.UserTurns, r.Total.VisibleChars)
+		} else {
+			fmt.Fprintf(&b, "  шагов (turns):    %d\n", r.Total.Turns)
+		}
+	}
+	if r.DiffLines > 0 {
+		fmt.Fprintf(&b, "  diff (строк):     %d\n", r.DiffLines)
 	}
 	if r.DurationSec > 0 {
 		fmt.Fprintf(&b, "  длительность:     %s\n", FormatDuration(r.DurationSec))
@@ -134,31 +153,59 @@ func writeUsageTable(b *strings.Builder, keys []string, m map[string]core.TokenU
 		}
 	}
 	if hasCacheWrite {
-		fmt.Fprintf(b, "  %-*s  %9s  %10s  %10s  %9s  %9s  %7s\n", width, "Имя", "Input", "CacheRead", "CacheWrite", "Output", "Total", "Cache%")
+		fmt.Fprintf(b, "  %-*s  %9s  %10s  %10s  %9s  %7s  %5s  %7s  %9s  %7s\n",
+			width, "Имя", "Input", "CacheRead", "CacheWrite", "Output", "Out/t", "Turns", "Vis", "Total", "Cache%")
 		for _, k := range keys {
 			u := m[k]
-			out := u.OutputTokens + u.ReasoningTokens
-			fmt.Fprintf(b, "  %-*s  %9s  %10s  %10s  %9s  %9s  %6.1f%%\n",
+			out := u.TotalOutput()
+			outPerTurn := "-"
+			turnsStr := "-"
+			if u.Turns > 0 {
+				outPerTurn = FormatTokens(u.OutputPerTurn())
+				turnsStr = fmt.Sprintf("%d", u.Turns)
+			}
+			visStr := "-"
+			if u.VisibleChars > 0 {
+				visStr = FormatTokens(u.VisibleChars)
+			}
+			fmt.Fprintf(b, "  %-*s  %9s  %10s  %10s  %9s  %7s  %5s  %7s  %9s  %6.1f%%\n",
 				width, k,
 				FormatTokens(u.InputTokens),
 				FormatTokens(u.CacheReadTokens),
 				FormatTokens(u.CacheWriteTokens),
 				FormatTokens(out),
+				outPerTurn,
+				turnsStr,
+				visStr,
 				FormatTokens(u.TotalTokens()),
 				u.CacheHitPercent(),
 			)
 		}
 		return
 	}
-	fmt.Fprintf(b, "  %-*s  %9s  %10s  %9s  %9s  %7s\n", width, "Имя", "Input", "CacheRead", "Output", "Total", "Cache%")
+	fmt.Fprintf(b, "  %-*s  %9s  %10s  %9s  %7s  %5s  %7s  %9s  %7s\n",
+		width, "Имя", "Input", "CacheRead", "Output", "Out/t", "Turns", "Vis", "Total", "Cache%")
 	for _, k := range keys {
 		u := m[k]
-		out := u.OutputTokens + u.ReasoningTokens
-		fmt.Fprintf(b, "  %-*s  %9s  %10s  %9s  %9s  %6.1f%%\n",
+		out := u.TotalOutput()
+		outPerTurn := "-"
+		turnsStr := "-"
+		if u.Turns > 0 {
+			outPerTurn = FormatTokens(u.OutputPerTurn())
+			turnsStr = fmt.Sprintf("%d", u.Turns)
+		}
+		visStr := "-"
+		if u.VisibleChars > 0 {
+			visStr = FormatTokens(u.VisibleChars)
+		}
+		fmt.Fprintf(b, "  %-*s  %9s  %10s  %9s  %7s  %5s  %7s  %9s  %6.1f%%\n",
 			width, k,
 			FormatTokens(u.InputTokens),
 			FormatTokens(u.CacheReadTokens),
 			FormatTokens(out),
+			outPerTurn,
+			turnsStr,
+			visStr,
 			FormatTokens(u.TotalTokens()),
 			u.CacheHitPercent(),
 		)
@@ -173,6 +220,8 @@ func FormatAllSummaries(items []TaskSummary) string {
 	width := 12
 	targetWidth := 6
 	verWidth := 6
+	hasVis := false
+	hasDiff := false
 	for _, it := range items {
 		if len(it.Slug) > width {
 			width = len(it.Slug)
@@ -183,12 +232,26 @@ func FormatAllSummaries(items []TaskSummary) string {
 		if len(it.YahVersion) > verWidth {
 			verWidth = len(it.YahVersion)
 		}
+		if it.Usage.VisibleChars > 0 {
+			hasVis = true
+		}
+		if it.DiffLines > 0 {
+			hasDiff = true
+		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%-*s  %-8s  %-*s  %-*s  %9s  %10s  %9s  %9s  %7s  %12s  %s\n",
-		width, "Задача", "Статус", targetWidth, "Цель", verWidth, "Версия", "Input", "CacheRead", "Output", "Total", "Cache%", "Длительность", "Дата")
+	fmt.Fprintf(&b, "%-*s  %-8s  %-*s  %-*s  %9s  %10s  %9s  %5s  %7s",
+		width, "Задача", "Статус", targetWidth, "Цель", verWidth, "Версия", "Input", "CacheRead", "Output", "Turns", "Out/t")
+	if hasVis {
+		fmt.Fprintf(&b, "  %7s", "Vis")
+	}
+	if hasDiff {
+		fmt.Fprintf(&b, "  %7s", "Out/L")
+	}
+	fmt.Fprintf(&b, "  %9s  %7s  %12s  %s\n", "Total", "Cache%", "Длительность", "Дата")
+
 	for _, it := range items {
-		out := it.Usage.OutputTokens + it.Usage.ReasoningTokens
+		out := it.Usage.TotalOutput()
 		targetStr := it.TargetBranch
 		if targetStr == "" {
 			targetStr = "-"
@@ -196,6 +259,12 @@ func FormatAllSummaries(items []TaskSummary) string {
 		verStr := it.YahVersion
 		if verStr == "" {
 			verStr = "-"
+		}
+		turnsStr := "-"
+		outPerTurn := "-"
+		if it.Usage.Turns > 0 {
+			turnsStr = fmt.Sprintf("%d", it.Usage.Turns)
+			outPerTurn = FormatTokens(it.Usage.OutputPerTurn())
 		}
 		durStr := "-"
 		if it.DurationSec > 0 {
@@ -205,13 +274,31 @@ func FormatAllSummaries(items []TaskSummary) string {
 		if it.Timestamp > 0 {
 			dateStr = time.Unix(it.Timestamp, 0).Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(&b, "%-*s  %-8s  %-*s  %-*s  %9s  %10s  %9s  %9s  %6.1f%%  %12s  %s\n",
+		fmt.Fprintf(&b, "%-*s  %-8s  %-*s  %-*s  %9s  %10s  %9s  %5s  %7s",
 			width, it.Slug, it.Event,
 			targetWidth, targetStr,
 			verWidth, verStr,
 			FormatTokens(it.Usage.InputTokens),
 			FormatTokens(it.Usage.CacheReadTokens),
 			FormatTokens(out),
+			turnsStr,
+			outPerTurn,
+		)
+		if hasVis {
+			visStr := "-"
+			if it.Usage.VisibleChars > 0 {
+				visStr = FormatTokens(it.Usage.VisibleChars)
+			}
+			fmt.Fprintf(&b, "  %7s", visStr)
+		}
+		if hasDiff {
+			outL := "-"
+			if it.DiffLines > 0 {
+				outL = fmt.Sprintf("%.1f", float64(out)/float64(it.DiffLines))
+			}
+			fmt.Fprintf(&b, "  %7s", outL)
+		}
+		fmt.Fprintf(&b, "  %9s  %6.1f%%  %12s  %s\n",
 			FormatTokens(it.Usage.TotalTokens),
 			it.Usage.CacheHitPct,
 			durStr,

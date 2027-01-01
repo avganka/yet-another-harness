@@ -35,6 +35,7 @@ type TaskReport struct {
 	DurationSec  int64                      `json:"duration_sec,omitempty"`
 	YahVersion   string                     `json:"yah_version,omitempty"`
 	TargetBranch string                     `json:"target_branch,omitempty"`
+	DiffLines    int                        `json:"diff_lines,omitempty"`
 	Total        core.TokenUsage            `json:"total"`
 	CacheHit     float64                    `json:"cache_hit_pct"`
 	ByRole       map[string]core.TokenUsage `json:"by_role,omitempty"`
@@ -61,6 +62,7 @@ type TaskSummary struct {
 	DurationSec  int64           `json:"duration_sec,omitempty"`
 	YahVersion   string          `json:"yah_version,omitempty"`
 	TargetBranch string          `json:"target_branch,omitempty"`
+	DiffLines    int             `json:"diff_lines,omitempty"`
 	Fixes        int             `json:"fixes"`
 	Fallbacks    int             `json:"fallbacks"`
 	Usage        MetricsSnapshot `json:"usage"`
@@ -233,6 +235,8 @@ func Collect(ctx context.Context, git core.GitRunner, root string, opts Options)
 		}
 	}
 
+	report.DiffLines = computeLiveDiffLines(ctx, git, slug, wtRoot, root)
+
 	return report, nil
 }
 
@@ -268,6 +272,7 @@ func LoadMetricsSummaries(ctx context.Context, git core.GitRunner, root string) 
 				DurationSec  int64            `json:"duration_sec"`
 				YahVersion   string           `json:"yah_version"`
 				TargetBranch string           `json:"target_branch"`
+				DiffLines    int              `json:"diff_lines"`
 				Fixes        int              `json:"fixes"`
 				Fallbacks    int              `json:"fallbacks"`
 				Usage        *MetricsSnapshot `json:"usage"`
@@ -282,6 +287,7 @@ func LoadMetricsSummaries(ctx context.Context, git core.GitRunner, root string) 
 						DurationSec:  row.DurationSec,
 						YahVersion:   row.YahVersion,
 						TargetBranch: row.TargetBranch,
+						DiffLines:    row.DiffLines,
 						Fixes:        row.Fixes,
 						Fallbacks:    row.Fallbacks,
 						Usage:        *row.Usage,
@@ -324,6 +330,7 @@ func loadMetricsHistoryForSlug(ctx context.Context, git core.GitRunner, root, sl
 				DurationSec:  s.DurationSec,
 				YahVersion:   s.YahVersion,
 				TargetBranch: s.TargetBranch,
+				DiffLines:    s.DiffLines,
 				Total:        total,
 				CacheHit:     total.CacheHitPercent(),
 				ByRole:       s.Usage.ByRole,
@@ -539,6 +546,87 @@ func loadLiveFlowMeta(ctx context.Context, git core.GitRunner, slug, wtRoot, roo
 		}
 	}
 	return 0, ""
+}
+
+var reAnalysisBaseSHA = regexp.MustCompile(`(?m)^-\s*Базовый SHA всей фичи\s*[—:-]\s*` + "`?" + `([0-9a-fA-F]{7,64})` + "`?")
+
+func computeLiveDiffLines(ctx context.Context, git core.GitRunner, slug, wtRoot, root string) int {
+	exclude := "docs/features/" + slug + "/"
+	store := core.NewFileStateStore(git)
+	var state *core.FlowState
+	for _, dir := range []string{wtRoot, root} {
+		if dir == "" {
+			continue
+		}
+		if stPath, err := store.StatePath(ctx, dir, slug); err == nil {
+			if st, err := store.Load(stPath); err == nil {
+				state = &st
+				break
+			}
+		}
+	}
+
+	if state != nil && len(state.Repos) > 0 && wtRoot != "" {
+		total := 0
+		for repoName, rs := range state.Repos {
+			if strings.TrimSpace(rs.Base) == "" {
+				continue
+			}
+			repoDir := wtRoot
+			if repoName != "" && repoName != "workspace" {
+				cand := filepath.Join(wtRoot, repoName)
+				if info, err := os.Stat(cand); err == nil && info.IsDir() {
+					repoDir = cand
+				}
+			}
+			endSHA := strings.TrimSpace(state.ReposEnd[repoName])
+			if endSHA == "" {
+				endSHA = "HEAD"
+			}
+			if n, err := core.CountDiffLines(ctx, git, repoDir, rs.Base, endSHA, exclude); err == nil {
+				total += n
+			}
+		}
+		return total
+	}
+
+	repoDir := wtRoot
+	if repoDir == "" {
+		repoDir = root
+	}
+	if repoDir == "" {
+		return 0
+	}
+	baseSHA := ""
+	endSHA := "HEAD"
+	if state != nil {
+		baseSHA = strings.TrimSpace(state.ReviewBase)
+		if strings.TrimSpace(state.End) != "" {
+			endSHA = strings.TrimSpace(state.End)
+		}
+	}
+	if baseSHA == "" {
+		for _, dir := range []string{wtRoot, root} {
+			if dir == "" {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "docs", "features", slug, "analysis.md"))
+			if err == nil {
+				if m := reAnalysisBaseSHA.FindSubmatch(data); len(m) == 2 {
+					baseSHA = string(m[1])
+					break
+				}
+			}
+		}
+	}
+	if baseSHA == "" {
+		return 0
+	}
+	n, err := core.CountDiffLines(ctx, git, repoDir, baseSHA, endSHA, exclude)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 func resolveAbsGitDir(ctx context.Context, git core.GitRunner, root string) (string, error) {

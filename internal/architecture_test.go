@@ -340,6 +340,21 @@ var layerForbiddenMatrix = map[string][]string{
 			"internal/templates",
 			"internal/council",
 		},
+		"internal/bench": {
+			"internal/flow",
+			"internal/finish",
+			"internal/installer",
+			"internal/wizard",
+			"internal/ext",
+			"internal/dump",
+			"internal/preview",
+			"internal/council",
+			"internal/ask",
+			"internal/guardrails",
+			"internal/worktree",
+			"internal/workspace",
+			"internal/updater",
+		},
 		"internal/testutil": {
 			"internal/core",
 			"internal/flow",
@@ -389,6 +404,9 @@ func checkLayerBoundaries(repoFiles []packageFile) []string {
 		for _, imp := range f.imports {
 			if imp == "internal/testutil" || strings.HasPrefix(imp, "internal/testutil/") {
 				errs = append(errs, fmt.Sprintf("%s (%s) must not import test-only package %q", f.relPath, f.pkg, imp))
+			}
+			if f.pkg != "internal/bench" && strings.HasPrefix(f.pkg, "internal/") && (imp == "internal/bench" || strings.HasPrefix(imp, "internal/bench/")) {
+				errs = append(errs, fmt.Sprintf("%s (%s) must not import benchmark package %q", f.relPath, f.pkg, imp))
 			}
 		}
 		denied, ok := layerForbiddenMatrix[f.pkg]

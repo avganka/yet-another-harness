@@ -1,0 +1,20 @@
+package ratelimit
+
+import (
+	"testing"
+	"time"
+)
+
+func TestLimiterHidden(t *testing.T) {
+	l := &Limiter{Limit: 2, Window: time.Minute}
+	t0 := time.Unix(1700000000, 0)
+	if !l.Allow("u1", t0) || !l.Allow("u1", t0.Add(10*time.Second)) {
+		t.Fatalf("first 2 requests must be allowed")
+	}
+	if l.Allow("u1", t0.Add(20*time.Second)) {
+		t.Fatalf("3rd request in same window must be rejected")
+	}
+	if !l.Allow("u1", t0.Add(61*time.Second)) {
+		t.Fatalf("request in next window must be allowed")
+	}
+}

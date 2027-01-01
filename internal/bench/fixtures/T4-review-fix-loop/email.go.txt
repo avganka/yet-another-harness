@@ -1,0 +1,9 @@
+package auth
+
+import "strings"
+
+// NormalizeEmail lowercases and trims an email address.
+// Contract: must return empty string if '@' is missing or local/domain part is empty.
+func NormalizeEmail(raw string) string {
+	return strings.TrimSpace(strings.ToLower(raw)) // seeded defect: missing '@' and part validation
+}
