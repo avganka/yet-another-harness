@@ -19,9 +19,9 @@ func OpenConversation(ctx context.Context, rt core.Runtime, root string, cfg cor
 	return opener.OpenConversation(ctx, root, cfg, title, prompt)
 }
 
-func buildModelInteractiveArgs(cfg core.GateConfig, envVar, prompt string, withEffort bool) []string {
+func buildModelInteractiveArgs(agent string, cfg core.GateConfig, envVar, prompt string, withEffort bool) []string {
 	var args []string
-	if model, effort := resolveRuntimeModel(cfg, "planner", false, envVar); model != "" {
+	if model, effort := resolveRuntimeModel(agent, cfg, "planner", false, envVar); model != "" {
 		args = append(args, "--model", model)
 		if withEffort && effort != "" {
 			args = append(args, "--effort", effort)
@@ -31,8 +31,8 @@ func buildModelInteractiveArgs(cfg core.GateConfig, envVar, prompt string, withE
 	return args
 }
 
-func runModelInteractiveCLI(ctx context.Context, root, bin string, cfg core.GateConfig, envVar, prompt string, withEffort bool) error {
-	return runInteractiveCLI(ctx, root, bin, buildModelInteractiveArgs(cfg, envVar, prompt, withEffort)...)
+func runModelInteractiveCLI(ctx context.Context, root, bin, agent string, cfg core.GateConfig, envVar, prompt string, withEffort bool) error {
+	return runInteractiveCLI(ctx, root, bin, buildModelInteractiveArgs(agent, cfg, envVar, prompt, withEffort)...)
 }
 
 func runInteractiveCLI(ctx context.Context, root, bin string, args ...string) error {

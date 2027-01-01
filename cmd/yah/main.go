@@ -174,15 +174,22 @@ func hasHelpFlag(args []string) bool {
 
 // buildHarnessContext is the Composition Root wiring Git, Orca, Runtime, RepoScope, Config, StateStore, and all DI plugins.
 func buildHarnessContext(ctx context.Context, root, runtimeFlag string) (*core.Context, error) {
+	return buildHarnessContextWithOptions(ctx, root, runtimeFlag, true)
+}
+
+func buildHarnessContextWithOptions(ctx context.Context, root, runtimeFlag string, needRuntime bool) (*core.Context, error) {
 	git := core.NewExecGitRunner()
 	orca := core.NewExecOrcaClient()
 	cfg, err := core.LoadGateConfig(root)
 	if err != nil {
 		return nil, err
 	}
-	rt, err := agentrt.Resolve(ctx, git, orca, root, runtimeFlag, cfg.Runtime)
-	if err != nil {
-		return nil, err
+	var rt core.Runtime
+	if needRuntime {
+		rt, err = agentrt.Resolve(ctx, git, orca, root, runtimeFlag, cfg.Runtime)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var scope core.RepoScope
 	if workspace.IsWorkspace(root) {
@@ -452,7 +459,7 @@ func cmdFlow(ctx context.Context, args []string) error {
 			arg = positional[2]
 		}
 	} else {
-		return errors.New("Использование: yah flow [<slug>] <action> [arg] [--reorient] [--auto] [--until ...] [--max-wall-time ...] [--step-timeout ...] [--max-steps ...] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--runtime ...]")
+		return errors.New("Использование: yah flow [<slug>] <action> [arg] [--reorient] [--auto] [--until ...] [--max-wall-time ...] [--step-timeout ...] [--max-steps ...] [--draft] [--fresh|--reuse] [--reason ...] [--clear] [--cleanup] [--runtime ...]")
 	}
 	if reorientFlag && action != "status" {
 		return errors.New("Флаг --reorient поддерживается только для action=status.")
@@ -464,12 +471,8 @@ func cmdFlow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	hctx, err := buildHarnessContext(ctx, root, runtimeFlag)
-	if err != nil {
-		return err
-	}
 	if reorientFlag && slug == "" {
-		resolved, err := flow.ResolveActiveSlug(ctx, hctx.Git, root)
+		resolved, err := flow.ResolveActiveSlug(ctx, core.NewExecGitRunner(), root)
 		if err != nil {
 			return err
 		}
@@ -477,6 +480,10 @@ func cmdFlow(ctx context.Context, args []string) error {
 			return nil
 		}
 		slug = resolved
+	}
+	hctx, err := buildHarnessContextWithOptions(ctx, root, runtimeFlag, !reorientFlag)
+	if err != nil {
+		return err
 	}
 	return flow.Run(ctx, hctx, flow.Options{
 		Slug:        slug,
@@ -1834,7 +1841,7 @@ func cmdInstall(ctx context.Context, args []string) error {
 
 Устанавливает и настраивает харнесс в проекте.
 В интерактивном терминале запускает компактный мастер настройки (в т.ч. с --no-commit / --workspace);
-с -y/--yes, --dry-run, --with-hooks или вне TTY работает неинтерактивно.
+с -y/--yes, --dry-run, --with-hooks, --with-claude-hook или вне TTY работает неинтерактивно.
 
 Флаги:
   -y, --yes                         Не запрашивать интерактивный ввод (для скриптов и агентов)

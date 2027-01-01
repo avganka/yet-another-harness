@@ -207,3 +207,13 @@ func TestLoadGateConfigIgnoresLegacyEmbeddedDocs(t *testing.T) {
 		}
 	})
 }
+
+func TestQueryConfigRuntimeModelsUnknownFieldWithoutRole(t *testing.T) {
+	cfg := DefaultGateConfig()
+	if _, _, err := QueryConfig(cfg, "runtime_models.missing.unknown_field"); err == nil {
+		t.Fatal("expected unknown key error for invalid runtime_models field even when role is absent")
+	}
+	if v, ok, err := QueryConfig(cfg, "runtime_models.missing.model"); err != nil || ok || v != nil {
+		t.Fatalf("expected (nil, false, nil) for missing role valid field, got (%v, %v, %v)", v, ok, err)
+	}
+}

@@ -57,6 +57,21 @@ type BaseLayerResult struct {
 	ManagedWarnings  []string
 }
 
+// ValidateBaseLayer checks that base templates can be planned safely within target
+// without modifying any files on disk.
+func ValidateBaseLayer(target string, workspaceMode bool) error {
+	absTarget, err := resolveTargetDir(target)
+	if err != nil {
+		return err
+	}
+	if isSelfHost(absTarget) {
+		return nil
+	}
+	wsMode := workspaceMode || workspace.IsWorkspace(absTarget)
+	_, err = planTemplates(absTarget, wsMode)
+	return err
+}
+
 // ApplyBaseLayer applies templates (or embedded AGENTS.md), updates the managed AGENTS.md block,
 // initializes/syncs multi-repo workspace files, and installs/updates git hooks when requested.
 func ApplyBaseLayer(ctx context.Context, git core.GitRunner, opts BaseLayerOptions) (BaseLayerResult, error) {
@@ -347,10 +362,10 @@ func SyncWithReport(ctx context.Context, git core.GitRunner, opts SyncOptions) (
 		rep.Warnings = append(rep.Warnings, `Предупреждение: режим "embedded_docs": true удалён — используются стандартные локальные шаблоны (docs/agent-workflow/, .agents/skills/) и управляемый блок AGENTS.md. Ключ "embedded_docs" в конфиге игнорируется; удалите его вручную при необходимости.`)
 	}
 	if !isSelfHost(absTarget) {
-		if cbStatus, cbErr := InspectClaudeBridge(absTarget); cbErr == nil && cbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(absTarget, "CLAUDE.md") {
+		if cbStatus, cbErr := InspectClaudeBridge(absTarget); cbErr == nil && cbStatus == ClaudeBridgeShadowing && !HasValidManagedBlock(absTarget, "CLAUDE.md") {
 			rep.Warnings = append(rep.Warnings, "Предупреждение: CLAUDE.md в корне проекта не содержит @AGENTS.md и затеняет инструкции YAH для Claude Code — добавь @AGENTS.md или подключи мост через `yah install`.")
 		}
-		if gbStatus, gbErr := InspectGeminiBridge(absTarget); gbErr == nil && gbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(absTarget, "GEMINI.md") {
+		if gbStatus, gbErr := InspectGeminiBridge(absTarget); gbErr == nil && gbStatus == ClaudeBridgeShadowing && !HasValidManagedBlock(absTarget, "GEMINI.md") {
 			rep.Warnings = append(rep.Warnings, "Предупреждение: GEMINI.md в корне проекта не содержит @AGENTS.md и затеняет инструкции YAH для Gemini — добавь @AGENTS.md или оберни управляемый блок маркерами <!-- yah:start --> / <!-- yah:end -->.")
 		}
 	}
@@ -394,11 +409,13 @@ func SyncWithReport(ctx context.Context, git core.GitRunner, opts SyncOptions) (
 		commitManagedFiles(ctx, git, absTarget, opts.NoCommit, "chore(harness): sync config and AGENTS.md", stdout, stderr, rootTouched)
 	}
 
-	hits, err := AuditLegacyCLI(absTarget)
-	if err != nil {
-		return SyncReport{}, err
+	if !isSelfHost(absTarget) {
+		hits, err := AuditLegacyCLI(absTarget)
+		if err != nil {
+			return SyncReport{}, err
+		}
+		rep.LegacyCLI = hits
 	}
-	rep.LegacyCLI = hits
 
 	return rep, nil
 }
@@ -770,10 +787,10 @@ func PrintOptionalHints(ctx context.Context, git core.GitRunner, target string, 
 			hints = append(hints, fmt.Sprintf("Найдены локальные файлы (%s), но отсутствует .worktreeinclude — создай его через `yah install` (пункт 2 → .worktreeinclude), чтобы они копировались в worktree.", strings.Join(wtHints, ", ")))
 		}
 	}
-	if cbStatus, err := InspectClaudeBridge(target); err == nil && cbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(target, "CLAUDE.md") {
+	if cbStatus, err := InspectClaudeBridge(target); err == nil && cbStatus == ClaudeBridgeShadowing && !HasValidManagedBlock(target, "CLAUDE.md") {
 		hints = append(hints, "CLAUDE.md не содержит @AGENTS.md и затеняет AGENTS.md для Claude Code — добавь @AGENTS.md или подключи мост через `yah install` (пункт 2 → Мост CLAUDE.md → @AGENTS.md).")
 	}
-	if gbStatus, err := InspectGeminiBridge(target); err == nil && gbStatus == ClaudeBridgeShadowing && !hasValidManagedBlock(target, "GEMINI.md") {
+	if gbStatus, err := InspectGeminiBridge(target); err == nil && gbStatus == ClaudeBridgeShadowing && !HasValidManagedBlock(target, "GEMINI.md") {
 		hints = append(hints, "GEMINI.md не содержит @AGENTS.md и затеняет AGENTS.md для Gemini — добавь @AGENTS.md или оберни управляемый блок маркерами <!-- yah:start --> / <!-- yah:end -->.")
 	}
 	if hasClaudeProjectMarkers(target) {

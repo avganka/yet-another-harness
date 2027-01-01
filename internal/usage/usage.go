@@ -115,8 +115,12 @@ func (r TaskReport) ToMetricsSnapshot() MetricsSnapshot {
 
 // RecordDispatchUsage appends one headless CLI dispatch usage record into <git-dir>/yah-<slug>-usage.jsonl.
 func RecordDispatchUsage(ctx context.Context, git core.GitRunner, root string, rec DispatchUsageRecord) error {
-	if rec.Usage.IsZero() || strings.TrimSpace(rec.Slug) == "" {
+	slug := strings.TrimSpace(rec.Slug)
+	if rec.Usage.IsZero() || slug == "" {
 		return nil
+	}
+	if !core.ValidSlug(slug) {
+		return fmt.Errorf("некорректный slug %q", rec.Slug)
 	}
 	if git == nil {
 		git = core.NewExecGitRunner()
@@ -127,7 +131,7 @@ func RecordDispatchUsage(ctx context.Context, git core.GitRunner, root string, r
 	}
 	entry := dispatchUsageEntry{
 		TS:        time.Now().Unix(),
-		Slug:      rec.Slug,
+		Slug:      slug,
 		Role:      normalizeRole(rec.Role),
 		Provider:  strings.ToLower(strings.TrimSpace(rec.Provider)),
 		SessionID: strings.TrimSpace(rec.SessionID),
@@ -138,7 +142,7 @@ func RecordDispatchUsage(ctx context.Context, git core.GitRunner, root string, r
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(gitDir, fmt.Sprintf("yah-%s-usage.jsonl", rec.Slug))
+	path := filepath.Join(gitDir, fmt.Sprintf("yah-%s-usage.jsonl", slug))
 	fh, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
@@ -157,6 +161,9 @@ func Collect(ctx context.Context, git core.GitRunner, root string, opts Options)
 		git = core.NewExecGitRunner()
 	}
 	slug := strings.TrimSpace(opts.Slug)
+	if slug != "" && !core.ValidSlug(slug) {
+		return TaskReport{}, fmt.Errorf("некорректный slug %q", opts.Slug)
+	}
 	explicitWorktree := strings.TrimSpace(opts.Worktree) != ""
 	wtRoot, mainRoot := resolveWorktreeForSlug(ctx, git, root, slug, opts.Worktree)
 
@@ -165,6 +172,9 @@ func Collect(ctx context.Context, git core.GitRunner, root string, opts Options)
 	}
 	if slug == "" {
 		return TaskReport{}, errors.New("укажи slug задачи: yah usage <slug> (или yah usage --all)")
+	}
+	if !core.ValidSlug(slug) {
+		return TaskReport{}, fmt.Errorf("некорректный slug %q", slug)
 	}
 
 	// If the feature worktree no longer exists (e.g. after `finish cleanup`), prefer the
@@ -448,7 +458,8 @@ func deduplicateSessions(in []SessionUsage) []SessionUsage {
 			// while preserving a known role/model from either source.
 			winner := prev
 			loser := s
-			if s.Usage.TotalTokens() > prev.Usage.TotalTokens() {
+			if s.Usage.TotalTokens() > prev.Usage.TotalTokens() ||
+				(s.Usage.TotalTokens() == prev.Usage.TotalTokens() && s.Source == "local_log" && prev.Source != "local_log") {
 				winner = s
 				loser = prev
 			}
@@ -457,6 +468,18 @@ func deduplicateSessions(in []SessionUsage) []SessionUsage {
 			}
 			if winner.Model == "" && loser.Model != "" {
 				winner.Model = loser.Model
+			}
+			if winner.Usage.Turns == 0 && loser.Usage.Turns > 0 {
+				winner.Usage.Turns = loser.Usage.Turns
+			}
+			if winner.Usage.UserTurns == 0 && loser.Usage.UserTurns > 0 {
+				winner.Usage.UserTurns = loser.Usage.UserTurns
+			}
+			if winner.Usage.ToolTurns == 0 && loser.Usage.ToolTurns > 0 {
+				winner.Usage.ToolTurns = loser.Usage.ToolTurns
+			}
+			if winner.Usage.VisibleChars == 0 && loser.Usage.VisibleChars > 0 {
+				winner.Usage.VisibleChars = loser.Usage.VisibleChars
 			}
 			best[k] = winner
 		} else {

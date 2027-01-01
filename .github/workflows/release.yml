@@ -108,7 +108,7 @@ jobs:
               BEGIN { in_sec = 0 }
               /^## \[/ {
                 if (in_sec) exit
-                if ($0 ~ "^## \\[" ver "\\]" || $0 ~ "^## \\[" tag "\\]") {
+                if (index($0, "## [" ver "]") == 1 || index($0, "## [" tag "]") == 1) {
                   in_sec = 1
                   next
                 }

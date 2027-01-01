@@ -69,7 +69,7 @@ func scanInstructionFiles(root, scope, repo string, maxDepth int, extraSkip map[
 		name := d.Name()
 
 		if d.IsDir() {
-			if strings.HasPrefix(name, ".") || auditSkipDirs[name] || extraSkip[name] || depth > maxDepth {
+			if strings.HasPrefix(name, ".") || auditSkipDirs[name] || extraSkip[name] || depth >= maxDepth {
 				return filepath.SkipDir
 			}
 			return nil

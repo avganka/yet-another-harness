@@ -338,6 +338,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		wg.Add(1)
 		go func(idx int, m Member) {
 			defer wg.Done()
+			normErr := normalizeAndValidateMember(&m)
 			mStart := time.Now()
 			prompt := BuildBlindPrompt(dir, m.Lens, brief)
 
@@ -346,6 +347,15 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 					Member:     m,
 					Status:     StatusManual,
 					Prompt:     core.Redact(prompt),
+					DurationMs: time.Since(mStart).Milliseconds(),
+				}
+				return
+			}
+			if normErr != nil {
+				results[idx] = MemberResult{
+					Member:     m,
+					Status:     StatusError,
+					Error:      core.Redact(normErr.Error()),
 					DurationMs: time.Since(mStart).Milliseconds(),
 				}
 				return

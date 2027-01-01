@@ -484,3 +484,40 @@ func NewForward(x int) int {
 		t.Fatalf("expected strict 0 mode to flag ExistingForward, got %+v", res)
 	}
 }
+
+func TestScanGoFilesAllowsSelectorTypeConversion(t *testing.T) {
+	src := `package sample
+
+import "time"
+
+func toDur(x int64) time.Duration {
+	return time.Duration(x)
+}
+
+func wrapCall(x int64) time.Duration {
+	return time.Unix(x, 0).Sub(time.Unix(0, 0))
+}
+
+func forwardOther(x int) int {
+	return other.Do(x)
+}
+`
+	findings, err := slop.ScanGoFiles(map[string][]byte{"sample.go": []byte(src)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		if f.Symbol == "toDur" && f.Category == "forwarding-functions" {
+			t.Fatalf("did not expect selector type conversion toDur to be flagged: %+v", f)
+		}
+	}
+	foundForward := false
+	for _, f := range findings {
+		if f.Symbol == "forwardOther" && f.Category == "forwarding-functions" {
+			foundForward = true
+		}
+	}
+	if !foundForward {
+		t.Fatalf("expected forwardOther to be flagged as forwarding-functions, got %+v", findings)
+	}
+}

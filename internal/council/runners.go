@@ -121,8 +121,23 @@ func cutUTF8Suffix(s string, maxBytes int) string {
 	return s[start:]
 }
 
+func normalizeAndValidateMember(m *Member) error {
+	m.Agent = core.NormalizeAgentID(m.Agent)
+	m.Model, m.Effort = core.NormalizeModelEffort(m.Agent, m.Model, m.Effort)
+	if m.Model != "" && !core.ValidFlagValue(m.Model) {
+		return fmt.Errorf("некорректная модель %q", m.Model)
+	}
+	if m.Effort != "" && !core.ValidFlagValue(m.Effort) {
+		return fmt.Errorf("некорректный effort %q", m.Effort)
+	}
+	return nil
+}
+
 func runMemberCLI(ctx context.Context, dir string, m Member, prompt string, execFn ExecFunc, lookPath LookPathFunc) (string, error) {
-	agent := core.NormalizeAgentID(m.Agent)
+	if err := normalizeAndValidateMember(&m); err != nil {
+		return "", err
+	}
+	agent := m.Agent
 	bin := resolveCLIBinary(agent)
 	if lookPath != nil {
 		if _, err := lookPath(bin); err != nil {

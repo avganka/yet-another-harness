@@ -421,7 +421,7 @@ func loadTemplateFiles(templatesDir string) (map[string][]byte, func(string) (st
 				return string(data), true
 			}
 		}
-		return templates.ReadDoc(rel)
+		return "", false
 	}
 	return files, readDoc, nil
 }

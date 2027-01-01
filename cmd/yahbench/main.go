@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,6 +65,19 @@ Usage:
 `)
 }
 
+func parseSubcommandFlags(fs *flag.FlagSet, args []string) (bool, error) {
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(os.Stdout)
+			fs.Usage()
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
 func cmdCheck(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	templatesDir := fs.String("templates-dir", "", "override templates directory")
@@ -71,8 +85,10 @@ func cmdCheck(ctx context.Context, args []string) (int, error) {
 	metricsPath := fs.String("metrics", "", "optional yah-metrics.jsonl path for S8 check")
 	strict := fs.Bool("strict", false, "treat warnings as errors")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
+	if help, err := parseSubcommandFlags(fs, args); err != nil {
 		return 2, err
+	} else if help {
+		return 0, nil
 	}
 
 	res, err := bench.Check(ctx, bench.CheckOptions{
@@ -106,7 +122,7 @@ func cmdReport(ctx context.Context, args []string) error {
 	target := fs.String("target", "", "filter by target_branch")
 	versions := fs.String("version", "", "comma-separated yah_version filter")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
+	if help, err := parseSubcommandFlags(fs, args); err != nil || help {
 		return err
 	}
 
@@ -155,7 +171,7 @@ func cmdEval(ctx context.Context, args []string) error {
 	budgetTokens := fs.Int64("budget-tokens", 0, "max token budget per run")
 	outDir := fs.String("out", "", "directory to write eval-report.json and eval-report.md")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
+	if help, err := parseSubcommandFlags(fs, args); err != nil || help {
 		return err
 	}
 

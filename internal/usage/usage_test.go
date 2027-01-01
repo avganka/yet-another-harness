@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -627,5 +628,54 @@ INSERT INTO session_part VALUES ('p1','oc-ext','a1','tool','{}'), ('p2','oc-ext'
 		if !strings.Contains(allOut, want) {
 			t.Errorf("FormatAllSummaries missing %q:\n%s", want, allOut)
 		}
+	}
+}
+
+func TestUsageSecurityAndDedupFixes(t *testing.T) {
+	if got := FormatTokens(math.MinInt64); !strings.HasPrefix(got, "-") {
+		t.Fatalf("FormatTokens(MinInt64) = %q", got)
+	}
+
+	ctx := context.Background()
+	git := core.NewExecGitRunner()
+	dir := initTestRepo(t)
+	if err := RecordDispatchUsage(ctx, git, dir, DispatchUsageRecord{
+		Slug:  "../evil",
+		Usage: core.TokenUsage{InputTokens: 1},
+	}); err == nil {
+		t.Fatal("expected RecordDispatchUsage to reject invalid slug")
+	}
+	if _, err := Collect(ctx, git, dir, Options{Slug: "../evil"}); err == nil {
+		t.Fatal("expected Collect to reject invalid slug")
+	}
+
+	deduped := deduplicateSessions([]SessionUsage{
+		{
+			Provider:  "codex",
+			SessionID: "s1",
+			Source:    "cli_dispatch",
+			Role:      "builder",
+			Usage:     core.TokenUsage{InputTokens: 100, Turns: 1, UserTurns: 1, ToolTurns: 2, VisibleChars: 50},
+		},
+		{
+			Provider:  "codex",
+			SessionID: "s1",
+			Source:    "local_log",
+			Role:      "unknown",
+			Usage:     core.TokenUsage{InputTokens: 100},
+		},
+	})
+	if len(deduped) != 1 || deduped[0].Source != "local_log" || deduped[0].Role != "builder" {
+		t.Fatalf("expected local_log winner with preserved role, got %+v", deduped)
+	}
+	if deduped[0].Usage.UserTurns != 1 || deduped[0].Usage.ToolTurns != 2 || deduped[0].Usage.VisibleChars != 50 {
+		t.Fatalf("expected zero fields backfilled from loser, got %+v", deduped[0].Usage)
+	}
+
+	if !textReferencesWorktree("prefix /tmp/wt-1234 and later /tmp/wt", "/tmp/wt") {
+		t.Fatal("expected textReferencesWorktree to match second occurrence")
+	}
+	if textReferencesWorktree("only /tmp/wt-1234", "/tmp/wt") {
+		t.Fatal("did not expect textReferencesWorktree to match partial prefix")
 	}
 }

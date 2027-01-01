@@ -66,9 +66,13 @@ func IsSecretPath(relPath string) bool {
 		return false
 	}
 
+	hasSecretsDir := false
 	for _, seg := range segments[:len(segments)-1] {
-		if seg == "secrets" || seg == ".secrets" {
+		if seg == ".secrets" {
 			return true
+		}
+		if seg == "secrets" {
+			hasSecretsDir = true
 		}
 	}
 
@@ -100,6 +104,10 @@ func IsSecretPath(relPath string) bool {
 
 	if codeOrDocExtensions[ext] {
 		return false
+	}
+
+	if hasSecretsDir {
+		return true
 	}
 
 	if strings.HasPrefix(base, "kubeconfig") || strings.HasPrefix(base, ".kubeconfig") {

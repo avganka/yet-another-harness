@@ -114,7 +114,9 @@ func parseManagedBlock(text, filename string) managedBlockMatch {
 	}
 }
 
-func hasValidManagedBlock(absTarget, filename string) bool {
+// HasValidManagedBlock reports whether filename inside absTarget is a regular file
+// containing a valid managed block.
+func HasValidManagedBlock(absTarget, filename string) bool {
 	info, err := os.Lstat(filepath.Join(absTarget, filename))
 	if err != nil || !info.Mode().IsRegular() {
 		return false
@@ -215,6 +217,13 @@ func formatNestedInstructionWarnings(findings []workspace.NestedInstructionFindi
 // raw top-level map preserving all unknown fields, big numbers, false, and [],
 // and writes the result atomically when changed and !dryRun.
 func patchJSONObject(path string, dryRun bool, fn func(obj map[string]json.RawMessage) (bool, error)) (bool, error) {
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return false, fmt.Errorf("%s не является обычным файлом", path)
+		}
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
 	obj := map[string]json.RawMessage{}
 	if data, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
@@ -235,6 +244,28 @@ func patchJSONObject(path string, dryRun bool, fn func(obj map[string]json.RawMe
 		return false, err
 	}
 	return true, core.WriteFileAtomic(path, append(encoded, '\n'), 0o644)
+}
+
+func patchJSONObjectAt(root, rel string, dryRun bool, fn func(obj map[string]json.RawMessage) (bool, error)) (bool, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false, err
+	}
+	if resolved, rerr := filepath.EvalSymlinks(absRoot); rerr == nil {
+		absRoot = resolved
+	}
+	if err := checkParentDirsInsideTarget(absRoot, rel); err != nil {
+		return false, err
+	}
+	return patchJSONObject(filepath.Join(absRoot, filepath.FromSlash(rel)), dryRun, fn)
+}
+
+func resolveServiceConfigDir(root, svcPath string) string {
+	p := core.ExpandUser(strings.TrimSpace(svcPath))
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(root, filepath.FromSlash(p))
 }
 
 func setJSONField(obj map[string]json.RawMessage, key string, val any) error {
@@ -312,12 +343,12 @@ func MigrateWorkspaceDefaultBranch(absTarget string, dryRun bool) (touched []str
 	}
 
 	if hasRootWSBranch && rootWSBranch != "" && !rootHasBranch {
-		rootCfgPath := filepath.Join(absTarget, ".yah.json")
-		changed, perr := patchJSONObject(rootCfgPath, dryRun, func(obj map[string]json.RawMessage) (bool, error) {
+		rootCfgRel := ActiveConfigRelPath(absTarget)
+		changed, perr := patchJSONObjectAt(absTarget, rootCfgRel, dryRun, func(obj map[string]json.RawMessage) (bool, error) {
 			gitObj := map[string]json.RawMessage{}
 			if rawGit, ok := obj["git"]; ok && len(rawGit) > 0 {
 				if err := json.Unmarshal(rawGit, &gitObj); err != nil || gitObj == nil {
-					return false, fmt.Errorf("Неверный формат git в .yah.json")
+					return false, fmt.Errorf("Неверный формат git в %s", rootCfgRel)
 				}
 			}
 			if cur, ok := rawStringValue(gitObj["default_branch"]); ok && cur != "" {
@@ -335,8 +366,8 @@ func MigrateWorkspaceDefaultBranch(absTarget string, dryRun bool) (touched []str
 			return nil, nil, nil, perr
 		}
 		if changed {
-			touched = append(touched, ".yah.json")
-			actions = append(actions, fmt.Sprintf("Миграция — workspace.json.default_branch (%s) -> .yah.json (git.default_branch)", rootWSBranch))
+			touched = append(touched, rootCfgRel)
+			actions = append(actions, fmt.Sprintf("Миграция — workspace.json.default_branch (%s) -> %s (git.default_branch)", rootWSBranch, rootCfgRel))
 		}
 	}
 
@@ -350,6 +381,7 @@ func MigrateWorkspaceDefaultBranch(absTarget string, dryRun bool) (touched []str
 	if reposRaw, ok := wsObj["repos"]; ok && len(reposRaw) > 0 {
 		var reposMap map[string]json.RawMessage
 		if json.Unmarshal(reposRaw, &reposMap) == nil && reposMap != nil {
+			wsCfg, wsCfgErr := workspace.LoadConfig(context.Background(), nil, absTarget)
 			names := make([]string, 0, len(reposMap))
 			for name := range reposMap {
 				names = append(names, name)
@@ -368,9 +400,17 @@ func MigrateWorkspaceDefaultBranch(absTarget string, dryRun bool) (touched []str
 				}
 				svcBranch, _ := rawStringValue(svcBranchRaw)
 				svcRelPath, _ := rawStringValue(svcObj["path"])
+				svcAbs := ""
+				if wsCfgErr == nil {
+					if rc, ok := wsCfg.Repos[name]; ok && rc.MainPath != "" {
+						svcAbs = rc.MainPath
+					}
+				}
+				if svcAbs == "" && svcRelPath != "" {
+					svcAbs = resolveServiceConfigDir(absTarget, svcRelPath)
+				}
 				svcHasOwnBranch := false
-				if svcRelPath != "" {
-					svcAbs := filepath.Join(absTarget, filepath.FromSlash(svcRelPath))
+				if svcAbs != "" {
 					_, svcHasOwnBranch = configHasGitDefaultBranch(svcAbs)
 				}
 				if svcBranch == "" || svcBranch == effectiveRootBranch || svcHasOwnBranch {
@@ -381,7 +421,11 @@ func MigrateWorkspaceDefaultBranch(absTarget string, dryRun bool) (touched []str
 						actions = append(actions, fmt.Sprintf("Очистить — workspace.json repos.%s.default_branch", name))
 					}
 				} else {
-					warnings = append(warnings, fmt.Sprintf("В workspace.json у сервиса %s оставлен уникальный default_branch=%q — перенеси его в %s/.yah.json (git.default_branch) вручную.", name, svcBranch, svcRelPath))
+					cfgHint := ".yah.json"
+					if svcAbs != "" {
+						cfgHint = ActiveConfigRelPath(svcAbs)
+					}
+					warnings = append(warnings, fmt.Sprintf("В workspace.json у сервиса %s оставлен уникальный default_branch=%q — перенеси его в %s/%s (git.default_branch) вручную.", name, svcBranch, svcRelPath, cfgHint))
 				}
 			}
 			if reposModified {
@@ -532,7 +576,7 @@ func PendingSyncSteps(root string, lookPath func(string) (string, error)) ([]Syn
 	var steps []SyncStep
 
 	if cfg.ConfigVersion < 1 {
-		if cfg.Git == nil || len(cfg.Git.Branches) == 0 {
+		if cfg.Git == nil || (len(cfg.Git.Branches) == 0 && cfg.Git.DefaultBranch == "") {
 			steps = append(steps, SyncStep{ID: StepIDGitFlow, MinVersion: 1, Title: "Схема веток (GitFlow)"})
 		}
 		if !targetConfigHasKey(root, "council") && len(DetectCouncilCLIs(lookPath)) >= 2 {
@@ -553,8 +597,15 @@ func ActiveConfigRelPath(root string) string {
 		return ".yah.json"
 	}
 	legacy := filepath.ToSlash(filepath.Join("docs", "agent-workflow", "config.json"))
-	if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(legacy))); err == nil {
-		return legacy
+	if absRoot, err := filepath.Abs(root); err == nil {
+		if resolved, rerr := filepath.EvalSymlinks(absRoot); rerr == nil {
+			absRoot = resolved
+		}
+		if checkParentDirsInsideTarget(absRoot, legacy) == nil {
+			if info, err := os.Lstat(filepath.Join(absRoot, filepath.FromSlash(legacy))); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+				return legacy
+			}
+		}
 	}
 	return ".yah.json"
 }
@@ -566,8 +617,8 @@ func ActiveConfigPath(root string) string {
 
 // BumpConfigVersion sets config_version = core.CurrentConfigVersion in the active config file.
 func BumpConfigVersion(root string, dryRun bool) (bool, error) {
-	cfgPath := ActiveConfigPath(root)
-	return patchJSONObject(cfgPath, dryRun, func(obj map[string]json.RawMessage) (bool, error) {
+	cfgRel := ActiveConfigRelPath(root)
+	return patchJSONObjectAt(root, cfgRel, dryRun, func(obj map[string]json.RawMessage) (bool, error) {
 		var cur int
 		if raw, ok := obj["config_version"]; ok && json.Unmarshal(raw, &cur) == nil && cur >= core.CurrentConfigVersion {
 			return false, nil
@@ -651,11 +702,10 @@ func mergeGitPresetIntoRaw(obj map[string]json.RawMessage, preset map[string]any
 func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, error) {
 	var res SyncUpgradeResult
 	rootCfgRel := ActiveConfigRelPath(root)
-	rootCfgPath := filepath.Join(root, filepath.FromSlash(rootCfgRel))
 	needRootPatch := in.ConfigVersion > 0 || in.Runtime != "" || len(in.RoleModels) > 0 || len(in.RuntimeModels) > 0 ||
 		in.RootGitPreset != nil || in.Council != nil || in.SetRoutineChecks || len(in.RoutineChecks) > 0
 	if needRootPatch {
-		changed, err := patchJSONObject(rootCfgPath, false, func(obj map[string]json.RawMessage) (bool, error) {
+		changed, err := patchJSONObjectAt(root, rootCfgRel, false, func(obj map[string]json.RawMessage) (bool, error) {
 			dirty := false
 			if in.Runtime != "" {
 				if err := setJSONField(obj, "runtime", in.Runtime); err != nil {
@@ -754,14 +804,15 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 			svcPaths = append(svcPaths, p)
 		}
 		sort.Strings(svcPaths)
-		for _, relPath := range svcPaths {
-			preset := in.ServiceGitOverrides[relPath]
+		for _, svcPath := range svcPaths {
+			preset := in.ServiceGitOverrides[svcPath]
 			if len(preset) == 0 {
 				continue
 			}
-			svcCfgPath := filepath.Join(root, filepath.FromSlash(relPath), ".yah.json")
-			changed, err := patchJSONObject(svcCfgPath, false, func(obj map[string]json.RawMessage) (bool, error) {
-				if err := mergeGitPresetIntoRaw(obj, preset, relPath+"/.yah.json"); err != nil {
+			svcAbs := resolveServiceConfigDir(root, svcPath)
+			svcCfgRel := ActiveConfigRelPath(svcAbs)
+			changed, err := patchJSONObjectAt(svcAbs, svcCfgRel, false, func(obj map[string]json.RawMessage) (bool, error) {
+				if err := mergeGitPresetIntoRaw(obj, preset, filepath.ToSlash(filepath.Join(svcPath, svcCfgRel))); err != nil {
 					return false, err
 				}
 				return true, nil
@@ -770,7 +821,12 @@ func ApplySyncUpgrade(root string, in SyncUpgradeInput) (SyncUpgradeResult, erro
 				return res, err
 			}
 			if changed {
-				res.ServiceTouched = append(res.ServiceTouched, filepath.ToSlash(filepath.Join(relPath, ".yah.json")))
+				touchedPath := filepath.Join(svcAbs, filepath.FromSlash(svcCfgRel))
+				if rel, rerr := filepath.Rel(root, touchedPath); rerr == nil && !strings.HasPrefix(rel, "..") {
+					res.ServiceTouched = append(res.ServiceTouched, filepath.ToSlash(rel))
+				} else {
+					res.ServiceTouched = append(res.ServiceTouched, filepath.ToSlash(touchedPath))
+				}
 			}
 		}
 	}

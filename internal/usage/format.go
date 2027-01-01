@@ -2,6 +2,7 @@ package usage
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,9 @@ import (
 // FormatTokens formats a token count compactly (e.g. 850, 14.3k, 1.82M).
 func FormatTokens(n int64) string {
 	if n < 0 {
+		if n == math.MinInt64 {
+			return "-" + FormatTokens(math.MaxInt64)
+		}
 		return "-" + FormatTokens(-n)
 	}
 	switch {

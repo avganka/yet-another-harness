@@ -410,3 +410,19 @@ func TestValidateRealRepository(t *testing.T) {
 		t.Fatalf("repository changelog validate failed (%d): %s", code, stderr.String())
 	}
 }
+
+func TestParseFragmentAndSemVerFixes(t *testing.T) {
+	if _, err := normalizeSemVer("0.+4.0"); err == nil {
+		t.Fatal("expected normalizeSemVer to reject '+4'")
+	}
+	if _, err := parseFragment("bad.md", "### Добавлено\n\n- ok\n<!-- unclosed\n"); err == nil {
+		t.Fatal("expected parseFragment to reject unclosed HTML comment")
+	}
+	cats, err := parseFragment("ok.md", "### Добавлено\n\n- item\n  # indented hash comment\n")
+	if err != nil {
+		t.Fatalf("expected indented '#' continuation to succeed, got: %v", err)
+	}
+	if len(cats["Добавлено"]) != 2 {
+		t.Fatalf("expected 2 lines in Добавлено, got %d", len(cats["Добавлено"]))
+	}
+}

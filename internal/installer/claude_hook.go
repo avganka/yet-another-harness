@@ -47,7 +47,7 @@ func InspectClaudeSessionStartHook(root string) (ClaudeHookStatus, error) {
 	if err != nil {
 		return "", err
 	}
-	var rootObj map[string]any
+	var rootObj map[string]json.RawMessage
 	if err := json.Unmarshal(data, &rootObj); err != nil || rootObj == nil {
 		return ClaudeHookInvalidJSON, nil
 	}
@@ -69,7 +69,7 @@ func EnsureClaudeSessionStartHook(root string, dryRun bool) (bool, error) {
 	}
 
 	p := filepath.Join(claudeDir, "settings.json")
-	rootObj := map[string]any{}
+	rootObj := map[string]json.RawMessage{}
 
 	info, err := os.Lstat(p)
 	if err == nil {
@@ -94,46 +94,66 @@ func EnsureClaudeSessionStartHook(root string, dryRun bool) (bool, error) {
 		return false, nil
 	}
 
-	hooksObj, err := ensureObjectField(rootObj, "hooks")
+	hooksObj, err := ensureRawObjectField(rootObj, "hooks")
 	if err != nil {
 		return false, fmt.Errorf("некорректное поле hooks в %s: %w", p, err)
 	}
-	sessionStart, err := ensureSliceField(hooksObj, "SessionStart")
+	sessionStart, err := ensureRawSliceField(hooksObj, "SessionStart")
 	if err != nil {
 		return false, fmt.Errorf("некорректное поле hooks.SessionStart в %s: %w", p, err)
 	}
 
-	newHook := map[string]any{
+	newHookBytes, err := marshalJSONNoEscape(map[string]string{
 		"type":    "command",
 		"command": claudeSessionStartCommand,
+	})
+	if err != nil {
+		return false, err
 	}
+	newHookRaw := json.RawMessage(newHookBytes)
 
 	mergedIntoExisting := false
-	for _, rawEntry := range sessionStart {
-		entry, ok := rawEntry.(map[string]any)
-		if !ok {
+	for i, rawEntry := range sessionStart {
+		var entry map[string]json.RawMessage
+		if json.Unmarshal(rawEntry, &entry) != nil || entry == nil {
 			continue
 		}
-		matcher, _ := entry["matcher"].(string)
+		matcher, _ := rawStringValue(entry["matcher"])
 		if matcher != "compact" {
 			continue
 		}
-		entryHooks, err := ensureSliceField(entry, "hooks")
+		entryHooks, err := ensureRawSliceField(entry, "hooks")
 		if err != nil {
 			return false, fmt.Errorf("некорректное поле hooks в записи SessionStart: %w", err)
 		}
-		entry["hooks"] = append(entryHooks, newHook)
+		entryHooks = append(entryHooks, newHookRaw)
+		if err := setJSONField(entry, "hooks", entryHooks); err != nil {
+			return false, err
+		}
+		entryBytes, err := marshalJSONNoEscape(entry)
+		if err != nil {
+			return false, err
+		}
+		sessionStart[i] = json.RawMessage(entryBytes)
 		mergedIntoExisting = true
 		break
 	}
 	if !mergedIntoExisting {
-		sessionStart = append(sessionStart, map[string]any{
+		entryBytes, err := marshalJSONNoEscape(map[string]any{
 			"matcher": "compact",
-			"hooks":   []any{newHook},
+			"hooks":   []json.RawMessage{newHookRaw},
 		})
+		if err != nil {
+			return false, err
+		}
+		sessionStart = append(sessionStart, json.RawMessage(entryBytes))
 	}
-	hooksObj["SessionStart"] = sessionStart
-	rootObj["hooks"] = hooksObj
+	if err := setJSONField(hooksObj, "SessionStart", sessionStart); err != nil {
+		return false, err
+	}
+	if err := setJSONField(rootObj, "hooks", hooksObj); err != nil {
+		return false, err
+	}
 
 	if dryRun {
 		return true, nil
@@ -142,7 +162,7 @@ func EnsureClaudeSessionStartHook(root string, dryRun bool) (bool, error) {
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
 		return false, err
 	}
-	encoded, err := json.MarshalIndent(rootObj, "", "  ")
+	encoded, err := marshalJSONNoEscapeIndent(rootObj)
 	if err != nil {
 		return false, err
 	}
@@ -153,43 +173,43 @@ func EnsureClaudeSessionStartHook(root string, dryRun bool) (bool, error) {
 	return true, nil
 }
 
-func hasClaudeSessionStartHook(rootObj map[string]any) bool {
+func hasClaudeSessionStartHook(rootObj map[string]json.RawMessage) bool {
 	hooksRaw, ok := rootObj["hooks"]
 	if !ok {
 		return false
 	}
-	hooksObj, ok := hooksRaw.(map[string]any)
-	if !ok {
+	var hooksObj map[string]json.RawMessage
+	if json.Unmarshal(hooksRaw, &hooksObj) != nil || hooksObj == nil {
 		return false
 	}
 	ssRaw, ok := hooksObj["SessionStart"]
 	if !ok {
 		return false
 	}
-	ssList, ok := ssRaw.([]any)
-	if !ok {
+	var ssList []json.RawMessage
+	if json.Unmarshal(ssRaw, &ssList) != nil {
 		return false
 	}
 	for _, rawEntry := range ssList {
-		entry, ok := rawEntry.(map[string]any)
-		if !ok {
+		var entry map[string]json.RawMessage
+		if json.Unmarshal(rawEntry, &entry) != nil || entry == nil {
 			continue
 		}
-		matcher, _ := entry["matcher"].(string)
+		matcher, _ := rawStringValue(entry["matcher"])
 		if matcher != "compact" {
 			continue
 		}
-		entryHooks, ok := entry["hooks"].([]any)
-		if !ok {
+		var entryHooks []json.RawMessage
+		if json.Unmarshal(entry["hooks"], &entryHooks) != nil {
 			continue
 		}
 		for _, rawHook := range entryHooks {
-			hookObj, ok := rawHook.(map[string]any)
-			if !ok {
+			var hookObj map[string]json.RawMessage
+			if json.Unmarshal(rawHook, &hookObj) != nil || hookObj == nil {
 				continue
 			}
-			typ, _ := hookObj["type"].(string)
-			cmd, _ := hookObj["command"].(string)
+			typ, _ := rawStringValue(hookObj["type"])
+			cmd, _ := rawStringValue(hookObj["command"])
 			if typ == "command" && cmd == claudeSessionStartCommand {
 				return true
 			}
@@ -198,27 +218,25 @@ func hasClaudeSessionStartHook(rootObj map[string]any) bool {
 	return false
 }
 
-func ensureObjectField(parent map[string]any, key string) (map[string]any, error) {
+func ensureRawObjectField(parent map[string]json.RawMessage, key string) (map[string]json.RawMessage, error) {
 	raw, ok := parent[key]
-	if !ok || raw == nil {
-		m := map[string]any{}
-		parent[key] = m
-		return m, nil
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return map[string]json.RawMessage{}, nil
 	}
-	m, ok := raw.(map[string]any)
-	if !ok {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return nil, fmt.Errorf("ожидался JSON-объект")
 	}
 	return m, nil
 }
 
-func ensureSliceField(parent map[string]any, key string) ([]any, error) {
+func ensureRawSliceField(parent map[string]json.RawMessage, key string) ([]json.RawMessage, error) {
 	raw, ok := parent[key]
-	if !ok || raw == nil {
-		return []any{}, nil
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return []json.RawMessage{}, nil
 	}
-	s, ok := raw.([]any)
-	if !ok {
+	var s []json.RawMessage
+	if err := json.Unmarshal(raw, &s); err != nil || s == nil {
 		return nil, fmt.Errorf("ожидался JSON-массив")
 	}
 	return s, nil

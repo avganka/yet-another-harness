@@ -113,15 +113,19 @@ func TestSecretsGateCases(t *testing.T) {
 		t.Fatalf("expected deleting .env.local to pass, got %v", err)
 	}
 
-	// Source file named secrets.go must pass.
+	// Source file named secrets.go (including in secrets/) must pass.
 	end5 := commitFile(t, dir, "src/secrets.go", "package src\n", "src-secrets")
 	if err := CheckSecrets(ctx, git, dir, end4, end5); err != nil {
 		t.Fatalf("expected src/secrets.go to pass, got %v", err)
 	}
+	end6 := commitFile(t, dir, "secrets/main.go", "package secrets\n", "secrets-dir-go")
+	if err := CheckSecrets(ctx, git, dir, end5, end6); err != nil {
+		t.Fatalf("expected secrets/main.go to pass, got %v", err)
+	}
 
 	// Context-aware and #20 secret paths must fail.
-	prev := end5
-	for _, secretRel := range []string{"secrets.yaml", "secrets/main.go", "terraform.tfstate", ".kube/config"} {
+	prev := end6
+	for _, secretRel := range []string{"secrets.yaml", "secrets/prod.yaml", ".secrets/main.go", "terraform.tfstate", ".kube/config"} {
 		next := commitFile(t, dir, secretRel, "placeholder=1\n", "add "+secretRel)
 		if err := CheckSecrets(ctx, git, dir, prev, next); err == nil || !strings.Contains(err.Error(), secretRel) {
 			t.Fatalf("expected %s to fail CheckSecrets, got %v", secretRel, err)

@@ -140,6 +140,7 @@ func HostLimits(ctx context.Context, orca core.OrcaClient, root, selector string
 					allValid = false
 					break
 				}
+				id = core.NormalizeAgentID(id)
 				if id != "" {
 					set[id] = true
 				}
