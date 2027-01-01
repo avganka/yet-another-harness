@@ -432,6 +432,11 @@ func renderDetailedServicesDoc(idx Index) []string {
 			} else if r.Kind == "backend" {
 				lines = append(lines, "- Тип сервиса — `backend`")
 			}
+			if r.Kind == "backend" || core.HasPack(r.Packs, "backend") {
+				if skill, ok := core.PackSkill("backend"); ok {
+					lines = append(lines, fmt.Sprintf("- Бэкенд-скиллы — `$%s`", skill))
+				}
+			}
 			filesText := "нет"
 			if len(r.ProfileFiles) > 0 {
 				wrapped := make([]string, len(r.ProfileFiles))
@@ -614,10 +619,28 @@ func AddRepo(ctx context.Context, git core.GitRunner, workspaceRoot, repoPath st
 		return nil, err
 	}
 	var recommended []string
-	if sctx.IsFrontend {
-		recommended = append(recommended, "ui-design", "de-slop")
+	seenRec := map[string]bool{}
+	addRec := func(skill string) {
+		if skill == "" || seenRec[skill] {
+			return
+		}
+		seenRec[skill] = true
+		recommended = append(recommended, skill)
 	}
-	recommended = append(recommended, syncedSkills...)
+	if sctx.IsFrontend {
+		if skill, ok := core.PackSkill("frontend"); ok {
+			addRec(skill)
+		}
+		addRec("de-slop")
+	}
+	if sctx.Kind == "backend" || core.HasPack(sctx.Packs, "backend") {
+		if skill, ok := core.PackSkill("backend"); ok {
+			addRec(skill)
+		}
+	}
+	for _, sk := range syncedSkills {
+		addRec(sk)
+	}
 	out := map[string]any{
 		"name":               repoName,
 		"path":               rel,

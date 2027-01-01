@@ -1,0 +1,13 @@
+.agents/skills/ui-design/SKILL.md, .agents/skills/ui-design/references/*, and
+UI cliché additions in .agents/skills/de-slop/SKILL.md adapt filtered practices from
+unslop by Damir Sokolovsky (@heydamir): https://github.com/heydamir/unslop
+
+Licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+
+Adaptation notes:
+- Filtered out taste-only rules (strict bans on font weights 700-900, uppercase labels,
+  italics, sparklines, mandatory icon library) and omitted Story video, binary .webp assets,
+  and Node/Playwright/FFmpeg scripts.
+- Numeric token defaults in tokens.md apply strictly as a fallback when DESIGN.md is absent,
+  with hard priority given to the project's DESIGN.md and existing design system.

@@ -257,3 +257,81 @@ func TestDomainPacksMultiRepoSuppressionAndRootFallback(t *testing.T) {
 		t.Fatalf("expected root .yah.json custom pack fallback for multi-repo builder:\n%s", sB)
 	}
 }
+
+func TestDomainPackSkillsSymmetryNoReferencesInlineAndCompactBackendHint(t *testing.T) {
+	dir, _ := initRepo(t, t.TempDir(), map[string]string{
+		"go.mod": "module example.com/app\n",
+	})
+	seedWorkflowDocs(t, dir)
+
+	// Seed local backend-safety SKILL.md + references/db-migration.md and ui-design/references/signs.md.
+	for rel, body := range map[string]string{
+		".agents/skills/backend-safety/SKILL.md":                    "# Backend Safety Skill\nLOCAL_BACKEND_SKILL\n",
+		".agents/skills/backend-safety/references/db-migration.md":  "# DB Migration Ref\nNEVER_INLINE_BACKEND_REF\n",
+		".agents/skills/ui-design/SKILL.md":                         "# UI Design Skill\nLOCAL_UI_SKILL\n",
+		".agents/skills/ui-design/references/signs.md":              "# UI Signs Ref\nNEVER_INLINE_UI_REF\n",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hctx := core.NewContext(dir, core.NewExecGitRunner(), nil, core.NewSingleRepoScope(dir, "main"), nil, core.DefaultGateConfig())
+	if err := hctx.Register(NewPromptCorePlugin(templates.ReadDoc), NewDomainPacksPlugin(templates.ReadDoc)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Backend-only builder gets backend-safety/SKILL.md, not ui-design, and never references/*.md.
+	sBE, _, _, err := role.AssemblePrompt(context.Background(), hctx, &core.PromptEvent{
+		Role: "builder", Slug: "be", Branch: "feature/be", Root: dir, Packs: []string{"backend"}, Task: "API",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sBE, "--- backend-safety/SKILL.md ---\n# Backend Safety Skill") {
+		t.Fatalf("expected backend-safety/SKILL.md in backend builder prompt:\n%s", sBE)
+	}
+	if strings.Contains(sBE, "ui-design/SKILL.md") || strings.Contains(sBE, "NEVER_INLINE_BACKEND_REF") {
+		t.Fatalf("unexpected ui-design or reference inline in backend builder prompt")
+	}
+
+	// 2. Fullstack builder gets both in deterministic sorted order (backend-safety before ui-design), regardless of pack order.
+	sBoth1, _, _, err := role.AssemblePrompt(context.Background(), hctx, &core.PromptEvent{
+		Role: "builder", Slug: "a", Branch: "feature/a", Root: dir, Packs: []string{"frontend", "backend"}, Task: "A",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sBoth2, _, _, err := role.AssemblePrompt(context.Background(), hctx, &core.PromptEvent{
+		Role: "builder", Slug: "b", Branch: "feature/b", Root: dir, Packs: []string{"backend", "frontend"}, Task: "B",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sBoth1 != sBoth2 {
+		t.Fatalf("static prefix must be byte-identical regardless of pack order")
+	}
+	idxBE := strings.Index(sBoth1, "--- backend-safety/SKILL.md ---")
+	idxFE := strings.Index(sBoth1, "--- ui-design/SKILL.md ---")
+	if idxBE < 0 || idxFE < 0 || idxBE >= idxFE {
+		t.Fatalf("expected sorted domain skills (backend-safety before ui-design), idxBE=%d idxFE=%d", idxBE, idxFE)
+	}
+	if strings.Contains(sBoth1, "NEVER_INLINE_BACKEND_REF") || strings.Contains(sBoth1, "NEVER_INLINE_UI_REF") {
+		t.Fatalf("references/*.md must never be inlined in PromptStatic")
+	}
+
+	// 3. Researcher never gets domain skill SKILL.md.
+	sRes, _, _, err := role.AssemblePrompt(context.Background(), hctx, &core.PromptEvent{
+		Role: "researcher", Slug: "r", Branch: "research/r", Root: dir, Packs: []string{"backend", "frontend"}, Task: "R",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sRes, "backend-safety/SKILL.md") || strings.Contains(sRes, "ui-design/SKILL.md") {
+		t.Fatalf("researcher must not inline domain skill SKILL.md")
+	}
+}

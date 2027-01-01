@@ -2344,20 +2344,67 @@ func infoGit(ctx context.Context, args []string) error {
 	return nil
 }
 
+func isValidDocSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "..") {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func cmdDoc(args []string, out io.Writer) error {
 	if hasHelpFlag(args) {
-		fmt.Fprintln(out, "yah doc <orchestrator|planner|builder|reviewer|researcher|roles|имя документа>")
+		fmt.Fprintln(out, "yah doc <orchestrator|planner|builder|reviewer|researcher|roles|skill|skill/ref|packs/pack>")
 		return nil
 	}
-	if len(args) != 1 || strings.ContainsAny(args[0], "/\\") {
-		return errors.New("yah doc <name>")
+	if len(args) != 1 || args[0] == "" || strings.Contains(args[0], "\\") {
+		return errors.New("yah doc <name|skill/ref|packs/pack>")
 	}
-	name := strings.TrimSuffix(args[0], ".md")
-	for _, file := range []string{name, "role-" + name} {
-		if doc, ok := templates.ReadDoc("docs/agent-workflow/" + file + ".md"); ok {
+	parts := strings.Split(args[0], "/")
+	if len(parts) > 2 {
+		return errors.New("yah doc <name|skill/ref|packs/pack>")
+	}
+	for _, p := range parts {
+		if !isValidDocSegment(p) {
+			return fmt.Errorf("недопустимый путь документа %q", args[0])
+		}
+	}
+
+	var candidates []string
+	if len(parts) == 1 {
+		name := strings.TrimSuffix(parts[0], ".md")
+		if !isValidDocSegment(name) {
+			return fmt.Errorf("недопустимый путь документа %q", args[0])
+		}
+		candidates = []string{
+			"docs/agent-workflow/" + name + ".md",
+			"docs/agent-workflow/role-" + name + ".md",
+			".agents/skills/" + name + "/SKILL.md",
+		}
+	} else {
+		dir := parts[0]
+		file := strings.TrimSuffix(parts[1], ".md")
+		if !isValidDocSegment(file) {
+			return fmt.Errorf("недопустимый путь документа %q", args[0])
+		}
+		if dir == "packs" {
+			candidates = []string{"docs/agent-workflow/packs/" + file + ".md"}
+		} else {
+			candidates = []string{".agents/skills/" + dir + "/references/" + file + ".md"}
+		}
+	}
+
+	for _, rel := range candidates {
+		if doc, ok := templates.ReadDoc(rel); ok {
 			_, err := io.WriteString(out, doc)
 			return err
 		}
 	}
-	return fmt.Errorf("нет встроенного документа %q", name)
+	return fmt.Errorf("нет встроенного документа %q", args[0])
 }

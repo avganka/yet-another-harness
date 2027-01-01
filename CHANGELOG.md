@@ -7,6 +7,13 @@
 
 ### Добавлено
 
+- **Архитектура доменных скиллов и усиление паков `backend` и `frontend` (`internal/core`, `internal/plugins`, `internal/workspace`, `internal/templates`, `cmd/yah`):**
+  - Добавлен единый реестр `BuiltinPackSkills` / `PackSkill(pack)` в `internal/core/packs.go` (`backend → backend-safety`, `frontend → ui-design`), а `DomainPacksPlugin` обобщённо подгружает компактные `SKILL.md` активных паков в `PromptStatic(30)` в детерминированном порядке без инлайна `references/*.md` (сохраняя Prefix Prompt Cache и изоляцию паков/CLI/multi-repo), а в compact multi-repo добавлена подсказка для `backend` (`yah doc backend-safety`).
+  - Расширена команда `yah doc` (`cmd/yah/main.go`) для безопасного чтения встроенных скиллов (`yah doc <skill>`), их референсов (`yah doc <skill>/<ref>`) и паков (`yah doc packs/<pack>`) при сохранении обратной совместимости и отклонении path traversal.
+  - Создан стек-агностичный скилл `.agents/skills/backend-safety/SKILL.md` и референсы `references/{api-endpoint,data-integrity,db-migration}.md` (по мотивам `globalmpc/backendskills`, MIT, с лицензией `backendskills-LICENSE.txt`), а также обновлены `packs/backend.md`, `role-orchestrator.md` (read-only аудит `$backend-safety`), `roles.md` и `project-init/SKILL.md` (фиксация backend-конвенций в `ARCHITECTURE.md` и предупреждение о замене встроенного пака при локальном оверрайде).
+  - Обновлён скилл `.agents/skills/ui-design/SKILL.md` и добавлены `references/{signs,tokens}.md` (адаптированная выжимка `heydamir/unslop`, CC-BY-4.0, с лицензией `unslop-LICENSE.txt` и жёстким приоритетом `DESIGN.md`), обновлены `packs/frontend.md` и `de-slop/SKILL.md` (UI-клише).
+  - Обновлён `internal/workspace` (`CoreSkillNames` дополнен `backend-safety` и `council`; `RenderServicesDoc` и `AddRepo` рекомендуют `backend-safety` для backend-сервисов), обновлены `internal/templates/previous-workflow.txt` и `docs/architecture.md`.
+
 - **Улучшения телеметрии токенов, длительности задач и профиль `planner_quick` (`internal/usage`, `internal/core`, `internal/plugins`, `internal/role`, `internal/agentrt`, `internal/flow`):**
   - В `detectRoleFromText` добавлено распознавание статических маркеров `<!-- yah:worker role=<role> -->` и `<!-- yah:role=<role> -->`; в `parseAntigravityTranscript` добавлен fallback на чтение первого `USER_INPUT` из соседнего `transcript_full.jsonl` при обрезке или неопределённой роли/slug (с поддержкой строк >64 КБ), защита от кросс-загрязнения между фичами по чужому slug, классификация сабагентов (`SYSTEM_MESSAGE` без `USER_INPUT`) в роль `subagent` и исключение посторонних/оркестраторских чатов без маркера роли YAH.
   - В `scanOpenCode` добавлен подсчёт `turns` из таблицы `session_message` (`type = 'assistant'`) с безопасным fallback на `0`, если таблица отсутствует.
@@ -100,6 +107,13 @@
 
 ### Добавлено
 
+- **Архитектура доменных скиллов и усиление паков `backend` и `frontend` (`internal/core`, `internal/plugins`, `internal/workspace`, `internal/templates`, `cmd/yah`):**
+  - Добавлен единый реестр `BuiltinPackSkills` / `PackSkill(pack)` в `internal/core/packs.go` (`backend → backend-safety`, `frontend → ui-design`), а `DomainPacksPlugin` обобщённо подгружает компактные `SKILL.md` активных паков в `PromptStatic(30)` в детерминированном порядке без инлайна `references/*.md` (сохраняя Prefix Prompt Cache и изоляцию паков/CLI/multi-repo), а в compact multi-repo добавлена подсказка для `backend` (`yah doc backend-safety`).
+  - Расширена команда `yah doc` (`cmd/yah/main.go`) для безопасного чтения встроенных скиллов (`yah doc <skill>`), их референсов (`yah doc <skill>/<ref>`) и паков (`yah doc packs/<pack>`) при сохранении обратной совместимости и отклонении path traversal.
+  - Создан стек-агностичный скилл `.agents/skills/backend-safety/SKILL.md` и референсы `references/{api-endpoint,data-integrity,db-migration}.md` (по мотивам `globalmpc/backendskills`, MIT, с лицензией `backendskills-LICENSE.txt`), а также обновлены `packs/backend.md`, `role-orchestrator.md` (read-only аудит `$backend-safety`), `roles.md` и `project-init/SKILL.md` (фиксация backend-конвенций в `ARCHITECTURE.md` и предупреждение о замене встроенного пака при локальном оверрайде).
+  - Обновлён скилл `.agents/skills/ui-design/SKILL.md` и добавлены `references/{signs,tokens}.md` (адаптированная выжимка `heydamir/unslop`, CC-BY-4.0, с лицензией `unslop-LICENSE.txt` и жёстким приоритетом `DESIGN.md`), обновлены `packs/frontend.md` и `de-slop/SKILL.md` (UI-клише).
+  - Обновлён `internal/workspace` (`CoreSkillNames` дополнен `backend-safety` и `council`; `RenderServicesDoc` и `AddRepo` рекомендуют `backend-safety` для backend-сервисов), обновлены `internal/templates/previous-workflow.txt` и `docs/architecture.md`.
+
 - **Delivery Autopilot (`FLOW build --auto`, `FLOW auto off`, `FLOW resume`, `--draft`) и таксономия кодов выхода `0..5`:**
   - Секция `"auto"` в `.yah.json` (`stop_at`, `max_wall_time`, `step_timeout`, `max_diff_files`, `escalate_paths`) с multi-repo strictest merge (`off < accepted < draft-pr < finish`, min ненулевых `max_diff_files`, min положительных таймаутов, union `escalate_paths`), поддержкой в `ConfigSchema()` и `yah migrate`.
   - Автономный цикл `build → ready → approve → review ↔ fix → recheck → accepted` (и гибридное завершение `draft-pr` / `finish` с автогенерацией `summary.md` в CLI, `--draft` в `internal/finish`, отключением `auto_merge` при `frontend` + `preview_command` и без авто-`cleanup`): асинхронная цепочка в Orca (`Planner` спит до `accepted`/паузы, `FLOW status` вычисляет `stalled`) и плоский цикл с `yah-<slug>.run.lock`, `step_timeout` и `idle_timeout` (`5m`) с kill группы процессов в headless CLI (`opencode`, `codex`, `claude`).
@@ -117,6 +131,13 @@
 ## [0.3.0] - 2026-12-30
 
 ### Добавлено
+
+- **Архитектура доменных скиллов и усиление паков `backend` и `frontend` (`internal/core`, `internal/plugins`, `internal/workspace`, `internal/templates`, `cmd/yah`):**
+  - Добавлен единый реестр `BuiltinPackSkills` / `PackSkill(pack)` в `internal/core/packs.go` (`backend → backend-safety`, `frontend → ui-design`), а `DomainPacksPlugin` обобщённо подгружает компактные `SKILL.md` активных паков в `PromptStatic(30)` в детерминированном порядке без инлайна `references/*.md` (сохраняя Prefix Prompt Cache и изоляцию паков/CLI/multi-repo), а в compact multi-repo добавлена подсказка для `backend` (`yah doc backend-safety`).
+  - Расширена команда `yah doc` (`cmd/yah/main.go`) для безопасного чтения встроенных скиллов (`yah doc <skill>`), их референсов (`yah doc <skill>/<ref>`) и паков (`yah doc packs/<pack>`) при сохранении обратной совместимости и отклонении path traversal.
+  - Создан стек-агностичный скилл `.agents/skills/backend-safety/SKILL.md` и референсы `references/{api-endpoint,data-integrity,db-migration}.md` (по мотивам `globalmpc/backendskills`, MIT, с лицензией `backendskills-LICENSE.txt`), а также обновлены `packs/backend.md`, `role-orchestrator.md` (read-only аудит `$backend-safety`), `roles.md` и `project-init/SKILL.md` (фиксация backend-конвенций в `ARCHITECTURE.md` и предупреждение о замене встроенного пака при локальном оверрайде).
+  - Обновлён скилл `.agents/skills/ui-design/SKILL.md` и добавлены `references/{signs,tokens}.md` (адаптированная выжимка `heydamir/unslop`, CC-BY-4.0, с лицензией `unslop-LICENSE.txt` и жёстким приоритетом `DESIGN.md`), обновлены `packs/frontend.md` и `de-slop/SKILL.md` (UI-клише).
+  - Обновлён `internal/workspace` (`CoreSkillNames` дополнен `backend-safety` и `council`; `RenderServicesDoc` и `AddRepo` рекомендуют `backend-safety` для backend-сервисов), обновлены `internal/templates/previous-workflow.txt` и `docs/architecture.md`.
 
 - **Декларативная схема веток (`git.branches`), пресеты GitFlow и маршрутизация целей (`--type` / `--target`):**
   - Единая секция `git.branches` в `.yah.json` описывает постоянные/релизные ветки (`from`, `merge_to`, `tags`, `protected`, `push`) и рабочие задачи (`into`, `branch` с `{slug}`/`{ticket}`, `default`, `backport`, `branch_pattern`, `push`) с проверкой графа без циклов, автовыводом защищённых веток и генерацией per-role `pre-commit`/`pre-push` хуков (включая multi-repo).
@@ -162,6 +183,13 @@
 
 ### Добавлено
 
+- **Архитектура доменных скиллов и усиление паков `backend` и `frontend` (`internal/core`, `internal/plugins`, `internal/workspace`, `internal/templates`, `cmd/yah`):**
+  - Добавлен единый реестр `BuiltinPackSkills` / `PackSkill(pack)` в `internal/core/packs.go` (`backend → backend-safety`, `frontend → ui-design`), а `DomainPacksPlugin` обобщённо подгружает компактные `SKILL.md` активных паков в `PromptStatic(30)` в детерминированном порядке без инлайна `references/*.md` (сохраняя Prefix Prompt Cache и изоляцию паков/CLI/multi-repo), а в compact multi-repo добавлена подсказка для `backend` (`yah doc backend-safety`).
+  - Расширена команда `yah doc` (`cmd/yah/main.go`) для безопасного чтения встроенных скиллов (`yah doc <skill>`), их референсов (`yah doc <skill>/<ref>`) и паков (`yah doc packs/<pack>`) при сохранении обратной совместимости и отклонении path traversal.
+  - Создан стек-агностичный скилл `.agents/skills/backend-safety/SKILL.md` и референсы `references/{api-endpoint,data-integrity,db-migration}.md` (по мотивам `globalmpc/backendskills`, MIT, с лицензией `backendskills-LICENSE.txt`), а также обновлены `packs/backend.md`, `role-orchestrator.md` (read-only аудит `$backend-safety`), `roles.md` и `project-init/SKILL.md` (фиксация backend-конвенций в `ARCHITECTURE.md` и предупреждение о замене встроенного пака при локальном оверрайде).
+  - Обновлён скилл `.agents/skills/ui-design/SKILL.md` и добавлены `references/{signs,tokens}.md` (адаптированная выжимка `heydamir/unslop`, CC-BY-4.0, с лицензией `unslop-LICENSE.txt` и жёстким приоритетом `DESIGN.md`), обновлены `packs/frontend.md` и `de-slop/SKILL.md` (UI-клише).
+  - Обновлён `internal/workspace` (`CoreSkillNames` дополнен `backend-safety` и `council`; `RenderServicesDoc` и `AddRepo` рекомендуют `backend-safety` для backend-сервисов), обновлены `internal/templates/previous-workflow.txt` и `docs/architecture.md`.
+
 - **Доменные паки (`--pack` / `.yah.json` → `"packs"`):**
   - Встроенные паки `backend`, `frontend`, `ios`, `android`, `devops` в `//go:embed` без лишних файлов в целевых проектах; локальное переопределение и пользовательские паки через `docs/agent-workflow/packs/<name>.md`.
   - Порядок разрешения: явный `--pack` (сохраняется в `FlowState` и объединяется с паками затронутых сервисов в multi-repo) → `"packs"` в `.yah.json` → автодетекция по маркерам репозитория; при `"packs": []` работают чистые базовые роли без лишнего контекста.
@@ -198,6 +226,13 @@
 Первый публичный релиз **Yet Another Harness (`yah`)** с готовыми бинарниками для macOS, Linux и Windows.
 
 ### Добавлено
+
+- **Архитектура доменных скиллов и усиление паков `backend` и `frontend` (`internal/core`, `internal/plugins`, `internal/workspace`, `internal/templates`, `cmd/yah`):**
+  - Добавлен единый реестр `BuiltinPackSkills` / `PackSkill(pack)` в `internal/core/packs.go` (`backend → backend-safety`, `frontend → ui-design`), а `DomainPacksPlugin` обобщённо подгружает компактные `SKILL.md` активных паков в `PromptStatic(30)` в детерминированном порядке без инлайна `references/*.md` (сохраняя Prefix Prompt Cache и изоляцию паков/CLI/multi-repo), а в compact multi-repo добавлена подсказка для `backend` (`yah doc backend-safety`).
+  - Расширена команда `yah doc` (`cmd/yah/main.go`) для безопасного чтения встроенных скиллов (`yah doc <skill>`), их референсов (`yah doc <skill>/<ref>`) и паков (`yah doc packs/<pack>`) при сохранении обратной совместимости и отклонении path traversal.
+  - Создан стек-агностичный скилл `.agents/skills/backend-safety/SKILL.md` и референсы `references/{api-endpoint,data-integrity,db-migration}.md` (по мотивам `globalmpc/backendskills`, MIT, с лицензией `backendskills-LICENSE.txt`), а также обновлены `packs/backend.md`, `role-orchestrator.md` (read-only аудит `$backend-safety`), `roles.md` и `project-init/SKILL.md` (фиксация backend-конвенций в `ARCHITECTURE.md` и предупреждение о замене встроенного пака при локальном оверрайде).
+  - Обновлён скилл `.agents/skills/ui-design/SKILL.md` и добавлены `references/{signs,tokens}.md` (адаптированная выжимка `heydamir/unslop`, CC-BY-4.0, с лицензией `unslop-LICENSE.txt` и жёстким приоритетом `DESIGN.md`), обновлены `packs/frontend.md` и `de-slop/SKILL.md` (UI-клише).
+  - Обновлён `internal/workspace` (`CoreSkillNames` дополнен `backend-safety` и `council`; `RenderServicesDoc` и `AddRepo` рекомендуют `backend-safety` для backend-сервисов), обновлены `internal/templates/previous-workflow.txt` и `docs/architecture.md`.
 
 - **Кросс-платформенные релизы и установка:**
   - Готовые бинарники `yah` в GitHub Releases для `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`, `windows/amd64`, `windows/arm64` с проверкой SHA-256 (`checksums.txt`).
