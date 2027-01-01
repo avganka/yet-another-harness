@@ -12,7 +12,7 @@ var (
 	ansiCSISequenceRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 	ansiOSCSequenceRe = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	fileLineErrorRe   = regexp.MustCompile(`^\S+\.(?:go|rs|py|ts|tsx|js|jsx|mjs|cjs|c|cc|cpp|h|hpp|java|kt|rb|sh):\d+(?::\d+)?:`)
-	failureMarkerRe   = regexp.MustCompile(`(?i)(?:^---\s+FAIL:|^FAIL(?:\s|$|:)|^panic:|^fatal error:|\berror(?:\[[^\]]+\])?:|\bfailed\b|\bfailure\b|assertionerror|\btimed out\b|\btаймаут\b|выполнено 0 тестов|no tests to run|no test files|collected 0 items|no tests ran|\b0 passed\b|\bexit status\b|command not found|permission denied|no such file or directory|^make:\s+\*\*\*)`)
+	failureMarkerRe   = regexp.MustCompile(`(?i)(?:^---\s+FAIL:|^FAIL(?:\s|$|:)|^panic:|^fatal error:|\berror(?:\[[^\]]+\])?:|\bfailed\b|\bfailure\b|assertionerror|\btimed out\b|таймаут|гейт проекта:|гейт проекта не прошёл|выполнено 0 тестов|no tests to run|no test files|collected 0 items|no tests ran|\b0 passed\b|\bexit status\b|command not found|permission denied|no such file or directory|^make:\s+\*\*\*)`)
 )
 
 // GateFailureError represents a structured failure from one or more project gate checks.

@@ -378,7 +378,6 @@ func aggregateWorkspaceGateErrors(names []string, errs []error) error {
 }
 
 var (
-	ansiEscapeRe       = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 	goTestOkPkgRe      = regexp.MustCompile(`^ok\s+\S+`)
 	goTestNoTestFileRe = regexp.MustCompile(`^\?\s+\S+\s+\[no test files\]`)
 	cargoResultRe      = regexp.MustCompile(`(?i)test result:\s*ok\.\s*(\d+)\s+passed\b`)
@@ -388,8 +387,7 @@ var (
 )
 
 func detectZeroTestsRan(raw string) (string, bool) {
-	cleaned := ansiEscapeRe.ReplaceAllString(raw, "")
-	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+	cleaned := StripANSI(raw)
 
 	// 1. Go test: at least one zero-run line and zero real passed packages/tests.
 	hasGoZero := false

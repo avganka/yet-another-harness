@@ -93,7 +93,7 @@ func TestExtractFailureSummary_Limit20AndOverflow(t *testing.T) {
 	if !strings.Contains(verdict, "…and 5 more") {
 		t.Fatalf("expected `…and 5 more`, got:\n%s", verdict)
 	}
-	if !strings.HasSuffix(verdict, "RESULT: FAIL (go test ./...) ") && !strings.HasSuffix(strings.TrimSpace(verdict), "RESULT: FAIL (go test ./...)") {
+	if !strings.HasSuffix(strings.TrimSpace(verdict), "RESULT: FAIL (go test ./...)") {
 		t.Fatalf("expected RESULT: FAIL suffix, got:\n%s", verdict)
 	}
 }
@@ -159,14 +159,31 @@ func TestCheckProjectGateWithCount_EmptyRoutineChecksSkipsLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	lockPath := DefaultMachineLockPath()
-	_ = os.Remove(lockPath)
+	before, errBefore := os.ReadFile(lockPath)
 
 	ran, err := CheckProjectGateWithCount(context.Background(), dir, nil, 30)
 	if err != nil || ran != 0 {
 		t.Fatalf("expected ran=0 err=nil, got ran=%d err=%v", ran, err)
 	}
-	if _, statErr := os.Stat(lockPath); !os.IsNotExist(statErr) {
-		t.Fatalf("expected no lock file created for empty routine_checks, statErr=%v", statErr)
+	after, errAfter := os.ReadFile(lockPath)
+	if os.IsNotExist(errBefore) {
+		if !os.IsNotExist(errAfter) {
+			t.Fatalf("expected no lock file created for empty routine_checks, errAfter=%v", errAfter)
+		}
+	} else if errBefore == nil && (errAfter != nil || string(before) != string(after)) {
+		t.Fatalf("expected empty routine_checks not to touch existing lock file")
+	}
+}
+
+func TestExtractFailureSummary_PreservesTimeoutAndSilentExitMarkers(t *testing.T) {
+	raw := strings.Join([]string{
+		"--- FAIL: TestOther (0.01s)",
+		"Гейт проекта: таймаут (1s) на команде `sleep 5`.",
+		"Гейт проекта не прошёл (`false`, код 1).",
+	}, "\n")
+	lines, overflow := ExtractFailureSummary(raw)
+	if overflow != 0 || len(lines) != 3 {
+		t.Fatalf("expected all 3 lines preserved, got len=%d lines=%q", len(lines), lines)
 	}
 }
 

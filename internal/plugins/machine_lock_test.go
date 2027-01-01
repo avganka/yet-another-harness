@@ -210,3 +210,66 @@ func TestMachineLock_GraceWindowForIncompleteLockFile(t *testing.T) {
 		t.Fatalf("expected incomplete file to remain untouched, got %q", string(raw))
 	}
 }
+
+func TestMachineLock_RejectsSymlinkWithoutBusyLoop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require elevated privileges on Windows")
+	}
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "yah-project-gate.lock")
+	if err := os.Symlink(filepath.Join(dir, "nonexistent-target"), lockPath); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := AcquireMachineLock(context.Background(), MachineLockOptions{
+		Path:         lockPath,
+		Worktree:     "/wt/symlink",
+		WaitTimeout:  80 * time.Millisecond,
+		PollInterval: 20 * time.Millisecond,
+	})
+	if err == nil || !strings.Contains(err.Error(), "RESULT: FAIL (machine-lock)") {
+		t.Fatalf("expected symlink rejection with RESULT: FAIL (machine-lock), got: %v", err)
+	}
+}
+
+func TestMachineLock_UnremovableStaleLockRespectsTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory permissions test")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory write permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "ro")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, "yah-project-gate.lock")
+	stale, _ := json.Marshal(machineLockMetadata{
+		PID:       999999,
+		Worktree:  "/wt/stale",
+		StartedAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+		Token:     "stale",
+	})
+	if err := os.WriteFile(lockPath, stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	start := time.Now()
+	_, err := AcquireMachineLock(context.Background(), MachineLockOptions{
+		Path:         lockPath,
+		Worktree:     "/wt/waiter",
+		WaitTimeout:  80 * time.Millisecond,
+		PollInterval: 20 * time.Millisecond,
+		IsPIDAlive:   func(int) bool { return false },
+	})
+	if err == nil || !strings.Contains(err.Error(), "RESULT: FAIL (machine-lock)") {
+		t.Fatalf("expected timeout error on unremovable stale lock, got: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("expected prompt timeout, took %v", time.Since(start))
+	}
+}
