@@ -801,14 +801,19 @@ func parseClaudeSession(path, slug, wtRoot string, requireCWDMatch bool) (Sessio
 								anonSeq++
 								mid = fmt.Sprintf("anon-%d", anonSeq)
 							}
-							if _, exists := byMsgID[mid]; !exists {
+							prev, exists := byMsgID[mid]
+							if !exists {
 								msgOrder = append(msgOrder, mid)
 							}
+							model := row.Message.Model
+							if model == "" {
+								model = prev.model
+							}
 							byMsgID[mid] = msgEntry{
-								model:        row.Message.Model,
+								model:        model,
 								usage:        u,
-								hasToolUse:   hasToolUse,
-								visibleChars: textLen,
+								hasToolUse:   prev.hasToolUse || hasToolUse,
+								visibleChars: prev.visibleChars + textLen,
 							}
 						}
 					}
@@ -909,7 +914,7 @@ func scanOpenCode(ctx context.Context, dbPath, slug, wtRoot string) []SessionUsa
 			"(SELECT COUNT(*) FROM session_message m WHERE m.session_id = s.id AND m.type = 'assistant') AS turns, "+
 			"(SELECT COUNT(*) FROM session_message m WHERE m.session_id = s.id AND m.type = 'user') AS user_turns, "+
 			"(SELECT COUNT(DISTINCT p.message_id) FROM session_part p WHERE p.session_id = s.id AND p.type = 'tool') AS tool_turns, "+
-			"(SELECT COALESCE(SUM(length(json_extract(p.data, '$.text'))), 0) FROM session_part p WHERE p.session_id = s.id AND p.type = 'text') AS visible_chars "+
+			"(SELECT COALESCE(SUM(CASE WHEN json_valid(p.data) THEN length(json_extract(p.data, '$.text')) ELSE 0 END), 0) FROM session_part p WHERE p.session_id = s.id AND p.type = 'text') AS visible_chars "+
 			"FROM session_v2 s "+
 			"WHERE (s.directory = '%s' OR s.directory LIKE '%s/%%' ESCAPE '\\') "+
 			"AND (s.tokens_input > 0 OR s.tokens_cache_read > 0 OR s.tokens_output > 0 OR s.tokens_reasoning > 0);",

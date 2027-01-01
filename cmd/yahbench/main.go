@@ -87,7 +87,9 @@ func cmdCheck(ctx context.Context, args []string) (int, error) {
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(res)
+		if err := enc.Encode(res); err != nil {
+			return 1, err
+		}
 	} else {
 		fmt.Print(bench.FormatCheckResult(res))
 	}

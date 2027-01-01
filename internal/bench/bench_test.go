@@ -3,7 +3,6 @@ package bench
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,8 +135,8 @@ func TestReportDeduplicationFilterAndStats(t *testing.T) {
 		mkRow(1700000000, "a", "accepted", "v0.4.0", "main", 50, 0, 10, 2, 500, 200, 80.0),
 		mkRow(1700000100, "a", "merged", "v0.4.0", "main", 50, 1, 12, 2, 600, 300, 85.0),
 		mkRow(1700000200, "b", "merged", "v0.4.0", "main", 100, 0, 20, 4, 1000, 500, 90.0),
-		// Different version + different target
-		mkRow(1700000300, "c", "merged", "v0.4.1", "main", 100, 0, 8, 1, 400, 150, 92.0),
+		// Different version + different target (verify SemVer ordering v0.9.0 < v0.10.0)
+		mkRow(1700000300, "c", "merged", "v0.10.0", "main", 100, 0, 8, 1, 400, 150, 92.0),
 		mkRow(1600000000, "old", "merged", "v0.3.0", "develop", 10, 0, 5, 1, 100, 50, 50.0),
 	}
 	var raw []byte
@@ -153,7 +152,7 @@ func TestReportDeduplicationFilterAndStats(t *testing.T) {
 		MetricsPath: metricsPath,
 		Since:       "2023-11-14", // filters out "old" (ts 1600000000)
 		Target:      "main",
-		Versions:    []string{"v0.4.0,v0.4.1"},
+		Versions:    []string{"v0.4.0,v0.10.0"},
 	})
 	if err != nil {
 		t.Fatalf("Report: %v", err)
@@ -162,8 +161,8 @@ func TestReportDeduplicationFilterAndStats(t *testing.T) {
 		t.Fatalf("unexpected report totals: %+v", rep)
 	}
 	v40 := rep.Versions[0]
-	if v40.Version != "v0.4.0" || v40.Tasks != 2 {
-		t.Fatalf("unexpected v0.4.0 group: %+v", v40)
+	if v40.Version != "v0.4.0" || v40.Tasks != 2 || rep.Versions[1].Version != "v0.10.0" {
+		t.Fatalf("unexpected version ordering: %+v", rep.Versions)
 	}
 	// Turns for v0.4.0: [12, 20] -> median 16.0, p90 = 12 + 0.9*8 = 19.2
 	if v40.Turns.Median != 16.0 || v40.Turns.P90 != 19.2 {
@@ -174,7 +173,7 @@ func TestReportDeduplicationFilterAndStats(t *testing.T) {
 	}
 
 	out := FormatReportResult(rep)
-	if !strings.Contains(out, "v0.4.0") || !strings.Contains(out, "v0.4.1") {
+	if !strings.Contains(out, "v0.4.0") || !strings.Contains(out, "v0.10.0") {
 		t.Errorf("unexpected FormatReportResult:\n%s", out)
 	}
 }
@@ -347,6 +346,15 @@ func TestEvalAllFixturesAndVerdicts(t *testing.T) {
 	if noiseRep.Verdict != "NOISE" {
 		t.Fatalf("Verdict = %q (%s), want NOISE", noiseRep.Verdict, noiseRep.Reason)
 	}
-}
 
-var _ = fmt.Sprint
+	// 4. Reject leading '-' in baseline-ref (git flag injection defense).
+	if _, err := RunEval(ctx, EvalOptions{
+		Runtime:     "codex",
+		BaselineRef: "--upload-pack=evil",
+		Tasks:       []string{"T1"},
+		Runs:        1,
+		Runner:      &fakeEvalRunner{},
+	}); err == nil {
+		t.Fatalf("expected error for leading '-' in baseline-ref")
+	}
+}

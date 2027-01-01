@@ -9,10 +9,10 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
-	"yah/internal/core"
 	"yah/internal/usage"
 )
 
@@ -139,7 +139,9 @@ func Report(opts ReportOptions) (ReportResult, error) {
 	for v := range byVersion {
 		versions = append(versions, v)
 	}
-	sort.Strings(versions)
+	sort.Slice(versions, func(i, j int) bool {
+		return compareVersions(versions[i], versions[j]) < 0
+	})
 
 	res := ReportResult{
 		Versions: make([]VersionMetrics, 0, len(versions)),
@@ -271,4 +273,48 @@ func FormatReportResult(res ReportResult) string {
 	return b.String()
 }
 
-var _ = core.TokenUsage{}
+func compareVersions(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "unknown" {
+		return -1
+	}
+	if b == "unknown" {
+		return 1
+	}
+	pa, okA := parseSemVer(a)
+	pb, okB := parseSemVer(b)
+	if okA && okB {
+		for idx := 0; idx < 3; idx++ {
+			if pa[idx] != pb[idx] {
+				if pa[idx] < pb[idx] {
+					return -1
+				}
+				return 1
+			}
+		}
+		return strings.Compare(a, b)
+	}
+	return strings.Compare(a, b)
+}
+
+func parseSemVer(v string) ([3]int, bool) {
+	var out [3]int
+	s := strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return out, false
+	}
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return out, false
+		}
+		out[i] = n
+	}
+	return out, true
+}

@@ -415,8 +415,11 @@ func loadTemplateFiles(templatesDir string) (map[string][]byte, func(string) (st
 	}
 	readDoc := func(rel string) (string, bool) {
 		clean := filepath.FromSlash(strings.TrimLeft(rel, "/"))
-		if data, err := os.ReadFile(filepath.Join(absDir, clean)); err == nil {
-			return string(data), true
+		cand := filepath.Clean(filepath.Join(absDir, clean))
+		if cand == absDir || strings.HasPrefix(cand, absDir+string(os.PathSeparator)) {
+			if data, err := os.ReadFile(cand); err == nil {
+				return string(data), true
+			}
 		}
 		return templates.ReadDoc(rel)
 	}

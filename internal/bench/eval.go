@@ -4,7 +4,6 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"math"
@@ -41,6 +40,7 @@ type EvalRunRequest struct {
 	TemplatesDir string
 	Role         string // "planner" | "builder" | "reviewer"
 	Slug         string
+	SessionID    string
 	Prompt       string
 	Resume       bool
 	RoutineOK    bool
@@ -207,6 +207,20 @@ func RunEval(ctx context.Context, opts EvalOptions) (EvalReport, error) {
 
 	report.Baseline = summarizeEvalRecords(allBase, opts.Runs)
 	report.Candidate = summarizeEvalRecords(allCand, opts.Runs)
+	if len(report.Tasks) > 0 {
+		var sumBaseAtK, sumBasePowK, sumCandAtK, sumCandPowK float64
+		for _, tc := range report.Tasks {
+			sumBaseAtK += tc.Baseline.PassAtK
+			sumBasePowK += tc.Baseline.PassPowK
+			sumCandAtK += tc.Candidate.PassAtK
+			sumCandPowK += tc.Candidate.PassPowK
+		}
+		n := float64(len(report.Tasks))
+		report.Baseline.PassAtK = round1(sumBaseAtK/n*10) / 10
+		report.Baseline.PassPowK = round1(sumBasePowK/n*10) / 10
+		report.Candidate.PassAtK = round1(sumCandAtK/n*10) / 10
+		report.Candidate.PassPowK = round1(sumCandPowK/n*10) / 10
+	}
 	report.Verdict, report.Reason = computeEvalVerdict(report.Baseline, report.Candidate)
 
 	if strings.TrimSpace(opts.OutDir) != "" {
@@ -315,7 +329,7 @@ func runSingleEval(
 			TaskID: fx.ID, Variant: variant, RunIndex: runIdx,
 			Runtime: opts.Runtime, Model: opts.Model, Effort: opts.Effort,
 			WorkDir: workDir, TemplatesDir: templatesDir,
-			Role: "planner", Slug: fx.Slug, Resume: true,
+			Role: "planner", Slug: fx.Slug, SessionID: p1.SessionID, Resume: true,
 			Prompt: "Answers: 1) JSON format, 2) .config.json in repo root, 3) manual Reload() only, 4) no encryption needed. Write docs/features/" + fx.Slug + "/spec.md.",
 		})
 		if err != nil {
@@ -383,12 +397,11 @@ func runSingleEval(
 		}
 		rec.Usage.Add(bRes.Usage)
 
-		if words, ok := checkReviewWordBudget(workDir, fx.Slug, 400); !ok {
-			rec.ReviewWords = words
-			rec.FailureReason = fmt.Sprintf("review.md axis exceeded 400 words (%d)", words)
+		words, err := checkReviewWordBudget(workDir, fx.Slug, 400)
+		rec.ReviewWords = words
+		if err != nil {
+			rec.FailureReason = err.Error()
 			return rec, nil
-		} else {
-			rec.ReviewWords = words
 		}
 		gradeCodeAndBudget(ctx, git, workDir, fx, baseSHA, opts.BudgetTokens, &rec)
 	}
@@ -458,15 +471,21 @@ func gradeT2Planner(workDir string, fx fixtureSpec, budgetTokens int64, rec *Eva
 	rec.Passed = true
 }
 
-func checkReviewWordBudget(workDir, slug string, maxPerAxis int) (int, bool) {
+func checkReviewWordBudget(workDir, slug string, maxPerAxis int) (int, error) {
 	revPath := filepath.Join(workDir, "docs", "features", slug, "review.md")
 	data, err := os.ReadFile(revPath)
 	if err != nil {
-		return 0, true // review.md is optional if runner didn't emit it
+		if os.IsNotExist(err) {
+			return 0, fmt.Errorf("missing review.md")
+		}
+		return 0, err
 	}
 	words := len(strings.Fields(string(data)))
 	// Two axes (Spec + Standards) -> allow up to 2 * maxPerAxis total when axes aren't split.
-	return words, words <= maxPerAxis*2
+	if words > maxPerAxis*2 {
+		return words, fmt.Errorf("review.md axis exceeded %d words (%d)", maxPerAxis, words)
+	}
+	return words, nil
 }
 
 func countGoTestRuns(res EvalRunResult) int {
@@ -537,10 +556,14 @@ func prepareFixtureRepo(ctx context.Context, git core.GitRunner, fixtureDir stri
 }
 
 func extractTemplatesFromGitRef(ctx context.Context, git core.GitRunner, repoRoot, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, " \t\r\n") {
+		return "", fmt.Errorf("invalid git ref %q", ref)
+	}
 	if strings.TrimSpace(repoRoot) == "" {
 		repoRoot = "."
 	}
-	out, err := git.Lines(ctx, repoRoot, "ls-tree", "-r", "--name-only", ref, "internal/templates/files")
+	out, err := git.Lines(ctx, repoRoot, "ls-tree", "-r", "--name-only", ref, "--", "internal/templates/files")
 	if err != nil {
 		return "", err
 	}
@@ -732,7 +755,7 @@ func (r *AgentRTRunner) Run(ctx context.Context, req EvalRunRequest) (EvalRunRes
 	}
 
 	cfg := core.DefaultGateConfig()
-	if strings.TrimSpace(req.Model) != "" {
+	if strings.TrimSpace(req.Model) != "" || strings.TrimSpace(req.Effort) != "" {
 		cfg.RuntimeModels = map[string]core.RuntimeModelConfig{
 			req.Role: {Model: req.Model, Effort: req.Effort},
 		}
@@ -779,5 +802,3 @@ func (r *AgentRTRunner) Run(ctx context.Context, req EvalRunRequest) (EvalRunRes
 	}
 	return out, nil
 }
-
-var _ = errors.New

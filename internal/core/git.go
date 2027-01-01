@@ -161,10 +161,13 @@ func CountDiffLines(ctx context.Context, git GitRunner, repoPath, baseSHA, endSH
 	if baseSHA == "" || endSHA == "" {
 		return 0, errors.New("baseSHA and endSHA must be non-empty")
 	}
+	if strings.HasPrefix(baseSHA, "-") || strings.HasPrefix(endSHA, "-") {
+		return 0, errors.New("baseSHA and endSHA must not start with '-'")
+	}
 	if git == nil {
 		git = NewExecGitRunner()
 	}
-	lines, err := git.Lines(ctx, repoPath, "diff", "--numstat", baseSHA+".."+endSHA)
+	lines, err := git.Lines(ctx, repoPath, "diff", "--numstat", baseSHA+".."+endSHA, "--")
 	if err != nil {
 		return 0, err
 	}

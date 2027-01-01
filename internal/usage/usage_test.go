@@ -555,7 +555,8 @@ func TestExtendedProviderTelemetryAndDiffLines(t *testing.T) {
 		`{"sessionId":"claude-ext","type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}`,
 		`{"sessionId":"claude-ext","type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}`,
 		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-sonnet","content":[{"type":"tool_use","name":"bash"}],"usage":{"input_tokens":50,"output_tokens":100,"output_tokens_details":{"thinking_tokens":40}}}}`,
-		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m2","role":"assistant","model":"claude-sonnet","content":[{"type":"text","text":"1234567890"}],"usage":{"input_tokens":50,"output_tokens":80}}}`,
+		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m2","role":"assistant","model":"claude-sonnet","content":[{"type":"text","text":"12345"}],"usage":{"input_tokens":50,"output_tokens":60}}}`,
+		`{"sessionId":"claude-ext","type":"assistant","message":{"id":"m2","role":"assistant","model":"claude-sonnet","content":[{"type":"text","text":"67890"}],"usage":{"input_tokens":50,"output_tokens":80}}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(claudeProjDir, "claude-ext.jsonl"), []byte(claudeLines), 0o644); err != nil {
 		t.Fatal(err)
