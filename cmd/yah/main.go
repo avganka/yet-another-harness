@@ -836,23 +836,23 @@ func cmdGates(ctx context.Context, args []string) error {
 			endSHA = args[2]
 		}
 		if err := plugins.CheckConfigGuard(ctx, git, root, baseSHA, endSHA); err != nil {
-			return err
+			return plugins.EnsureResultFail(err, "config-guard")
 		}
 		if err := plugins.CheckGitPolicy(ctx, git, root, baseSHA, endSHA); err != nil {
-			return err
+			return plugins.EnsureResultFail(err, "git-policy")
 		}
 		if err := plugins.CheckSecrets(ctx, git, root, baseSHA, endSHA); err != nil {
-			return err
+			return plugins.EnsureResultFail(err, "secrets")
 		}
 		if baseSHA != endSHA {
 			if err := plugins.CheckCodeSlop(ctx, git, root, baseSHA, endSHA); err != nil {
-				return err
+				return plugins.EnsureResultFail(err, "code-slop")
 			}
 		}
-		if err := plugins.CheckProjectGate(ctx, root, nil, 120); err != nil {
-			return err
+		if err := plugins.CheckProjectGateWithStderr(ctx, root, nil, 120, os.Stderr); err != nil {
+			return plugins.EnsureResultFail(err, "routine-checks")
 		}
-		fmt.Println("PASS")
+		fmt.Println(plugins.FormatGateVerdict(true, nil, nil, 0))
 		return nil
 	default:
 		return fmt.Errorf("Неизвестная команда gates: %s", args[0])

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -19,10 +20,19 @@ import (
 // ProjectGatesPlugin runs deterministic routine_checks in parallel across RepoScope
 // targets AND bridges language-agnostic external shell hooks from .yah.json
 // onto the typed HookBus.
-type ProjectGatesPlugin struct{}
+type ProjectGatesPlugin struct {
+	LoadCheck func() (string, bool)
+}
 
 func NewProjectGatesPlugin() *ProjectGatesPlugin { return &ProjectGatesPlugin{} }
 func (p *ProjectGatesPlugin) Name() string       { return "projectgates" }
+
+func (p *ProjectGatesPlugin) checkLoad() (string, bool) {
+	if p.LoadCheck != nil {
+		return p.LoadCheck()
+	}
+	return CheckMachineLoad()
+}
 
 func (p *ProjectGatesPlugin) Apply(ctx *core.Context) error {
 	ctx.Hooks.OnValidateDone(30, p.runRoutineChecks)
@@ -62,7 +72,19 @@ func (p *ProjectGatesPlugin) runRoutineChecks(ctx context.Context, hctx *core.Co
 		return nil
 	}
 	if !hctx.Scope.IsWorkspace() {
-		ran, err := CheckProjectGateWithCount(ctx, hctx.Root, nil, 120)
+		cmds, _, cfgErr := resolveRoutineChecks(hctx.Root, nil, 120)
+		var loadWarn string
+		var loadHigh bool
+		if cfgErr == nil && len(cmds) > 0 {
+			loadWarn, loadHigh = p.checkLoad()
+			if loadHigh {
+				ev.Warnings = append(ev.Warnings, loadWarn)
+			}
+		}
+		ran, err := checkProjectGate(ctx, hctx.Root, nil, 120, projectGateRunOptions{AcquireLock: true})
+		if err != nil && loadHigh && hctx.Stderr != nil {
+			fmt.Fprintf(hctx.Stderr, "[yah warn] %s\n", loadWarn)
+		}
 		if ev.State != nil {
 			ev.State.RoutineChecksConfigured = ran > 0
 			if err == nil && ran > 0 {
@@ -85,11 +107,40 @@ func (p *ProjectGatesPlugin) runRoutineChecks(ctx context.Context, hctx *core.Co
 		}
 	}
 
-	// Run all affected child repo gates + root workspace gate in parallel.
+	hasAnyCommands := targetHasRoutineChecks(hctx.Root, nil)
+	if !hasAnyCommands {
+		for _, t := range childTargets {
+			if targetHasRoutineChecks(t.Path, t.FallbackChecks) {
+				hasAnyCommands = true
+				break
+			}
+		}
+	}
+
+	var loadWarn string
+	var loadHigh bool
+	if hasAnyCommands {
+		loadWarn, loadHigh = p.checkLoad()
+		if loadHigh {
+			ev.Warnings = append(ev.Warnings, loadWarn)
+		}
+		lock, err := AcquireMachineLock(ctx, MachineLockOptions{Worktree: hctx.Root})
+		if err != nil {
+			if loadHigh && hctx.Stderr != nil {
+				fmt.Fprintf(hctx.Stderr, "[yah warn] %s\n", loadWarn)
+			}
+			return err
+		}
+		defer func() { _ = lock.Release() }()
+	}
+
+	// Run all affected child repo gates + root workspace gate in parallel under a single machine lock.
 	errs := make([]error, len(childTargets)+1)
 	counts := make([]int, len(childTargets)+1)
+	targetNames := make([]string, len(childTargets)+1)
 	var wg sync.WaitGroup
 	for i, t := range childTargets {
+		targetNames[i] = t.Name
 		wg.Add(1)
 		go func(idx int, target core.RepoTarget) {
 			defer wg.Done()
@@ -97,17 +148,16 @@ func (p *ProjectGatesPlugin) runRoutineChecks(ctx context.Context, hctx *core.Co
 			if timeout <= 0 {
 				timeout = 120
 			}
-			ran, err := CheckProjectGateWithCount(ctx, target.Path, target.FallbackChecks, timeout)
+			ran, err := checkProjectGate(ctx, target.Path, target.FallbackChecks, timeout, projectGateRunOptions{AcquireLock: false})
 			counts[idx] = ran
-			if err != nil {
-				errs[idx] = fmt.Errorf("[%s] %w", target.Name, err)
-			}
+			errs[idx] = err
 		}(i, t)
 	}
+	targetNames[len(childTargets)] = "workspace"
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		counts[len(childTargets)], errs[len(childTargets)] = CheckProjectGateWithCount(ctx, hctx.Root, nil, 120)
+		counts[len(childTargets)], errs[len(childTargets)] = checkProjectGate(ctx, hctx.Root, nil, 120, projectGateRunOptions{AcquireLock: false})
 	}()
 	wg.Wait()
 
@@ -115,14 +165,15 @@ func (p *ProjectGatesPlugin) runRoutineChecks(ctx context.Context, hctx *core.Co
 	for _, c := range counts {
 		totalRan += c
 	}
-	for _, err := range errs {
-		if err != nil {
-			if ev.State != nil {
-				ev.State.RoutineChecksConfigured = totalRan > 0
-				ev.State.RoutineChecksPassedEnd = ""
-			}
-			return err
+	if aggErr := aggregateWorkspaceGateErrors(targetNames, errs); aggErr != nil {
+		if loadHigh && hctx.Stderr != nil {
+			fmt.Fprintf(hctx.Stderr, "[yah warn] %s\n", loadWarn)
 		}
+		if ev.State != nil {
+			ev.State.RoutineChecksConfigured = totalRan > 0
+			ev.State.RoutineChecksPassedEnd = ""
+		}
+		return aggErr
 	}
 	if ev.State != nil {
 		ev.State.RoutineChecksConfigured = totalRan > 0
@@ -157,15 +208,35 @@ func CheckProjectGate(ctx context.Context, root string, fallbackChecks []string,
 	return err
 }
 
+// CheckProjectGateWithStderr runs deterministic routine_checks and writes non-blocking warnings to stderr.
+func CheckProjectGateWithStderr(ctx context.Context, root string, fallbackChecks []string, fallbackTimeout int, stderr io.Writer) error {
+	_, err := checkProjectGate(ctx, root, fallbackChecks, fallbackTimeout, projectGateRunOptions{
+		AcquireLock: true,
+		Stderr:      stderr,
+	})
+	return err
+}
+
 // CheckProjectGateWithCount runs deterministic routine_checks and returns the number of executed commands.
 func CheckProjectGateWithCount(ctx context.Context, root string, fallbackChecks []string, fallbackTimeout int) (int, error) {
+	return checkProjectGate(ctx, root, fallbackChecks, fallbackTimeout, projectGateRunOptions{
+		AcquireLock: true,
+	})
+}
+
+type projectGateRunOptions struct {
+	AcquireLock bool
+	Stderr      io.Writer
+}
+
+func resolveRoutineChecks(root string, fallbackChecks []string, fallbackTimeout int) ([]string, int, error) {
 	cfg, err := core.LoadGateConfig(root)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
-	commands := fallbackChecks
+	raw := fallbackChecks
 	if cfg.HasRoutineChecks {
-		commands = cfg.RoutineChecks
+		raw = cfg.RoutineChecks
 	}
 	timeout := fallbackTimeout
 	if timeout <= 0 {
@@ -174,37 +245,136 @@ func CheckProjectGateWithCount(ctx context.Context, root string, fallbackChecks 
 	if cfg.HasTimeoutSeconds && cfg.TimeoutSeconds > 0 {
 		timeout = cfg.TimeoutSeconds
 	}
-	ran := 0
-	for _, rawCmd := range commands {
-		cmdStr := strings.TrimSpace(rawCmd)
-		if cmdStr == "" {
-			continue
+	var cmds []string
+	for _, rawCmd := range raw {
+		if trimmed := strings.TrimSpace(rawCmd); trimmed != "" {
+			cmds = append(cmds, trimmed)
 		}
+	}
+	return cmds, timeout, nil
+}
+
+func targetHasRoutineChecks(root string, fallbackChecks []string) bool {
+	cmds, _, err := resolveRoutineChecks(root, fallbackChecks, 120)
+	return err == nil && len(cmds) > 0
+}
+
+func checkProjectGate(ctx context.Context, root string, fallbackChecks []string, fallbackTimeout int, opts projectGateRunOptions) (int, error) {
+	commands, timeout, err := resolveRoutineChecks(root, fallbackChecks, fallbackTimeout)
+	if err != nil {
+		return 0, EnsureResultFail(err, "routine-checks")
+	}
+	if len(commands) == 0 {
+		return 0, nil
+	}
+	if opts.Stderr != nil {
+		if warn, high := CheckMachineLoad(); high {
+			fmt.Fprintf(opts.Stderr, "[yah warn] %s\n", warn)
+		}
+	}
+	if opts.AcquireLock {
+		lock, err := AcquireMachineLock(ctx, MachineLockOptions{Worktree: root})
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = lock.Release() }()
+	}
+
+	ran := 0
+	var failedCmds []string
+	var headers []string
+	var rawOutputs []string
+
+	for _, cmdStr := range commands {
 		ran++
 		runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 		combined, err := runShellInProcessGroup(runCtx, root, cmdStr, nil, false)
 		cancel()
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-				return ran, fmt.Errorf("Гейт проекта: таймаут (%ds) на команде `%s`.", timeout, cmdStr)
+				msg := fmt.Sprintf("Гейт проекта: таймаут (%ds) на команде `%s`.", timeout, cmdStr)
+				failedCmds = append(failedCmds, cmdStr)
+				headers = append(headers, msg)
+				rawOutputs = append(rawOutputs, msg+"\n"+combined)
+				continue
 			}
 			code := 1
 			var exitErr *exec.ExitError
 			if errors.As(err, &exitErr) {
 				code = exitErr.ExitCode()
 			}
-			tail := lastLines(combined, 8)
-			detail := ""
-			if tail != "" {
-				detail = "\n" + tail
+			msg := fmt.Sprintf("Гейт проекта не прошёл (`%s`, код %d).", cmdStr, code)
+			failedCmds = append(failedCmds, cmdStr)
+			headers = append(headers, msg)
+			if strings.TrimSpace(combined) != "" {
+				rawOutputs = append(rawOutputs, combined)
+			} else {
+				rawOutputs = append(rawOutputs, msg)
 			}
-			return ran, fmt.Errorf("Гейт проекта не прошёл (`%s`, код %d).%s", cmdStr, code, detail)
+			continue
 		}
 		if reason, zero := detectZeroTestsRan(combined); zero {
-			return ran, fmt.Errorf("Гейт проекта не прошёл (`%s`: выполнено 0 тестов — %s).", cmdStr, reason)
+			msg := fmt.Sprintf("Гейт проекта не прошёл (`%s`: выполнено 0 тестов — %s).", cmdStr, reason)
+			failedCmds = append(failedCmds, cmdStr)
+			headers = append(headers, msg)
+			rawOutputs = append(rawOutputs, msg+"\n"+combined)
 		}
 	}
-	return ran, nil
+
+	if len(failedCmds) == 0 {
+		return ran, nil
+	}
+	combinedRaw := strings.Join(rawOutputs, "\n")
+	summaryLines, overflow := ExtractFailureSummary(combinedRaw)
+	return ran, &GateFailureError{
+		Header:       strings.Join(headers, "\n"),
+		Failed:       failedCmds,
+		SummaryLines: summaryLines,
+		Overflow:     overflow,
+		RawOutput:    combinedRaw,
+	}
+}
+
+func aggregateWorkspaceGateErrors(names []string, errs []error) error {
+	var failedLabels []string
+	var headers []string
+	var rawOutputs []string
+	hasErr := false
+	for i, err := range errs {
+		if err == nil {
+			continue
+		}
+		hasErr = true
+		prefix := names[i]
+		var gfe *GateFailureError
+		if errors.As(err, &gfe) {
+			for _, f := range gfe.Failed {
+				failedLabels = append(failedLabels, fmt.Sprintf("%s:%s", prefix, f))
+			}
+			if strings.TrimSpace(gfe.Header) != "" {
+				headers = append(headers, fmt.Sprintf("[%s] %s", prefix, gfe.Header))
+			}
+			if strings.TrimSpace(gfe.RawOutput) != "" {
+				rawOutputs = append(rawOutputs, gfe.RawOutput)
+			}
+		} else {
+			failedLabels = append(failedLabels, prefix)
+			headers = append(headers, fmt.Sprintf("[%s] %s", prefix, err.Error()))
+			rawOutputs = append(rawOutputs, err.Error())
+		}
+	}
+	if !hasErr {
+		return nil
+	}
+	combinedRaw := strings.Join(rawOutputs, "\n")
+	summaryLines, overflow := ExtractFailureSummary(combinedRaw)
+	return &GateFailureError{
+		Header:       strings.Join(headers, "\n"),
+		Failed:       failedLabels,
+		SummaryLines: summaryLines,
+		Overflow:     overflow,
+		RawOutput:    combinedRaw,
+	}
 }
 
 var (
